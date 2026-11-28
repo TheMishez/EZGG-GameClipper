@@ -59,11 +59,26 @@
         <div class="row"><label>Save clip hotkey</label><input id="hotkey" data-k="hotkey" readonly class="hotkey" title="Click, then press your key combo" /></div>
         <div class="row"><label>Clip length (seconds)</label><input type="number" min="5" max="600" data-k="clipSeconds" /></div>
         <div class="row"><label>Replay buffer (seconds kept in RAM)</label><input type="number" min="5" max="600" data-k="bufferSeconds" /></div>
-        <div class="row"><label>Record game / desktop audio</label><input type="checkbox" data-k="audio.desktop" /></div>
-        <div class="row"><label>Record microphone (separate track)</label><input type="checkbox" data-k="audio.mic" /></div>
+        <div class="row"><label>When to record</label>
+          <select data-k="recordMode"><option value="games">Only while I'm playing a game (lightest)</option><option value="always">Always</option></select></div>
+        <div class="row"><label>What to capture</label>
+          <select data-k="captureTarget"><option value="monitor">Whole monitor</option><option value="game">Game window only (no Discord popups or notifications)</option></select></div>
         <div class="row"><label>Play a sound when a clip saves</label><input type="checkbox" data-k="saveSound" /></div>
         <div class="row"><label>Start with Windows</label><input type="checkbox" data-k="startWithWindows" /></div>
         <div class="row"><label>Save clips to</label><input type="text" data-k="outputDir" placeholder="Videos\EZGG Clips (default)" /></div>
+      </section>
+
+      <section class="card">
+        <h2>Audio</h2>
+        <div class="row"><label>Record game / desktop audio</label><input type="checkbox" data-k="audio.desktop" /></div>
+        <div class="row"><label>Output device to record</label><select data-k="audio.outputDevice" class="devsel" data-flow="outputs"></select></div>
+        <div class="row"><label>Game audio volume</label><input type="range" min="0" max="200" step="5" data-k="audio.desktopVolume" /><output data-for="audio.desktopVolume"></output></div>
+        <div class="row"><label>Record microphone</label><input type="checkbox" data-k="audio.mic" /></div>
+        <div class="row"><label>Microphone</label><select data-k="audio.inputDevice" class="devsel" data-flow="inputs"></select></div>
+        <div class="row"><label>Mic volume</label><input type="range" min="0" max="200" step="5" data-k="audio.micVolume" /><output data-for="audio.micVolume"></output></div>
+        <div class="row"><label>Mic in clips</label>
+          <select data-k="audio.micMode"><option value="mix">Mixed into game audio (hear it everywhere)</option><option value="separate">Separate track (for editing; most players won't play it)</option></select></div>
+        <div class="row"><label></label><button type="button" class="btn ghost" id="refreshDevices">Refresh devices</button></div>
       </section>
 
       <section class="card">
@@ -98,6 +113,8 @@
         <div class="row"><label>Audio bitrate</label>
           <select data-k="audio.bitrateKbps" data-num><option>96</option><option>128</option><option>160</option><option>192</option></select></div>
         <div class="row"><label>RAM cap for buffer (MB)</label><input type="number" min="128" max="16384" step="128" data-k="maxBufferMB" /></div>
+        <div class="row"><label>Treat any fullscreen app as a game</label><input type="checkbox" data-k="detectFullscreen" /></div>
+        <div class="row"><label>Extra games (exe names, comma separated)</label><input type="text" data-k="extraGames" placeholder="mygame.exe, another.exe" /></div>
         <div class="row"><label>CS2 GSI port</label><input type="number" min="1024" max="65535" data-k="cs2.port" /></div>
         <div class="row"><label>Longest CS2 clip (s)</label><input type="number" min="10" max="600" data-k="cs2.maxClipSec" /></div>
       </details>

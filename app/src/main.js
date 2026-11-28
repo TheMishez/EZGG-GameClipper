@@ -57,9 +57,11 @@ async function pollStatus() {
     const s = JSON.parse(await invoke("recorder", { cmd: "status" }));
     const dot = $("#statusDot");
     dot.className = "dot " + (s.running ? "on" : "err");
+    const waiting = !s.running && s.mode === "games" && !s.error;
+    dot.className = "dot " + (s.running ? "on" : waiting ? "" : "err");
     $("#statusText").textContent = s.running
-      ? `Recording · ${s.width}×${s.height}@${s.fps} · ${s.bufferSec}s / ${s.bufferMB} MB in buffer${s.error ? " · ⚠ " + s.error : ""}`
-      : `Not recording${s.error ? ": " + s.error : ""}`;
+      ? `Recording${s.game ? " " + s.game.replace(/\.exe$/, "") : ""} · ${s.width}×${s.height}@${s.fps} · ${s.bufferSec}s / ${s.bufferMB} MB in buffer${s.error ? " · ⚠ " + s.error : ""}`
+      : waiting ? "Waiting for a game…" : `Not recording${s.error ? ": " + s.error : ""}`;
     $("#status").title = `Encoder: ${s.encoder || "?"}\nDropped frames: ${s.dropped}`;
     if (s.outputDir && s.outputDir !== outDir) { outDir = s.outputDir; loadClips(); }
     if (s.clipsSaved !== pollStatus.lastSaved) {
@@ -179,6 +181,25 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "]") $("#setEnd").click();
 });
 
+// ---------- audio devices ----------
+async function loadDevices() {
+  let devs = { outputs: [], inputs: [] };
+  try { devs = JSON.parse(await invoke("recorder", { cmd: "devices" })); } catch {}
+  for (const sel of $$(".devsel")) {
+    const list = devs[sel.dataset.flow] || [];
+    const def = list.find((d) => d.default);
+    const want = get(settings, sel.dataset.k) || "";
+    sel.innerHTML = "";
+    const o = new Option(`Windows default${def ? " (" + def.name + ")" : ""}`, "");
+    sel.add(o);
+    for (const d of list) sel.add(new Option(d.name, d.id));
+    // keep a saved device that's currently unplugged so the choice isn't lost
+    if (want && !list.some((d) => d.id === want)) sel.add(new Option("Saved device (not connected)", want));
+    sel.value = want;
+  }
+}
+$("#refreshDevices").onclick = loadDevices;
+
 // ---------- settings ----------
 function fillForm() {
   for (const el of $$("[data-k]")) {
@@ -270,6 +291,7 @@ $("#installCs2").onclick = async () => {
 (async () => {
   settings = await invoke("get_settings");
   fillForm();
+  loadDevices();
   $("#emptyHotkey").textContent = settings.hotkey;
   $("#emptySecs").textContent = settings.clipSeconds;
   await pollStatus();

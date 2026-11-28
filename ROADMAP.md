@@ -3,12 +3,15 @@
 The rule for every feature: **nothing new runs during gameplay unless it is near-free.** Heavy work (thumbnails, AI, uploads, exports) happens when a clip is saved, when the game closes, or in the UI.
 
 ## v0.2: polish the core
-- [ ] **Game window capture** (capture just the game window, auto-detected from the foreground process) as well as monitor capture
-- [ ] **Game detection + per-game profiles**: only buffer while a game is running (zero cost on the desktop), with different settings per game
+- [x] **Game window capture** (just the game window, no Discord popups) or the whole monitor
+- [x] **Game detection**: only buffers while a game is running (zero cost on the desktop); known-games list + custom exes + fullscreen detection
+- [x] **Audio device picker** for the output and mic, volume per source, and the mic mixed into game audio so it plays everywhere
+- [ ] **Per-game profiles** (different quality and hotkey per game)
 - [ ] **Tray icon** for the recorder: pause, clip now, open UI, quit
 - [ ] **On-screen "Clip saved" toast**: a tiny layered window, no game overlay hook
 - [ ] **Bookmarks hotkey**: mark a moment without saving and pick it later
-- [ ] **Separate push-to-talk-aware mic track** and **per-app audio** (Windows process loopback: game, Discord and Spotify on separate tracks)
+- [ ] **Per-app audio** (Windows process loopback: game, Discord and Spotify on separate tracks, and the option to leave Spotify out of clips)
+- [ ] Follow the Windows default device automatically when headphones are swapped mid-game
 - [ ] **AV1** on RTX 40/50, RX 7000 and Arc (needs the NVENC/AMF SDKs or a custom MP4 muxer)
 - [ ] **Clip JSON sidecar**: game, map, kills, timestamps; powers search and filters
 - [ ] Mute mic or desktop audio per clip in the player
@@ -28,7 +31,7 @@ The rule for every feature: **nothing new runs during gameplay unless it is near
 - [ ] CS2 extras: clutches (1vX wins), ace, headshot streaks, round-winning kills, bomb plant/defuse
 - [ ] **CS2 demo linking**: jump from a clip to the round in the demo (ties into EZ Demo)
 
-## v0.5: sharing (EZGG cloud)
+## Later: sharing (EZGG cloud; needs storage, so it is on hold)
 - [ ] One-click upload → short link (`clips.ezggco.com/abc123`) with an embed that previews in Discord
 - [ ] Storage: Cloudflare R2 (no egress fees), and the server never re-encodes: upload the HEVC original plus a small H.264 preview made by the user's GPU
 - [ ] Discord webhook / bot "post to channel"

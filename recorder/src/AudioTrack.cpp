@@ -1,6 +1,8 @@
 #include "AudioTrack.h"
 
 #include <wmcodecdsp.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <sstream>
 #include <algorithm>
 
 static com_ptr<IMFMediaType> PcmType() {
@@ -16,20 +18,68 @@ static com_ptr<IMFMediaType> PcmType() {
   return t;
 }
 
-bool AudioTrack::Init(bool loopback, int stream, uint32_t kbps, PacketCb cb) {
-  client_ = nullptr; capture_ = nullptr; aac_ = nullptr;
+// ---------------- MixBus ----------------
+void MixBus::Reset() {
+  std::lock_guard lk(m_);
+  std::fill(ring_.begin(), ring_.end(), int16_t(0));
+  first_ = end_ = -1;
+}
+
+void MixBus::Write(int64_t absStart, const int16_t* pcm, uint32_t frames, float gain) {
+  std::lock_guard lk(m_);
+  if (first_ < 0) first_ = absStart;
+  for (uint32_t i = 0; i < frames; ++i) {
+    const size_t slot = size_t(((absStart + i) % kFrames + kFrames) % kFrames) * 2;
+    for (int c = 0; c < 2; ++c) {
+      float v = pcm ? pcm[i * 2 + c] * gain : 0.f;
+      ring_[slot + c] = int16_t(std::clamp(v, -32768.f, 32767.f));
+    }
+  }
+  end_ = std::max(end_, absStart + int64_t(frames));
+}
+
+void MixBus::MixInto(int64_t absStart, int16_t* dst, uint32_t frames) {
+  std::lock_guard lk(m_);
+  if (end_ < 0) return;
+  const int64_t lo = std::max(first_, end_ - kFrames);
+  for (uint32_t i = 0; i < frames; ++i) {
+    const int64_t a = absStart + i;
+    if (a < lo || a >= end_) continue;  // mic has no audio for this instant
+    const size_t slot = size_t((a % kFrames + kFrames) % kFrames) * 2;
+    for (int c = 0; c < 2; ++c) {
+      int v = int(dst[i * 2 + c]) + ring_[slot + c];
+      dst[i * 2 + c] = int16_t(std::clamp(v, -32768, 32767));
+    }
+  }
+}
+
+// ---------------- AudioTrack ----------------
+bool AudioTrack::Init(bool loopback, const std::wstring& deviceId, int stream, uint32_t kbps, float gain, PacketCb cb,
+                      MixBus* writeBus, MixBus* readBus) {
+  client_ = nullptr;
+  capture_ = nullptr;
+  aac_ = nullptr;
   loopback_ = loopback;
   stream_ = stream;
+  gain_ = gain;
   cb_ = std::move(cb);
+  writeBus_ = writeBus;
+  readBus_ = readBus;
   base_ = -1;
-  fed_ = 0;
+  recv_ = fed_ = 0;
+  pending_.clear();
 
   com_ptr<IMMDeviceEnumerator> en;
   HR_CHECK(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put())),
            "MMDeviceEnumerator");
   com_ptr<IMMDevice> dev;
-  HR_CHECK(en->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, dev.put()),
-           loopback ? "default output device" : "default microphone");
+  if (!deviceId.empty() && FAILED(en->GetDevice(deviceId.c_str(), dev.put()))) {
+    Log("Chosen %s device is unplugged/missing, using Windows default", loopback ? "output" : "mic");
+    dev = nullptr;
+  }
+  if (!dev)
+    HR_CHECK(en->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, dev.put()),
+             loopback ? "default output device" : "default microphone");
   HR_CHECK(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client_.put_void()), "IAudioClient");
 
   // Ask Windows to hand us 48 kHz 16-bit stereo no matter what the device runs at.
@@ -44,6 +94,11 @@ bool AudioTrack::Init(bool loopback, int stream, uint32_t kbps, PacketCb cb) {
   if (loopback) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
   HR_CHECK(client_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2'000'000, 0, &wf, nullptr), "IAudioClient::Initialize");
   HR_CHECK(client_->GetService(IID_PPV_ARGS(capture_.put())), "IAudioCaptureClient");
+
+  if (writeBus_) {
+    Log("Mic (%s) mixing into game audio", deviceId.empty() ? "default" : "chosen device");
+    return true;  // bus mode: no encoder, no track
+  }
 
   // AAC encoder
   HR_CHECK(CoCreateInstance(CLSID_AACMFTEncoder, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(aac_.put())),
@@ -66,8 +121,8 @@ bool AudioTrack::Init(bool loopback, int stream, uint32_t kbps, PacketCb cb) {
   }
   aac_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
   aac_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-  zeros_.assign(kRate / 10 * kBlock, 0);  // 100 ms of silence
-  Log("Audio track %d (%s) ready, AAC %u kbps", stream, loopback ? "desktop" : "mic", kbps);
+  Log("Audio track %d (%s) ready, AAC %u kbps%s", stream, loopback ? "desktop" : "mic", kbps,
+      readBus_ ? " + mic mixed in" : "");
   return true;
 }
 
@@ -79,7 +134,49 @@ void AudioTrack::Start() {
   th_ = std::thread([this] { Loop(); });
 }
 
+int64_t AudioTrack::AbsPos(int64_t frameOffset) const {
+  return (base_ / 10'000'000) * kRate + (base_ % 10'000'000) * kRate / 10'000'000 + frameOffset;
+}
+
 void AudioTrack::Feed(const BYTE* pcm, UINT32 frames) {
+  if (frames == 0) return;
+  if (writeBus_) {  // mic -> bus, nothing else
+    writeBus_->Write(AbsPos(recv_), reinterpret_cast<const int16_t*>(pcm), frames, gain_);
+    recv_ += frames;
+    fed_ = recv_;
+    return;
+  }
+  const size_t old = pending_.size();
+  pending_.resize(old + size_t(frames) * 2);
+  int16_t* dst = pending_.data() + old;
+  if (!pcm) {
+    std::fill(dst, dst + size_t(frames) * 2, int16_t(0));
+  } else {
+    auto src = reinterpret_cast<const int16_t*>(pcm);
+    for (size_t i = 0; i < size_t(frames) * 2; ++i)
+      dst[i] = gain_ == 1.0f ? src[i] : int16_t(std::clamp(src[i] * gain_, -32768.f, 32767.f));
+  }
+  recv_ += frames;
+  Flush(false);
+}
+
+// Encode pending audio. With a mic bus we hold back the newest 100 ms so the
+// mic (which arrives on its own thread) is always there to mix in.
+void AudioTrack::Flush(bool all) {
+  if (!aac_ || pending_.empty()) return;
+  int64_t n = int64_t(pending_.size() / 2);
+  if (readBus_ && !all) {
+    const int64_t nowAbs = (QpcNow() / 10'000'000) * kRate + (QpcNow() % 10'000'000) * kRate / 10'000'000;
+    const int64_t cutoff = nowAbs - kRate / 10;
+    n = std::min(n, cutoff - AbsPos(fed_));
+  }
+  if (n <= 0) return;
+  if (readBus_) readBus_->MixInto(AbsPos(fed_), pending_.data(), UINT32(n));
+  Encode(pending_.data(), UINT32(n));
+  pending_.erase(pending_.begin(), pending_.begin() + size_t(n) * 2);
+}
+
+void AudioTrack::Encode(const int16_t* pcm, UINT32 frames) {
   while (frames > 0) {
     UINT32 n = std::min<UINT32>(frames, kRate / 10);
     com_ptr<IMFMediaBuffer> buf;
@@ -87,8 +184,7 @@ void AudioTrack::Feed(const BYTE* pcm, UINT32 frames) {
     MFCreateMemoryBuffer(n * kBlock, buf.put());
     BYTE* dst = nullptr;
     buf->Lock(&dst, nullptr, nullptr);
-    if (pcm) memcpy(dst, pcm, n * kBlock);
-    else memset(dst, 0, n * kBlock);
+    memcpy(dst, pcm, n * kBlock);
     buf->Unlock();
     buf->SetCurrentLength(n * kBlock);
     MFCreateSample(s.put());
@@ -98,12 +194,12 @@ void AudioTrack::Feed(const BYTE* pcm, UINT32 frames) {
     HRESULT hr = aac_->ProcessInput(0, s.get(), 0);
     if (hr == MF_E_NOTACCEPTING) {
       Pull();
-      hr = aac_->ProcessInput(0, s.get(), 0);
+      aac_->ProcessInput(0, s.get(), 0);
     }
     Pull();
     fed_ += n;
     frames -= n;
-    if (pcm) pcm += n * kBlock;
+    pcm += n * 2;
   }
 }
 
@@ -156,7 +252,7 @@ void AudioTrack::Loop() {
       if (FAILED(capture_->GetBuffer(&data, &frames, &flags, &devpos, &qpc))) break;
       if (base_ < 0) base_ = (int64_t)qpc;
       // keep A/V in sync: fill holes (device hiccups, loopback silence) with zeros
-      const int64_t expected = base_ + fed_ * 10'000'000 / kRate;
+      const int64_t expected = base_ + recv_ * 10'000'000 / kRate;
       const int64_t gap = (int64_t)qpc - expected;
       if (gap > kGap) Feed(nullptr, UINT32(std::min<int64_t>(gap, 10'000'000) * kRate / 10'000'000));
       Feed((flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : data, frames);
@@ -164,9 +260,10 @@ void AudioTrack::Loop() {
     }
     if (loopback_ && base_ >= 0) {
       // nothing playing -> loopback delivers nothing; write silence up to "now - 10ms"
-      const int64_t behind = QpcNow() - 100'000 - (base_ + fed_ * 10'000'000 / kRate);
+      const int64_t behind = QpcNow() - 100'000 - (base_ + recv_ * 10'000'000 / kRate);
       if (behind > 5 * 100'000) Feed(nullptr, UINT32(std::min<int64_t>(behind, 10'000'000) * kRate / 10'000'000));
     }
+    Flush(false);  // releases held-back audio once the mic has caught up
   }
   CoUninitialize();
 }
@@ -188,4 +285,54 @@ void AudioTrack::Stop() {
   client_ = nullptr;
   aac_ = nullptr;
   cb_ = nullptr;
+  pending_.clear();
+}
+
+static void AppendDevices(IMMDeviceEnumerator* en, EDataFlow flow, std::ostringstream& o) {
+  std::wstring defId;
+  {
+    com_ptr<IMMDevice> d;
+    LPWSTR id = nullptr;
+    if (SUCCEEDED(en->GetDefaultAudioEndpoint(flow, eConsole, d.put())) && SUCCEEDED(d->GetId(&id))) {
+      defId = id;
+      CoTaskMemFree(id);
+    }
+  }
+  o << "[";
+  com_ptr<IMMDeviceCollection> col;
+  UINT n = 0;
+  if (SUCCEEDED(en->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, col.put()))) col->GetCount(&n);
+  bool first = true;
+  for (UINT i = 0; i < n; ++i) {
+    com_ptr<IMMDevice> d;
+    LPWSTR id = nullptr;
+    if (FAILED(col->Item(i, d.put())) || FAILED(d->GetId(&id))) continue;
+    std::wstring wid = id;
+    CoTaskMemFree(id);
+    std::wstring name = L"Unknown device";
+    com_ptr<IPropertyStore> ps;
+    if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, ps.put()))) {
+      PROPVARIANT pv;
+      PropVariantInit(&pv);
+      if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = pv.pwszVal;
+      PropVariantClear(&pv);
+    }
+    o << (first ? "" : ",") << "{\"id\":\"" << JsonEscape(wid) << "\",\"name\":\"" << JsonEscape(name)
+      << "\",\"default\":" << (wid == defId ? "true" : "false") << "}";
+    first = false;
+  }
+  o << "]";
+}
+
+std::string ListAudioDevicesJson() {
+  com_ptr<IMMDeviceEnumerator> en;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put()))))
+    return "{\"outputs\":[],\"inputs\":[]}";
+  std::ostringstream o;
+  o << "{\"outputs\":";
+  AppendDevices(en.get(), eRender, o);
+  o << ",\"inputs\":";
+  AppendDevices(en.get(), eCapture, o);
+  o << "}";
+  return o.str();
 }

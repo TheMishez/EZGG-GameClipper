@@ -13,7 +13,7 @@ static BOOL CALLBACK EnumMon(HMONITOR m, HDC, LPRECT, LPARAM p) {
   return TRUE;
 }
 
-bool VideoCapture::Init(const VideoSettings& s) {
+bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   s_ = s;
   dev_ = nullptr; ctx_ = nullptr; mgr_ = nullptr; item_ = nullptr; rtDevice_ = nullptr; vdev_ = nullptr; vctx_ = nullptr;
   frameDur_ = 10'000'000 / s.fps;
@@ -56,8 +56,14 @@ bool VideoCapture::Init(const VideoSettings& s) {
   HMONITOR mon = mons[std::min<size_t>(s.monitor, mons.size() - 1)];
 
   auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-  HR_CHECK(interop->CreateForMonitor(mon, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item_)),
-           "CreateForMonitor");
+  if (window && IsWindow(window)) {
+    HR_CHECK(interop->CreateForWindow(window, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item_)),
+             "CreateForWindow");
+    Log("Capturing game window only");
+  } else {
+    HR_CHECK(interop->CreateForMonitor(mon, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item_)),
+             "CreateForMonitor");
+  }
 
   poolSize_ = item_.Size();
   inW_ = poolSize_.Width;

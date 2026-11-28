@@ -30,7 +30,7 @@ app/        Tauri v2 UI: clip library, player, trimmer, settings
 The UI and the recorder talk through a named pipe and share `%APPDATA%\EZGGClipper\settings.json`. You can close the UI while you play. The recorder keeps running and starts with Windows.
 
 ### Pipe commands
-`status` · `save` · `reload` · `quit` · `trim\t<in>\t<out>\t<startSec>\t<endSec>`
+`status` · `devices` · `save` · `reload` · `quit` · `trim\t<in>\t<out>\t<startSec>\t<endSec>`
 
 ## Build (Windows 10 2004+ / Windows 11)
 
@@ -58,7 +58,9 @@ Clips: `Videos\EZGG Clips` (changeable in Settings)
 
 ## Settings
 
-**Basic:** quality preset (Performance / High / Max / Custom), hotkey, clip length, replay buffer length, desktop audio, mic on its own track, save sound, start with Windows, output folder, and CS2 auto-clips.
+**Basic:** quality preset (Performance / High / Max / Custom), hotkey, clip length, replay buffer length, when to record (only while gaming / always), what to capture (game window / whole monitor), save sound, start with Windows, output folder, and CS2 auto-clips.
+
+**Audio:** choose which output device and which mic to record, set the volume of each (0–200%), and choose whether the mic is mixed into the game audio (the default, so it plays in every player and on Discord) or kept as a separate track for editing.
 
 **Advanced:** codec (HEVC/H.264), encoder vendor, rate control (VBR / CBR / constant quality), bitrate and max bitrate, quality, encoder speed/quality preset, FPS (30–240), output resolution, keyframe interval, monitor, cursor capture, audio bitrate, RAM cap, and CS2 port and timing.
 

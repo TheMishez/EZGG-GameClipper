@@ -19,6 +19,7 @@ add_executable(ezgg-recorder WIN32
   src/ClipWriter.cpp
   src/PipeServer.cpp
   src/Cs2Gsi.cpp
+  src/GameDetect.cpp
 )
 
 target_compile_definitions(ezgg-recorder PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

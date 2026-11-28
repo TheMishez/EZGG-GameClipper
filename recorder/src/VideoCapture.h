@@ -15,7 +15,8 @@ class VideoCapture {
  public:
   using FrameCb = std::function<void(ID3D11Texture2D* nv12, int64_t pts)>;
 
-  bool Init(const VideoSettings& s);
+  // window = capture only that game window; nullptr = whole monitor
+  bool Init(const VideoSettings& s, HWND window = nullptr);
   bool Start(FrameCb cb);
   void Stop();
 

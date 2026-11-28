@@ -12,6 +12,7 @@
 #include "AudioTrack.h"
 #include "ClipWriter.h"
 #include "Cs2Gsi.h"
+#include "GameDetect.h"
 #include "PipeServer.h"
 #include "ReplayBuffer.h"
 #include "Settings.h"
@@ -34,13 +35,18 @@ class Recorder {
   int ClipSeconds() const { return (int)s_.clipSeconds; }
 
  private:
+  bool StartPipeline(HWND window);
+  void StopPipeline();
+  void WatchGame();
+
   Settings s_;
   std::wstring outDir_;
   ReplayBuffer buf_;
   VideoCapture cap_;
   VideoEncoder enc_;
   AudioTrack desk_, mic_;
-  bool deskOn_ = false, micOn_ = false;
+  bool deskOn_ = false, micOn_ = false, micMixed_ = false;
+  MixBus bus_;
   Cs2Gsi gsi_;
   bool running_ = false;
   bool hotkeyOn_ = false;
@@ -57,18 +63,68 @@ class Recorder {
   int64_t firstKill_ = 0, saveAt_ = 0;
   int kills_ = 0;
   std::wstring map_;
+
+  // game detection
+  GameInfo game_;
+  HANDLE gameProc_ = nullptr;
+  int64_t nextDetect_ = 0;
 };
 
 bool Recorder::Start() {
   error_.clear();
   s_ = LoadSettings();
   outDir_ = ResolveOutputDir(s_);
+  nextDetect_ = 0;
+  if (s_.recordMode == L"always") {
+    if (StartPipeline(nullptr)) return true;
+    StopPipeline();  // clean up a half-started pipeline
+    return false;
+  }
+  Log("Waiting for a game (record mode: games)");
+  return true;  // WatchGame() starts the pipeline when a game shows up
+}
+
+void Recorder::Stop() {
+  StopPipeline();
+  if (gameProc_) CloseHandle(gameProc_);
+  gameProc_ = nullptr;
+  game_ = {};
+}
+
+// Runs once a second from Tick() in "games" mode.
+void Recorder::WatchGame() {
+  if (s_.recordMode == L"always") return;
+  const int64_t now = QpcNow();
+  if (now < nextDetect_) return;
+  nextDetect_ = now + 10'000'000;
+
+  if (running_) {
+    // keep recording through alt-tabs; stop only when the game process exits
+    if (gameProc_ && WaitForSingleObject(gameProc_, 0) == WAIT_OBJECT_0) {
+      Log("%s closed, stopping capture", Utf8(game_.exe).c_str());
+      Stop();
+    }
+    return;
+  }
+  GameInfo g;
+  if (!DetectGame(s_.extraGames, s_.detectFullscreen, g)) return;
+  Log("Game detected: %s", Utf8(g.exe).c_str());
+  game_ = g;
+  gameProc_ = OpenProcess(SYNCHRONIZE, FALSE, g.pid);
+  if (!StartPipeline(s_.captureTarget == L"game" ? g.hwnd : nullptr)) {
+    nextDetect_ = now + 100'000'000;  // back off 10 s before retrying
+    Stop();
+  }
+}
+
+bool Recorder::StartPipeline(HWND window) {
+  error_.clear();
   buf_.Clear();
   buf_.Configure(s_.bufferSeconds, size_t(s_.maxBufferMB) << 20);
 
   auto push = [this](PacketPtr p) { buf_.Push(std::move(p)); };
 
-  if (!cap_.Init(s_.video)) {
+  if (!cap_.Init(s_.video, window)) {
     error_ = "Screen capture failed to start (needs Windows 10 2004+ / Windows 11)";
     return false;
   }
@@ -93,8 +149,21 @@ bool Recorder::Start() {
     return false;
   }
 
-  if (s_.audio.desktop && (deskOn_ = desk_.Init(true, 1, s_.audio.bitrateKbps, push))) desk_.Start();
-  if (s_.audio.mic && (micOn_ = mic_.Init(false, 2, s_.audio.bitrateKbps, push))) mic_.Start();
+  const auto& a = s_.audio;
+  const float deskGain = a.desktopVolume / 100.f, micGain = a.micVolume / 100.f;
+  // "mix" puts your mic inside the game-audio track so every player (and Discord) plays it.
+  // It needs the desktop track to mix into; otherwise the mic gets its own track.
+  micMixed_ = a.mic && a.desktop && a.micMode != L"separate";
+  bus_.Reset();
+  if (a.mic) {
+    micOn_ = micMixed_ ? mic_.Init(false, a.inputDevice, 2, a.bitrateKbps, micGain, nullptr, &bus_)
+                       : mic_.Init(false, a.inputDevice, 2, a.bitrateKbps, micGain, push);
+    if (!micOn_) micMixed_ = false;
+  }
+  if (a.desktop)
+    deskOn_ = desk_.Init(true, a.outputDevice, 1, a.bitrateKbps, deskGain, push, nullptr, micMixed_ ? &bus_ : nullptr);
+  if (micOn_) mic_.Start();
+  if (deskOn_) desk_.Start();
 
   unsigned mods = 0, vk = 0;
   if (ParseHotkey(s_.hotkey, mods, vk)) {
@@ -109,7 +178,7 @@ bool Recorder::Start() {
   return true;
 }
 
-void Recorder::Stop() {
+void Recorder::StopPipeline() {
   gsi_.Stop();
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
   hotkeyOn_ = false;
@@ -117,7 +186,7 @@ void Recorder::Stop() {
   enc_.Stop();
   if (deskOn_) desk_.Stop();
   if (micOn_) mic_.Stop();
-  deskOn_ = micOn_ = false;
+  deskOn_ = micOn_ = micMixed_ = false;
   running_ = false;
   // let in-flight saves finish (they hold their own packet refs)
   for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);
@@ -140,7 +209,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   tracks[0].type = enc_.OutputType();
   tracks[0].packets = std::move(snap.streams[0]);
   if (deskOn_) { tracks[1].type = desk_.OutputType(); tracks[1].packets = std::move(snap.streams[1]); }
-  if (micOn_) { tracks[2].type = mic_.OutputType(); tracks[2].packets = std::move(snap.streams[2]); }
+  if (micOn_ && !micMixed_) { tracks[2].type = mic_.OutputType(); tracks[2].packets = std::move(snap.streams[2]); }
 
   SYSTEMTIME t;
   GetLocalTime(&t);
@@ -182,6 +251,7 @@ void Recorder::OnKill(int newKills, const std::wstring& map) {
 }
 
 void Recorder::Tick() {
+  WatchGame();
   int seconds = 0;
   std::wstring tag;
   {
@@ -204,7 +274,8 @@ std::string Recorder::Status() {
     last = lastClip_;
   }
   std::ostringstream o;
-  o << "{\"running\":" << (running_ ? "true" : "false") << ",\"error\":\"" << JsonEscape(Wide(error_))
+  o << "{\"running\":" << (running_ ? "true" : "false") << ",\"mode\":\"" << JsonEscape(s_.recordMode)
+    << "\",\"game\":\"" << JsonEscape(game_.exe) << "\",\"error\":\"" << JsonEscape(Wide(error_))
     << "\",\"encoder\":\"" << JsonEscape(Wide(enc_.Name())) << "\",\"width\":" << cap_.OutWidth()
     << ",\"height\":" << cap_.OutHeight() << ",\"fps\":" << s_.video.fps
     << ",\"bufferMB\":" << (buf_.Bytes() >> 20) << ",\"bufferSec\":" << int(buf_.Seconds())
@@ -242,6 +313,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   PipeServer pipe;
   pipe.Start([&](const std::string& cmd) -> std::string {
     if (cmd == "status") return rec.Status();
+    if (cmd == "devices") return ListAudioDevicesJson();
     if (cmd == "save") { PostThreadMessageW(mainThread, WM_APP_SAVE, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "reload") { PostThreadMessageW(mainThread, WM_APP_RELOAD, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "quit") { PostThreadMessageW(mainThread, WM_QUIT, 0, 0); return "{\"ok\":true}"; }

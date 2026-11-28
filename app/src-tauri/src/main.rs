@@ -30,12 +30,20 @@ fn default_settings() -> Value {
         "outputDir": "",
         "saveSound": true,
         "startWithWindows": true,
+        "recordMode": "games",
+        "captureTarget": "monitor",
+        "extraGames": "",
+        "detectFullscreen": true,
         "video": {
             "codec": "hevc", "encoder": "auto", "rateControl": "vbr",
             "bitrateKbps": 45000, "maxBitrateKbps": 60000, "quality": 70, "speedQuality": 50,
             "fps": 60, "outputHeight": 0, "keyframeSec": 1, "monitor": 0, "captureCursor": false
         },
-        "audio": { "desktop": true, "mic": false, "bitrateKbps": 160 },
+        "audio": {
+            "desktop": true, "mic": false, "bitrateKbps": 160,
+            "outputDevice": "", "inputDevice": "", "micMode": "mix",
+            "desktopVolume": 100, "micVolume": 100
+        },
         "cs2": { "autoClipKills": true, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60 }
     })
 }

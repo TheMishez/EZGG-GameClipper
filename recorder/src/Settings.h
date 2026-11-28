@@ -24,6 +24,11 @@ struct AudioSettings {
   bool desktop = true;   // track 1: game / system audio
   bool mic = false;      // track 2: microphone (separate track)
   uint32_t bitrateKbps = 160;
+  std::wstring outputDevice;  // endpoint id to record from; empty = Windows default
+  std::wstring inputDevice;   // mic endpoint id; empty = Windows default
+  std::wstring micMode = L"mix";  // mix = mic mixed into game audio (plays everywhere) | separate = own track
+  uint32_t desktopVolume = 100;   // percent, 0-200
+  uint32_t micVolume = 100;
 };
 
 struct Cs2Settings {
@@ -41,6 +46,10 @@ struct Settings {
   uint32_t maxBufferMB = 2048;
   std::wstring outputDir;  // empty = Videos\EZGG Clips
   bool saveSound = true;
+  std::wstring recordMode = L"games";      // games = only while a game runs | always
+  std::wstring captureTarget = L"monitor"; // monitor | game (game window only)
+  std::wstring extraGames;                 // comma-separated exe names, e.g. "mygame.exe, other.exe"
+  bool detectFullscreen = true;            // treat any fullscreen app as a game
   VideoSettings video;
   AudioSettings audio;
   Cs2Settings cs2;

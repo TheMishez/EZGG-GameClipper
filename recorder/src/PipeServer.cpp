@@ -7,6 +7,7 @@ void PipeServer::Start(Handler h) {
 }
 
 void PipeServer::Loop() {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // "devices" uses COM
   std::vector<char> buf(64 * 1024);
   while (running_) {
     HANDLE p = CreateNamedPipeW(kPipeName, PIPE_ACCESS_DUPLEX,

@@ -86,6 +86,10 @@ Settings LoadSettings() {
   s.maxBufferMB = Num(root, L"maxBufferMB", s.maxBufferMB, 128, 16384);
   s.outputDir = Str(root, L"outputDir", s.outputDir);
   s.saveSound = Bool(root, L"saveSound", s.saveSound);
+  s.recordMode = Str(root, L"recordMode", s.recordMode);
+  s.captureTarget = Str(root, L"captureTarget", s.captureTarget);
+  s.extraGames = Str(root, L"extraGames", s.extraGames);
+  s.detectFullscreen = Bool(root, L"detectFullscreen", s.detectFullscreen);
 
   if (auto v = Obj(root, L"video")) {
     auto& o = s.video;
@@ -106,6 +110,11 @@ Settings LoadSettings() {
   if (auto a = Obj(root, L"audio")) {
     s.audio.desktop = Bool(a, L"desktop", s.audio.desktop);
     s.audio.mic = Bool(a, L"mic", s.audio.mic);
+    s.audio.outputDevice = Str(a, L"outputDevice", s.audio.outputDevice);
+    s.audio.inputDevice = Str(a, L"inputDevice", s.audio.inputDevice);
+    s.audio.micMode = Str(a, L"micMode", s.audio.micMode);
+    s.audio.desktopVolume = Num(a, L"desktopVolume", s.audio.desktopVolume, 0, 200);
+    s.audio.micVolume = Num(a, L"micVolume", s.audio.micVolume, 0, 200);
     uint32_t k = Num(a, L"bitrateKbps", s.audio.bitrateKbps, 96, 192);
     // Windows AAC encoder only accepts these
     s.audio.bitrateKbps = k >= 176 ? 192 : k >= 144 ? 160 : k >= 112 ? 128 : 96;
