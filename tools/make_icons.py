@@ -14,6 +14,9 @@ ez = logo.copy()
 d = ImageDraw.Draw(ez)
 d.rectangle([int(W * 0.699), int(H * 0.43), W, H], fill=(0, 0, 0, 0))
 ez = ez.crop(ez.getbbox())
+# the E is heavier than the Z's thin corner: center on the shape's visual mass, not its box
+_cols = [sum(1 for y in range(0, ez.height, 4) if ez.getpixel((x, y))[3]) for x in range(0, ez.width, 4)]
+EZ_CX = sum(i * c for i, c in enumerate(_cols)) / max(1, sum(_cols)) / len(_cols)  # ~0.46
 
 
 def font(size):
@@ -111,7 +114,7 @@ def brand_tile(size, bar=RED, text=True):
     if text:
         mw = int(S * 0.80)
         mark = ez.resize((mw, int(ez.height * mw / ez.width)), Image.LANCZOS)
-        im.alpha_composite(mark, ((S - mw) // 2, int(S * 0.09)))
+        im.alpha_composite(mark, ((S - mw) // 2 + int((0.5 - EZ_CX) * mw), int(S * 0.09)))
         f = font(int(S * 0.30))
         d = ImageDraw.Draw(im)
         label = "CLIP"
@@ -125,7 +128,7 @@ def brand_tile(size, bar=RED, text=True):
     else:
         mw = int(S * 0.90)
         mark = ez.resize((mw, int(ez.height * mw / ez.width)), Image.LANCZOS)
-        im.alpha_composite(mark, ((S - mw) // 2, int(S * 0.16)))
+        im.alpha_composite(mark, ((S - mw) // 2 + int((0.5 - EZ_CX) * mw), int(S * 0.16)))
         slanted_bar(im, S * 0.14, S * 0.86, int(S * 0.70), int(S * 0.13), bar)
     return im.resize((size, size), Image.LANCZOS)
 
