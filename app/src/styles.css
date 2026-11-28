@@ -339,3 +339,29 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .clip .qdel:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
 .clip:hover .starred { right: 42px; }
 .clip:hover .rectag { right: 64px; }
+
+/* ---------- input overlay ---------- */
+.ovhost { position: relative; }
+.iov { position: absolute; left: 1.2em; bottom: 1.2em; display: flex; align-items: flex-end; gap: 1em; pointer-events: none; z-index: 4;
+  font: 700 1em/1 "Segoe UI", sans-serif; }
+.iov-kb { position: relative; width: 16em; height: 8.6em; }
+.iov-k { position: absolute; height: 1.95em; display: grid; place-items: center; border-radius: .35em; font-size: .9em;
+  background: rgba(12,13,16,.62); color: rgba(255,255,255,.75); border: .1em solid rgba(255,255,255,.14); backdrop-filter: blur(2px); }
+.iov-k.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 0 .7em rgba(254,206,18,.6); }
+.iov-mouse { position: relative; width: 3.6em; height: 5.6em; border-radius: 1.8em 1.8em 1.6em 1.6em; background: rgba(12,13,16,.62);
+  border: .1em solid rgba(255,255,255,.18); overflow: hidden; }
+.iov-mb { position: absolute; top: 0; height: 45%; width: 50%; border-bottom: .1em solid rgba(255,255,255,.18); }
+.iov-mb.l { left: 0; border-right: .05em solid rgba(255,255,255,.18); } .iov-mb.r { right: 0; border-left: .05em solid rgba(255,255,255,.18); }
+.iov-mb.on { background: var(--accent); }
+.iov-wheel { position: absolute; left: 50%; top: 14%; width: .5em; height: 1.2em; margin-left: -.25em; border-radius: .3em; background: rgba(255,255,255,.3); }
+.iov-wheel.on { background: var(--rec); }
+.iov-side { position: absolute; left: .2em; top: 55%; font-size: .55em; color: rgba(255,255,255,.4); }
+.iov-side.on { color: var(--accent); }
+.iov-trail { width: 5.6em; height: 5.6em; border-radius: .6em; background: rgba(12,13,16,.62); border: .1em solid rgba(255,255,255,.14); }
+.iov-trail svg { width: 100%; height: 100%; }
+.iov-badge { position: absolute; left: 0; bottom: 100%; margin-bottom: .6em; font-size: .85em; padding: .3em .6em; border-radius: .35em; opacity: 0; transition: opacity .15s; white-space: nowrap; }
+.iov-badge.strafe { opacity: 1; background: rgba(61,220,132,.9); color: #062; }
+.iov-badge.moving { opacity: 1; background: rgba(255,92,108,.92); color: #fff; }
+.iov-toggle.on { border-color: var(--accent); color: var(--accent); }
+#playerHost video { width: 100%; }
+#playerHost .iov { bottom: 4.6em; }  /* clear the video's own controls */

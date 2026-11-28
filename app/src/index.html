@@ -43,7 +43,7 @@
         <input id="clipName" class="title-input" />
         <button class="btn ghost" id="closePlayer">✕</button>
       </div>
-      <video id="video" controls></video>
+      <div class="ovhost" id="playerHost"><video id="video" controls></video></div>
       <div class="timeline">
         <div class="tl-bar" id="tlBar"><div id="trimSel"></div><div id="tlHead"></div></div>
         <div id="tlEvents"></div>
@@ -53,6 +53,7 @@
         <span id="trimLabel" class="muted"></span>
         <button class="btn ghost" id="setEnd">Set end ]</button>
         <span class="muted small" id="speedLabel">1×</span>
+        <span id="playerInputsBtn"></span>
         <span class="spacer"></span>
         <button class="btn" id="exportTrim">Save trimmed copy</button>
       </div>
@@ -72,5 +73,6 @@
   <script src="main.js"></script>
   <script src="editor.js"></script>
   <script src="matches.js"></script>
+  <script src="overlay.js"></script>
 </body>
 </html>

@@ -125,6 +125,7 @@ const PAGES = [
           options: [["game", "Game window"], ["monitor", "Whole monitor"]] },
         { type: "custom", render: monitorPicker, show: () => get("captureTarget") === "monitor" || get("recordMode") === "always" },
         { k: "video.captureCursor", type: "toggle", label: "Show the mouse cursor", desc: "Off is cleaner for FPS games." },
+        { k: "recordInputs", type: "toggle", label: "Record keys & mouse (input overlay)", desc: "Works in every game. Saves your game keys (WASD, Space, Shift, Ctrl, Q E R F G C, 1-3, Tab) and mouse with each clip, so you can show them with ⌨ Inputs. Typing in chat is never recorded." },
       ] },
       { title: "Whole CS2 matches", desc: "Separate from clips. Only turn this on if you want full games saved, warmup to final scoreboard, with rounds and stats in the Matches tab.", rows: [
         { k: "cs2.recordMatches", type: "toggle", label: "Save whole CS2 matches to disk", desc: () => get("cs2.recordMatches")
@@ -958,8 +959,20 @@ async function checkUpdate(manual) {
 const video = $("#video");
 let current = null, trim = { start: 0, end: 0 };
 const EV_ICON = { kill: "💀", death: "☠", mvp: "★", plant: "💣", defuse: "✂", roundwin: "🏆", mark: "🚩" };
+let playerOv = null;
+async function attachPlayerOverlay(c) {
+  if (!playerOv) {
+    playerOv = createInputOverlay($("#playerHost"), () => video.currentTime);
+    $("#playerInputsBtn").append(inputsToggle(playerOv));
+  }
+  playerOv.setData(null);
+  playerOv.setVisible(S.ui?.showInputs !== false);
+  const inp = await loadInputs(c.path);
+  if (current === c) playerOv.setData(inp);
+}
 function openPlayer(c) {
   current = c;
+  attachPlayerOverlay(c);
   $("#clipName").value = c.name;
   $("#starBtn").classList.toggle("on", !!c.starred);
   $("#starBtn").textContent = c.starred ? "★" : "☆";

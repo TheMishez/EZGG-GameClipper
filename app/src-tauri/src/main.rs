@@ -34,6 +34,7 @@ fn default_settings() -> Value {
         "maxBufferMB": 2048,
         "outputDir": "",
         "saveSound": true,
+        "recordInputs": true,
         "startWithWindows": true,
         "recordMode": "games",
         "captureTarget": "monitor",
@@ -61,7 +62,7 @@ fn default_settings() -> Value {
         "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "position": "top-right" },
         "storage": { "limitGB": 0, "deleteAfterDays": 0 },
         "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
-        "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true }
+        "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true, "showInputs": true }
     })
 }
 
@@ -459,6 +460,10 @@ fn list_matches(dir: String) -> Vec<Value> {
             if v.get("type").and_then(|t| t.as_str()) != Some("match") {
                 continue;
             }
+            // inputs can be big for long matches: loaded on demand with clip_inputs
+            if let Some(o) = v.as_object_mut() {
+                o.remove("inputs");
+            }
             v["path"] = json!(video.display().to_string());
             v["name"] = json!(video.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
             v["size"] = json!(fs::metadata(&video).map(|m| m.len()).unwrap_or(0));
@@ -479,6 +484,16 @@ fn star_clip(path: String, starred: bool) -> Result<(), String> {
         .unwrap_or(json!({}));
     v["starred"] = json!(starred);
     fs::write(js, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
+}
+
+/// Key/mouse timeline saved next to a clip (for the input overlay), or null
+#[tauri::command]
+fn clip_inputs(path: String) -> Value {
+    fs::read_to_string(PathBuf::from(path).with_extension("json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("inputs").cloned())
+        .unwrap_or(Value::Null)
 }
 
 /// true if the recorder was quit on purpose from its tray menu
@@ -613,7 +628,8 @@ fn main() {
             check_update,
             install_update,
             app_version,
-            user_quit
+            user_quit,
+            clip_inputs
         ])
         .run(tauri::generate_context!())
         .expect("error while running EZGG Game Clipper");

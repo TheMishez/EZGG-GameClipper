@@ -19,7 +19,7 @@ function newProject(clipList) {
   return {
     segs: clipList.map((c) => ({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] })),
     sel: 0, aspect: "original", cropX: 0.5, text: "", textPos: "bottom", textSize: 7,
-    gameVolume: 100, micVolume: 100, preset: "original", exact: true,
+    gameVolume: 100, micVolume: 100, preset: "original", exact: true, burnInputs: false,
     name: (clipList[0]?.name || "clip") + "_edit",
   };
 }
@@ -34,7 +34,7 @@ const outStartOf = (i) => ed.segs.slice(0, i).reduce((a, g) => a + segOut(g), 0)
 const frontTrimmed = () => ed.segs.some((g) => g.start > 0.05);
 const needsEncode = () => {
   const p = ED_PRESETS[ed.preset];
-  return (ed.exact && frontTrimmed()) || ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
+  return ed.burnInputs || (ed.exact && frontTrimmed()) || ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
     ed.gameVolume !== 100 || ed.micVolume !== 100 || p.size || p.targetMB || p.maxFps || p.forceEncode;
 };
 
@@ -61,6 +61,7 @@ function renderEditor() {
       h("div", { class: "ed-transport" },
         h("button", { class: "btn ghost small", id: "edPlayBtn", onclick: togglePlay }, "▶ Play"),
         timeLbl,
+        h("span", { id: "edInputsBtn" }),
         h("span", { class: "spacer" }),
         h("button", { class: "btn ghost small", title: "C", onclick: splitAtPlayhead }, "✂ Split"),
         h("button", { class: "btn ghost small", title: "Delete", onclick: deleteSeg }, "🗑 Delete part"),
@@ -92,12 +93,19 @@ function renderEditor() {
         h("p", { class: "muted small", id: "edPresetNote" }, ED_PRESETS[ed.preset].note),
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ed.exact, onchange: (e) => { ed.exact = e.target.checked; updateMode(); } }),
           h("span", {}, "Frame-exact cuts", h("small", {}, "Lossless export can only cut on keyframes (about every second). On = the clip starts exactly where you trimmed it (re-encodes)."))),
+        h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ed.burnInputs, onchange: (e) => { ed.burnInputs = e.target.checked; updateMode(); } }),
+          h("span", {}, "Burn input overlay into the video", h("small", {}, "Your keys, mouse and spray trail, drawn on the exported clip so everyone sees them."))),
         h("button", { class: "btn", id: "edExportBtn", style: "width:100%", onclick: doExport }, "Export"),
         h("div", { class: "ed-progress hidden", id: "edProg" }, h("div", { id: "edProgBar" })),
         h("div", { class: "muted small", id: "edExportMsg" })),
     )));
 
   video.addEventListener("loadedmetadata", drawOverlay);
+  // input overlay follows whichever clip the playhead is in
+  const ov = createInputOverlay($("#edFrame"), () => video.currentTime);
+  ed._ov = ov;
+  $("#edInputsBtn").append(inputsToggle(ov));
+  ov.setVisible(S.ui?.showInputs !== false);
   setupCropDrag();
   loadDurations().then(() => { drawTimeline(); seekOut(0); updateMode(); });
   window.addEventListener("resize", drawOverlay);
@@ -347,7 +355,10 @@ function loadSeg(i, srcTime) {
   edPlay.idx = i;
   const url = convertFileSrc(g.src);
   const apply = () => { v.currentTime = srcTime; v.playbackRate = g.speed; v.muted = g.speed !== 1; v.volume = Math.min(1, ed.gameVolume / 100); };
-  if (v.dataset.src !== g.src) { v.dataset.src = g.src; v.src = url; v.addEventListener("loadedmetadata", apply, { once: true }); }
+  if (v.dataset.src !== g.src) {
+    v.dataset.src = g.src; v.src = url; v.addEventListener("loadedmetadata", apply, { once: true });
+    if (ed._ov) { ed._ov.setData(null); loadInputs(g.src).then((inp) => { if (v.dataset.src === g.src) ed._ov.setData(inp); }); }
+  }
   else apply();
 }
 function seekOut(t) {
@@ -485,6 +496,7 @@ async function doExport() {
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
+    inputs: !!ed.burnInputs,
     size: p.size, maxFps: p.maxFps, targetMB: p.targetMB, bitrateKbps: p.forceEncode ? Math.round(S.video?.bitrateKbps || 40000) : 0,
   };
   if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${name}.mp4 already exists. Replace it?`)) return;

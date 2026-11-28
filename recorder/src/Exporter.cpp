@@ -2,6 +2,9 @@
 
 #include <propvarutil.h>
 #include <algorithm>
+#include <climits>
+#include <map>
+#include <tuple>
 #include <cmath>
 #include <sstream>
 #include <winrt/Windows.Data.Json.h>
@@ -35,7 +38,53 @@ struct Spec {
   double targetMB = 0;
   uint32_t bitrateKbps = 0;
   bool exact = false;  // frame-exact cuts: re-encode instead of snapping to keyframes
+  bool inputs = false; // burn the input overlay (keys + mouse) into the video
 };
+
+// key/mouse timeline from a clip's sidecar json (same data the app's overlay uses)
+struct InputData {
+  std::map<std::string, std::vector<std::pair<double, bool>>> keys;
+  std::vector<std::tuple<double, int, int>> mouse;
+  bool Held(const char* k, double t) const {
+    auto it = keys.find(k);
+    if (it == keys.end()) return false;
+    const auto& v = it->second;
+    auto p = std::upper_bound(v.begin(), v.end(), std::make_pair(t, true),
+                              [](const auto& a, const auto& b) { return a.first < b.first; });
+    return p != v.begin() && std::prev(p)->second;
+  }
+  bool Empty() const { return keys.empty() && mouse.empty(); }
+};
+
+InputData LoadInputs(const std::wstring& clip) {
+  InputData d;
+  std::wstring js = clip.substr(0, clip.find_last_of(L'.')) + L".json";
+  FILE* f = _wfopen(js.c_str(), L"rb");
+  if (!f) return d;
+  std::string text;
+  char buf[65536];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+  fclose(f);
+  JsonObject root{nullptr};
+  if (!JsonObject::TryParse(winrt::to_hstring(text), root) || !root.HasKey(L"inputs") ||
+      root.GetNamedValue(L"inputs").ValueType() != JsonValueType::Object)
+    return d;
+  auto in = root.GetNamedValue(L"inputs").as<JsonObject>();
+  if (in.HasKey(L"keys"))
+    for (auto v : in.GetNamedArray(L"keys")) {
+      auto a = v.as<JsonArray>();
+      if (a.Size() < 3) continue;
+      d.keys[Utf8(std::wstring(a.GetStringAt(1)))].push_back({a.GetNumberAt(0), a.GetNumberAt(2) != 0});
+    }
+  if (in.HasKey(L"mouse"))
+    for (auto v : in.GetNamedArray(L"mouse")) {
+      auto a = v.as<JsonArray>();
+      if (a.Size() >= 3) d.mouse.push_back({a.GetNumberAt(0), (int)a.GetNumberAt(1), (int)a.GetNumberAt(2)});
+    }
+  for (auto& [k, v] : d.keys) std::stable_sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.first < y.first; });
+  return d;
+}
 
 double Num(JsonObject const& o, const wchar_t* k, double d) {
   if (o.HasKey(k) && o.GetNamedValue(k).ValueType() == JsonValueType::Number) return o.GetNamedNumber(k);
@@ -74,6 +123,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.maxFps = (int)Num(o, L"maxFps", 0);
   s.targetMB = Num(o, L"targetMB", 0);
   s.bitrateKbps = (uint32_t)Num(o, L"bitrateKbps", 0);
+  s.inputs = o.HasKey(L"inputs") && o.GetNamedValue(L"inputs").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"inputs");
   s.exact = o.HasKey(L"exact") && o.GetNamedValue(L"exact").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"exact");
   if (s.out.empty() || s.segs.empty()) { err = "nothing to export"; return false; }
   return true;
@@ -82,7 +132,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1) return false;
-  return !s.exact && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
+  return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
 
@@ -191,6 +241,76 @@ struct Painter {
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     StretchDIBits(dc, 0, 0, ow, oh, 0, 0, cw, ch, tmp.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+  }
+
+  // input overlay: same layout as the app (overlay.js). t = seconds in the clip.
+  void Inputs(const InputData& d, double t) {
+    if (d.Empty()) return;
+    GdiFlush();
+    const double em = std::max(8.0, ow / 80.0), unit = 2.2 * em;
+    const int x0 = int(1.2 * em), bottom = oh - int(1.2 * em);
+    const int kbH = int(8.6 * em), y0 = bottom - kbH;
+    HFONT f = CreateFontW(-int(0.85 * em), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    HGDIOBJ oldF = SelectObject(dc, f);
+    SetBkMode(dc, TRANSPARENT);
+    HBRUSH off = CreateSolidBrush(RGB(22, 23, 28)), on = CreateSolidBrush(RGB(254, 206, 18)), red = CreateSolidBrush(RGB(255, 59, 59));
+    HPEN edge = CreatePen(PS_SOLID, std::max(1, int(em / 10)), RGB(70, 72, 80));
+    HGDIOBJ oldP = SelectObject(dc, edge);
+    struct K { const char* k; double x, y, w; };
+    static const K layout[] = {{"Tab", 0, 0, 1.5}, {"Q", 1.6, 0, 1}, {"W", 2.6, 0, 1}, {"E", 3.6, 0, 1}, {"R", 4.6, 0, 1},
+                               {"A", 1.85, 1, 1}, {"S", 2.85, 1, 1}, {"D", 3.85, 1, 1}, {"F", 4.85, 1, 1}, {"G", 5.85, 1, 1},
+                               {"Shift", 0, 2, 1.75}, {"C", 3.35, 2, 1}, {"1", 4.35, 2, 1}, {"2", 5.35, 2, 1}, {"3", 6.35, 2, 1},
+                               {"Ctrl", 0, 3, 1.5}, {"Space", 1.6, 3, 4.2}};
+    const int r = int(0.35 * em);
+    for (auto& k : layout) {
+      const bool down = d.Held(k.k, t);
+      RECT rc{x0 + int(k.x * unit), y0 + int(k.y * unit), x0 + int(k.x * unit + k.w * unit - 0.25 * em), y0 + int(k.y * unit + 1.95 * em)};
+      SelectObject(dc, down ? on : off);
+      RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, r * 2, r * 2);
+      SetTextColor(dc, down ? RGB(22, 23, 28) : RGB(200, 200, 205));
+      std::wstring w(k.k, k.k + strlen(k.k));
+      DrawTextW(dc, w.c_str(), -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    // mouse
+    const int mx = x0 + int(16 * em + em), mw = int(3.6 * em), mh = int(5.6 * em), my = bottom - mh;
+    SelectObject(dc, off);
+    RoundRect(dc, mx, my, mx + mw, my + mh, int(3.4 * em), int(3.4 * em));
+    const int split = my + int(mh * 0.45);
+    if (d.Held("LMB", t)) { RECT a{mx + int(em * .3), my + int(em * .3), mx + mw / 2 - 1, split}; FillRect(dc, &a, on); }
+    if (d.Held("RMB", t)) { RECT a{mx + mw / 2 + 1, my + int(em * .3), mx + mw - int(em * .3), split}; FillRect(dc, &a, on); }
+    MoveToEx(dc, mx, split, nullptr); LineTo(dc, mx + mw, split);
+    MoveToEx(dc, mx + mw / 2, my, nullptr); LineTo(dc, mx + mw / 2, split);
+    // spray trail: last 0.6 s of movement, newest point centered
+    const int tx = mx + mw + int(em), ts = int(5.6 * em), ty = bottom - ts;
+    SelectObject(dc, off);
+    RoundRect(dc, tx, ty, tx + ts, ty + ts, int(em * 1.2), int(em * 1.2));
+    std::vector<POINT> pts{{0, 0}};
+    int ax = 0, ay = 0;
+    auto it = std::upper_bound(d.mouse.begin(), d.mouse.end(), std::make_tuple(t, INT_MAX, INT_MAX));
+    std::vector<std::tuple<double, int, int>> seg;
+    for (auto p = it; p != d.mouse.begin();) {
+      --p;
+      if (std::get<0>(*p) < t - 0.6) break;
+      seg.push_back(*p);
+    }
+    std::reverse(seg.begin(), seg.end());
+    int ext = 160;
+    for (auto& [tt, dx, dy] : seg) { ax += dx; ay += dy; pts.push_back({ax, ay}); }
+    for (auto& p : pts) ext = std::max({ext, (int)std::abs(p.x - ax), (int)std::abs(p.y - ay)});
+    const double sc = (ts * 0.44) / ext;
+    const int cx = tx + ts / 2, cy = ty + ts / 2;
+    for (auto& p : pts) p = {cx + LONG((p.x - ax) * sc), cy + LONG((p.y - ay) * sc)};
+    HPEN yel = CreatePen(PS_SOLID, std::max(2, int(em / 4)), RGB(254, 206, 18));
+    SelectObject(dc, yel);
+    if (pts.size() > 1) Polyline(dc, pts.data(), (int)pts.size());
+    SelectObject(dc, red);
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    const int dr = std::max(2, int(em / 3));
+    Ellipse(dc, cx - dr, cy - dr, cx + dr, cy + dr);
+    SelectObject(dc, oldP);
+    SelectObject(dc, oldF);
+    DeleteObject(yel); DeleteObject(edge); DeleteObject(off); DeleteObject(on); DeleteObject(red); DeleteObject(f);
+    GdiFlush();
   }
 
   void Text(const std::wstring& text, const std::string& pos) {
@@ -342,6 +462,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     UINT32 sw = W, sh = H;
     MFGetAttributeSize(ct.get(), MF_MT_FRAME_SIZE, &sw, &sh);
     const RECT crop = cropFor(sw, sh);
+    const InputData segInputs = s.inputs ? LoadInputs(g.src) : InputData{};
 
     PROPVARIANT pv;
     InitPropVariantFromInt64(int64_t(g.start * 1e7), &pv);
@@ -390,6 +511,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         painter.Draw(scan0, pitch, crop);
         if (b2 && !raw) b2->Unlock2D(); else buf->Unlock();
         painter.Text(s.text, s.textPos);
+        if (s.inputs) painter.Inputs(segInputs, double(ts) / 1e7);
 
         com_ptr<IMFMediaBuffer> ob;
         com_ptr<IMFSample> os;

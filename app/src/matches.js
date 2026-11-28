@@ -112,6 +112,7 @@ function renderMatchView() {
         h("span", { class: "ed-time", id: "mTime" }, "0:00"),
         h("button", { class: "btn ghost small", onclick: () => jumpRound(-1) }, "‹"), roundLbl, h("button", { class: "btn ghost small", onclick: () => jumpRound(1) }, "›"),
         h("span", { class: "spacer" }),
+        h("span", { id: "mInputsBtn" }),
         h("select", { title: "Speed", onchange: (e) => (video.playbackRate = Number(e.target.value)) }, [0.5, 1, 1.5, 2, 4].map((r) => h("option", { value: r, selected: r === 1 }, r + "×"))),
         h("button", { class: "btn ghost small", title: "Clip the last 20 s around the playhead in the editor", onclick: clipHere }, "✂ Clip"),
         h("button", { class: "btn small", title: "A montage of every kill, ready to export", onclick: highlights }, "★ Highlights"))),
@@ -120,6 +121,12 @@ function renderMatchView() {
   video.addEventListener("play", () => ($("#mPlay").textContent = "⏸"));
   video.addEventListener("pause", () => ($("#mPlay").textContent = "▶"));
   video.addEventListener("loadedmetadata", drawLanes);
+  const host = video.parentElement;
+  host.classList.add("ovhost");
+  const ov = createInputOverlay(host, () => video.currentTime);
+  $("#mInputsBtn").append(inputsToggle(ov));
+  ov.setVisible(S.ui?.showInputs !== false);
+  loadInputs(m.path).then((inp) => ov.setData(inp));
   drawLanes();
 }
 
