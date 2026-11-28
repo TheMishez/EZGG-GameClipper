@@ -98,14 +98,27 @@ const KNOWN_GAMES = [
 const PAGES = [
   { group: "Recorder" },
   {
-    id: "recording", icon: "◉", title: "Recording", sub: "When it records, what it captures and at what quality.",
+    id: "recording", icon: "◉", title: "Recording", sub: "Your replay, what it captures, and at what quality.",
     sections: [
-      { title: "Record", desc: "The replay buffer lives in RAM; nothing touches your disk until you clip.", rows: [
+      { title: "Replay", desc: "The clipper keeps your last few moments in memory (RAM) so you can clip them. Nothing is saved to your disk until you press the clip key or an auto-clip fires. Older footage is thrown away as you play.", rows: [
         { k: "recordMode", type: "radio", options: [
-          ["games", "Only while I'm playing", "Starts when a game is detected, stops when it closes. Lightest on your PC."],
-          ["always", "Always", "Keeps clips ready on the desktop too. Uses your GPU encoder all the time."],
-          ["off", "Off", "Nothing records. Turn it back on any time."],
+          ["games", "Ready while I'm playing", "Keeps a replay ready only while a game is open. Lightest on your PC."],
+          ["always", "Always ready", "Also keeps a replay ready on the desktop. Uses your GPU encoder all the time."],
+          ["off", "Off", "No replay is kept, so the clip key does nothing. Turn it back on any time."],
         ] },
+      ] },
+      { show: () => get("recordMode") !== "off", rows: [
+        { k: "bufferSeconds", type: "select", label: "Replay length", desc: () => `How far back you can clip. Uses about ${replayMB()} MB of RAM while a game is open, and saves nothing to disk.`,
+          options: [[15, "15 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"], [600, "10 minutes"]],
+          after: () => {
+            // the clip can't be longer than the replay; make sure the RAM cap fits it
+            if (get("clipSeconds") > get("bufferSeconds")) set("clipSeconds", get("bufferSeconds"));
+            const need = Math.ceil(replayMB() * 1.2 / 1024) * 1024;
+            if (need > (get("maxBufferMB") || 2048)) set("maxBufferMB", Math.min(16384, need));
+          } },
+        { k: "clipSeconds", type: "select", label: "Clip length", desc: () => `What the clip key saves: the last ${get("clipSeconds")} seconds. You can trim it later in the editor.`,
+          options: [[15, "15 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"]],
+          after: () => { if (get("clipSeconds") > get("bufferSeconds")) set("bufferSeconds", get("clipSeconds")); } },
       ] },
       { title: "What to capture", rows: [
         { k: "captureTarget", type: "seg", label: "Capture", desc: "Game window keeps Discord popups and notifications out.",
@@ -113,8 +126,10 @@ const PAGES = [
         { type: "custom", render: monitorPicker, show: () => get("captureTarget") === "monitor" || get("recordMode") === "always" },
         { k: "video.captureCursor", type: "toggle", label: "Show the mouse cursor", desc: "Off is cleaner for FPS games." },
       ] },
-      { title: "Matches", desc: "Whole CS2 matches, warmup to final scoreboard, with rounds and stats in the Matches tab.", rows: [
-        { k: "cs2.recordMatches", type: "toggle", label: "Record whole CS2 matches", desc: () => `Competitive, Premier and Wingman. Uses about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour of disk at this bitrate.` },
+      { title: "Whole CS2 matches", desc: "Separate from clips. Only turn this on if you want full games saved, warmup to final scoreboard, with rounds and stats in the Matches tab.", rows: [
+        { k: "cs2.recordMatches", type: "toggle", label: "Save whole CS2 matches to disk", desc: () => get("cs2.recordMatches")
+          ? `On: every Competitive, Premier and Wingman match is saved, about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour at this quality.`
+          : "Off: only clips are saved. Matches aren't recorded." },
         { k: "cs2.matchCasual", type: "toggle", label: "Also record Casual and other modes", show: () => get("cs2.recordMatches") },
       ] },
       { title: "Quality", desc: "A preset sets the three numbers under it. Change one and it becomes Custom.", rows: [
@@ -140,8 +155,6 @@ const PAGES = [
         { k: "video.speedQuality", type: "range", label: "Encoder preset", min: 0, max: 100, step: 10,
           fmt: (v) => (v <= 20 ? "Fastest" : v <= 60 ? "Balanced" : "Quality"), desc: "Slower presets trade GPU time for quality." },
         { k: "video.keyframeSec", type: "seg", label: "Keyframe every", desc: "1 s gives exact cuts.", options: [[1, "1 s"], [2, "2 s"], [4, "4 s"]] },
-        { k: "bufferSeconds", type: "select", label: "Replay buffer", desc: () => `≈ ${Math.round(get("video.bitrateKbps") * 1.3 * get("bufferSeconds") / 8 / 1000)} MB of RAM`,
-          options: [[30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"]] },
         { k: "maxBufferMB", type: "select", label: "RAM cap", desc: "The buffer never grows past this.",
           options: [[1024, "1 GB"], [2048, "2 GB"], [4096, "4 GB"], [8192, "8 GB"]] },
       ] },
@@ -334,6 +347,7 @@ const PAGES = [
 ];
 
 // ---------------- custom widgets ----------------
+const replayMB = () => Math.round(((get("video.bitrateKbps") || 45000) * 1.33 + 2 * (get("audio.bitrateKbps") || 160)) * (get("bufferSeconds") || 60) / 8 / 1000);
 function playSound(name) {
   const a = new Audio(`assets/sounds/${name}.wav`);
   a.volume = Math.max(0, Math.min(1, (get("sounds.volume") ?? 60) / 100));
@@ -755,9 +769,10 @@ async function pollStatus() {
     status = await rec("status");
     pollStatus.fails = 0;
     const waiting = !status.running && status.mode === "games" && !status.error;
-    $("#dot").className = "dot " + (status.running ? "on" : waiting ? "" : "err");
+    $("#dot").className = "dot " + (status.running ? (status.matchRecording || status.manualRecording ? "on" : "ready") : waiting ? "" : "err");
+    $("#dot").title = status.running ? (status.matchRecording || status.manualRecording ? "Saving to disk" : "Replay ready in memory. Nothing is saved until you clip") : "";
     $("#statusText").textContent = status.running
-      ? `Recording${status.game ? " " + status.game.replace(/\.exe$/i, "") : ""}${status.matchRecording ? " · match ●" : ""} · ${status.bufferSec}s ready${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
+      ? `${status.game ? status.game.replace(/\.exe$/i, "") + " · " : ""}Replay ready: last ${status.bufferSec}s${status.matchRecording ? " · saving match ●" : ""}${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
       : status.mode === "off" ? "Recording off" : waiting ? "Waiting for a game" : `Not recording${status.error ? ": " + status.error : ""}`;
     // recording turned off: say so loudly and offer a one-click fix
     if (status.mode === "off" && !status.running) {

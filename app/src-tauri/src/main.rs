@@ -54,7 +54,7 @@ fn default_settings() -> Value {
             "extraOutputs": []
         },
         "cs2": {
-            "autoClipKills": true, "recordMatches": true, "matchCasual": false, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60,
+            "autoClipKills": true, "recordMatches": false, "matchCasual": false, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60,
             "events": { "kills": true, "multiOnly": false, "deaths": false, "mvps": false,
                         "plants": false, "defuses": true, "roundWins": false }
         },

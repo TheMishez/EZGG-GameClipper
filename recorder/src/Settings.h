@@ -51,7 +51,7 @@ struct Cs2Settings {
   uint32_t secondsAfterKill = 3;  // keep recording this long after the last event
   uint32_t preRollSec = 8;        // seconds before the first event
   uint32_t maxClipSec = 60;
-  bool recordMatches = true;      // whole competitive/premier/wingman/casual matches to disk
+  bool recordMatches = false;     // whole competitive/premier/wingman matches to disk (opt-in)
   bool matchCasual = false;       // also record casual / deathmatch / other modes
   // which events start a clip
   bool evKills = true, evMultiOnly = false, evDeaths = false, evMvps = false, evPlants = false,

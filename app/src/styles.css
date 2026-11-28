@@ -332,3 +332,4 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-head { position: absolute; top: -6px; bottom: -6px; width: 2px; background: #fff; pointer-events: none; z-index: 3; box-shadow: 0 0 6px rgba(255,255,255,.6); }
 .st-ev { position: absolute; top: 50%; transform: translate(-50%, -50%); font-size: 11px; font-style: normal; pointer-events: none; opacity: .85; }
 .st-lbls { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.dot.ready { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 6px rgba(254,206,18,.6); }
