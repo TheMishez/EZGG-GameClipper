@@ -878,6 +878,18 @@ function renderGrid() {
         h("button", { title: "Copy (then Ctrl+V in Discord)", onclick: (e) => { e.stopPropagation(); copyClip(c); } }, "📋"),
         h("button", { title: "Send to Discord", onclick: (e) => { e.stopPropagation(); sendToDiscord(c); } }, "➤"),
         h("button", { title: "Open in editor", onclick: (e) => { e.stopPropagation(); openEditor([c]); } }, "✂")),
+      h("button", { class: "qdel", title: "Delete clip", onclick: async (e) => {
+        e.stopPropagation();
+        if (S.ui?.confirmDelete !== false && !confirm(`Delete ${c.name}?`)) return;
+        if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; }  // release the file first
+        try {
+          await invoke("delete_clip", { path: c.path });
+          clips = clips.filter((x) => x.path !== c.path);
+          el.remove();
+          $("#clipCount").textContent = `${clips.length} clip${clips.length === 1 ? "" : "s"}`;
+          toast("Deleted");
+        } catch (err) { toast("Couldn't delete: " + err, 4000); }
+      } }, "🗑"),
       h("div", { class: "meta" }, h("div", { class: "name" }, c.name),
         h("div", { class: "subl" }, h("span", {}, fmtDate(c.modified)),
           h("span", {}, kills ? h("span", { class: "tag acc" }, kills[1]) : null, " ", c.events?.length ? `${c.events.length} events · ` : "", fmtSize(c.size)))));

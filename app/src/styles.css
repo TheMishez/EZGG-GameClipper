@@ -333,3 +333,9 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-ev { position: absolute; top: 50%; transform: translate(-50%, -50%); font-size: 11px; font-style: normal; pointer-events: none; opacity: .85; }
 .st-lbls { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; }
 .dot.ready { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 6px rgba(254,206,18,.6); }
+.clip .qdel { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .15s; background: rgba(10,10,12,.8); border: 1px solid var(--line);
+  color: var(--text); border-radius: 6px; width: 28px; height: 26px; cursor: pointer; font-size: 12px; z-index: 2; }
+.clip:hover .qdel { opacity: 1; }
+.clip .qdel:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
+.clip:hover .starred { right: 42px; }
+.clip:hover .rectag { right: 64px; }
