@@ -12,6 +12,7 @@
 #include "AudioTrack.h"
 #include "ClipWriter.h"
 #include "Cs2Gsi.h"
+#include "Exporter.h"
 #include "Extras.h"
 #include "GameDetect.h"
 #include "PipeServer.h"
@@ -27,6 +28,7 @@ constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3;
 
 static Toast g_toast;
 static MicMeter g_meter;
+static Exporter g_export;
 
 class Recorder {
  public:
@@ -463,6 +465,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "storage") return StorageJson(ResolveOutputDir(LoadSettings()));
     if (cmd.rfind("meter", 0) == 0) return g_meter.Poll(cmd.size() > 6 ? Wide(cmd.substr(6)) : L"");
+    if (cmd.rfind("export\t", 0) == 0) return g_export.Start(cmd.substr(7));
+    if (cmd == "export_status") return g_export.Status();
+    if (cmd == "export_cancel") { g_export.Cancel(); return "{\"ok\":true}"; }
     if (cmd == "mark") { PostThreadMessageW(mainThread, WM_APP_MARK, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "save") { PostThreadMessageW(mainThread, WM_APP_SAVE, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "reload") { PostThreadMessageW(mainThread, WM_APP_RELOAD, 0, 0); return "{\"ok\":true}"; }

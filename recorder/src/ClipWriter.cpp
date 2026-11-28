@@ -75,6 +75,12 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start) 
 
 bool Trim(const std::wstring& in, const std::wstring& out, double startSec, double endSec) {
   if (endSec <= startSec) return false;
+  return Concat(in, out, {{startSec, endSec}});
+}
+
+bool Concat(const std::wstring& in, const std::wstring& out, const std::vector<std::pair<double, double>>& ranges,
+            std::atomic<float>* progress, const std::atomic<bool>* cancel) {
+  if (ranges.empty()) return false;
   com_ptr<IMFSourceReader> r;
   HR_CHECK(MFCreateSourceReaderFromURL(in.c_str(), nullptr, r.put()), "Open clip");
   auto w = OpenSink(out);
@@ -93,34 +99,48 @@ bool Trim(const std::wstring& in, const std::wstring& out, double startSec, doub
     map.push_back(o);
   }
   if (map.empty()) return false;
+  HR_CHECK(w->BeginWriting(), "BeginWriting(concat)");
 
-  PROPVARIANT pv;
-  InitPropVariantFromInt64(int64_t(startSec * 1e7), &pv);
-  r->SetCurrentPosition(GUID_NULL, pv);
-  PropVariantClear(&pv);
-
-  HR_CHECK(w->BeginWriting(), "BeginWriting(trim)");
-  const int64_t end = int64_t(endSec * 1e7);
-  std::vector<bool> done(map.size(), false);
-  size_t remaining = map.size();
-  int64_t base = -1;
-  while (remaining > 0) {
-    DWORD si = 0, flags = 0;
-    LONGLONG ts = 0;
-    com_ptr<IMFSample> smp;
-    if (FAILED(r->ReadSample(MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, smp.put()))) break;
-    if (si >= map.size()) continue;
-    if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) || ts > end) {
-      if (!done[si]) { done[si] = true; remaining--; }
-      continue;
+  double total = 0, doneSec = 0;
+  for (auto& [a, b] : ranges) total += std::max(0.0, b - a);
+  int64_t cursor = 0;  // output time where the next range starts
+  for (auto& [startSec, endSec] : ranges) {
+    if (endSec <= startSec) continue;
+    PROPVARIANT pv;
+    InitPropVariantFromInt64(int64_t(startSec * 1e7), &pv);
+    r->SetCurrentPosition(GUID_NULL, pv);
+    PropVariantClear(&pv);
+    const int64_t end = int64_t(endSec * 1e7);
+    std::vector<bool> done(map.size(), false);
+    size_t remaining = map.size();
+    int64_t base = -1, lastOut = cursor;
+    while (remaining > 0) {
+      if (cancel && cancel->load()) { w->Finalize(); DeleteFileW(out.c_str()); return false; }
+      DWORD si = 0, flags = 0;
+      LONGLONG ts = 0;
+      com_ptr<IMFSample> smp;
+      if (FAILED(r->ReadSample(MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, smp.put()))) break;
+      if (si >= map.size()) continue;
+      if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) || ts > end) {
+        if (!done[si]) { done[si] = true; remaining--; }
+        continue;
+      }
+      if (!smp || done[si] || map[si] == MAXDWORD) continue;
+      if (base < 0) base = ts;
+      if (ts < base) continue;
+      const int64_t outTs = cursor + (ts - base);
+      smp->SetSampleTime(outTs);
+      LONGLONG d = 0;
+      smp->GetSampleDuration(&d);
+      lastOut = std::max<int64_t>(lastOut, outTs + d);
+      w->WriteSample(map[si], smp.get());
+      if (progress && total > 0) *progress = float((doneSec + double(ts - base) / 1e7) / total);
     }
-    if (!smp || done[si] || map[si] == MAXDWORD) continue;
-    if (base < 0) base = ts;
-    if (ts < base) continue;
-    smp->SetSampleTime(ts - base);
-    w->WriteSample(map[si], smp.get());
+    cursor = lastOut;
+    doneSec += endSec - startSec;
   }
-  HR_CHECK(w->Finalize(), "Finalize(trim)");
+  HR_CHECK(w->Finalize(), "Finalize(concat)");
+  if (progress) *progress = 1.f;
   return true;
 }
 
