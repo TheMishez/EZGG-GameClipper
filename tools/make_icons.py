@@ -97,40 +97,74 @@ def small_tile(size, dot=RED):
     return im.resize((size, size), Image.LANCZOS)
 
 
+def slanted_bar(im, x0, x1, y, h, color, slant=0.45):
+    """Parallelogram bar leaning like the EZGG logo."""
+    off = h * slant
+    ImageDraw.Draw(im).polygon([(x0 + off, y), (x1 + off, y), (x1 - off, y + h), (x0 - off, y + h)], fill=color + (255,))
+
+
+def brand_tile(size, bar=RED, text=True):
+    """EZ logo, CLIP underneath, red bar under CLIP. text=False -> EZ + bar (tray)."""
+    S = 1024
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle([0, 0, S - 1, S - 1], radius=int(S * 0.2), fill=BG + (255,))
+    if text:
+        mw = int(S * 0.80)
+        mark = ez.resize((mw, int(ez.height * mw / ez.width)), Image.LANCZOS)
+        im.alpha_composite(mark, ((S - mw) // 2, int(S * 0.09)))
+        f = font(int(S * 0.30))
+        d = ImageDraw.Draw(im)
+        label = "CLIP"
+        tw = d.textlength(label, font=f)
+        while tw > S * 0.80:
+            f = font(int(f.size * 0.95)); tw = d.textlength(label, font=f)
+        cx, ty = S / 2, int(S * 0.64)
+        d.text((cx, ty), label, font=f, fill=(245, 245, 245, 255), anchor="mm")
+        bb = d.textbbox((cx, ty), label, font=f, anchor="mm")
+        slanted_bar(im, bb[0] + S * 0.01, bb[2] - S * 0.01, bb[3] + S * 0.045, int(S * 0.075), bar)
+    else:
+        mw = int(S * 0.90)
+        mark = ez.resize((mw, int(ez.height * mw / ez.width)), Image.LANCZOS)
+        im.alpha_composite(mark, ((S - mw) // 2, int(S * 0.16)))
+        slanted_bar(im, S * 0.14, S * 0.86, int(S * 0.70), int(S * 0.13), bar)
+    return im.resize((size, size), Image.LANCZOS)
+
+
 def ico(path, frames):
     frames[-1].save(path, sizes=[f.size for f in frames], append_images=frames[:-1])
 
 
 def multi(dot=RED):
     # every size says CLIP: small sizes use the compact layout
-    return [small_tile(s, dot) if s <= 48 else tile(s, dot=dot) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
+    return [brand_tile(s, bar=dot) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
 
 
 icons = os.path.join(ROOT, "app", "src-tauri", "icons")
-small_tile(32).save(os.path.join(icons, "32x32.png"))
-tile(128).save(os.path.join(icons, "128x128.png"))
-tile(256).save(os.path.join(icons, "128x128@2x.png"))
-tile(512).save(os.path.join(icons, "icon.png"))
+brand_tile(32).save(os.path.join(icons, "32x32.png"))
+brand_tile(128).save(os.path.join(icons, "128x128.png"))
+brand_tile(256).save(os.path.join(icons, "128x128@2x.png"))
+brand_tile(512).save(os.path.join(icons, "icon.png"))
 ico(os.path.join(icons, "icon.ico"), multi())
 
 res = os.path.join(ROOT, "recorder", "res")
 ico(os.path.join(res, "app.ico"), multi())
 # tray: small sizes, no text. Red dot = recording, gray dot = waiting
-tray = lambda dot: [tile(s, text=False, dot=dot) for s in (16, 20, 24, 32, 40, 48, 64)]
+tray = lambda dot: [brand_tile(s, bar=dot, text=False) for s in (16, 20, 24, 32, 40, 48, 64)]
 ico(os.path.join(res, "tray_rec.ico"), tray(RED))
 ico(os.path.join(res, "tray_idle.ico"), tray((110, 113, 122)))
 
 assets = os.path.join(ROOT, "app", "src", "assets")
 lg = logo.crop(logo.getbbox())
 lg.resize((520, int(lg.height * 520 / lg.width)), Image.LANCZOS).save(os.path.join(assets, "ezgg-logo.png"))
-tile(128).save(os.path.join(assets, "app-icon.png"))
+brand_tile(128).save(os.path.join(assets, "app-icon.png"))
 ez.resize((160, int(ez.height * 160 / ez.width)), Image.LANCZOS).save(os.path.join(assets, "ez-mark.png"))
 
 # preview sheet
-sheet = Image.new("RGBA", (1100, 330), (40, 42, 50, 255))
+sheet = Image.new("RGBA", (1000, 360), (40, 42, 50, 255))
 x = 20
-for s in (256, 128, 64, 32, 16):
-    sheet.alpha_composite(tile(s) if s > 48 else small_tile(s), (x, 20)); x += s + 20
-sheet.alpha_composite(tile(64, text=False, dot=RED), (20, 260 - 0)); sheet.alpha_composite(tile(64, text=False, dot=(110, 113, 122)), (100, 260))
+for sz in (256, 128, 64, 48, 32, 24, 16):
+    sheet.alpha_composite(brand_tile(sz), (x, 20)); x += sz + 18
+sheet.alpha_composite(brand_tile(48, text=False), (20, 296)); sheet.alpha_composite(brand_tile(48, bar=(110, 113, 122), text=False), (80, 296))
+sheet.alpha_composite(brand_tile(24, text=False), (140, 308)); sheet.alpha_composite(brand_tile(16, text=False), (176, 312))
 sheet.save(os.path.join(ROOT, "brand", "icon-preview.png"))
 print("icons written")
