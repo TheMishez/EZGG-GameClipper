@@ -69,16 +69,45 @@ def tile(size, text=True, dot=RED, bg=True):
     return im.resize((size, size), Image.LANCZOS)
 
 
+def small_tile(size, dot=RED):
+    """Small sizes (16-48 px): EZ on top, big bold CLIP underneath so it still reads."""
+    S = 1024
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle([0, 0, S - 1, S - 1], radius=int(S * 0.2), fill=BG + (255,))
+    mw = int(S * 0.86)
+    mark = ez.resize((mw, int(ez.height * mw / ez.width)), Image.LANCZOS)
+    im.alpha_composite(mark, (int(S * 0.07), int(S * 0.07)))
+    f = font(int(S * 0.36))
+    d = ImageDraw.Draw(im)
+    label = "CLIP"
+    tw = d.textlength(label, font=f)
+    r = int(S * 0.075)
+    gap = int(S * 0.03)
+    total = 2 * r + gap + tw
+    # shrink text if it doesn't fit
+    while total > S * 0.94:
+        f = font(int(f.size * 0.95)); tw = d.textlength(label, font=f); total = 2 * r + gap + tw
+    x0 = (S - total) / 2
+    cy = int(S * 0.74)
+    if dot == RED:
+        red_dot(im, x0 + r, cy, r)
+    else:
+        d.ellipse([x0, cy - r, x0 + 2 * r, cy + r], fill=dot + (255,))
+    ImageDraw.Draw(im).text((x0 + 2 * r + gap, cy), label, font=f, fill=(245, 245, 245, 255), anchor="lm")
+    return im.resize((size, size), Image.LANCZOS)
+
+
 def ico(path, frames):
     frames[-1].save(path, sizes=[f.size for f in frames], append_images=frames[:-1])
 
 
-def multi(text_from=48, dot=RED):
-    return [tile(s, text=s >= text_from, dot=dot) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
+def multi(dot=RED):
+    # every size says CLIP: small sizes use the compact layout
+    return [small_tile(s, dot) if s <= 48 else tile(s, dot=dot) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
 
 
 icons = os.path.join(ROOT, "app", "src-tauri", "icons")
-tile(32, text=False).save(os.path.join(icons, "32x32.png"))
+small_tile(32).save(os.path.join(icons, "32x32.png"))
 tile(128).save(os.path.join(icons, "128x128.png"))
 tile(256).save(os.path.join(icons, "128x128@2x.png"))
 tile(512).save(os.path.join(icons, "icon.png"))
@@ -101,7 +130,7 @@ ez.resize((160, int(ez.height * 160 / ez.width)), Image.LANCZOS).save(os.path.jo
 sheet = Image.new("RGBA", (1100, 330), (40, 42, 50, 255))
 x = 20
 for s in (256, 128, 64, 32, 16):
-    sheet.alpha_composite(tile(s), (x, 20)); x += s + 20
+    sheet.alpha_composite(tile(s) if s > 48 else small_tile(s), (x, 20)); x += s + 20
 sheet.alpha_composite(tile(64, text=False, dot=RED), (20, 260 - 0)); sheet.alpha_composite(tile(64, text=False, dot=(110, 113, 122)), (100, 260))
 sheet.save(os.path.join(ROOT, "brand", "icon-preview.png"))
 print("icons written")
