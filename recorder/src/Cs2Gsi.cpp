@@ -98,6 +98,35 @@ void Cs2Gsi::Handle(const std::string& body) {
 
   // only YOU count (not the player you spectate after dying)
   const bool me = provider && player && getStr(provider, L"steamid") == getStr(player, L"steamid");
+  if (stateCb_) {
+    Cs2State st;
+    auto mapO = getObj(root, L"map");
+    st.inMap = (bool)mapO;
+    st.map = map;
+    st.mode = getStr(mapO, L"mode");
+    st.phase = getStr(mapO, L"phase");
+    st.round = getNum(mapO, L"round", 0);
+    st.ctScore = getNum(getObj(mapO, L"team_ct"), L"score", 0);
+    st.tScore = getNum(getObj(mapO, L"team_t"), L"score", 0);
+    st.roundPhase = getStr(round, L"phase");
+    st.winTeam = getStr(round, L"win_team");
+    st.me = me;
+    if (me) {
+      st.name = getStr(player, L"name");
+      st.team = getStr(player, L"team");
+      auto ms = getObj(player, L"match_stats");
+      st.kills = getNum(ms, L"kills", 0);
+      st.assists = getNum(ms, L"assists", 0);
+      st.deaths = getNum(ms, L"deaths", 0);
+      st.mvps = getNum(ms, L"mvps", 0);
+      st.score = getNum(ms, L"score", 0);
+      auto ps = getObj(player, L"state");
+      st.roundKills = getNum(ps, L"round_kills", 0);
+      st.roundHs = getNum(ps, L"round_killhs", 0);
+      st.roundDmg = getNum(ps, L"round_totaldmg", 0);
+    }
+    stateCb_(st);
+  }
   if (me) {
     if (auto t = getStr(player, L"team"); !t.empty()) myTeam_ = t;
     if (auto state = getObj(player, L"state")) {

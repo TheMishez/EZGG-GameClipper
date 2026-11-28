@@ -24,6 +24,7 @@ add_executable(ezgg-recorder WIN32
   src/Exporter.cpp
   src/Tray.cpp
   src/Sounds.cpp
+  src/Match.cpp
   res/recorder.rc
 )
 

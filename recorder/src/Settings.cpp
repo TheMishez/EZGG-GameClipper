@@ -145,6 +145,8 @@ Settings LoadSettings() {
     s.cs2.secondsAfterKill = Num(c, L"secondsAfterKill", s.cs2.secondsAfterKill, 1, 15);
     s.cs2.preRollSec = Num(c, L"preRollSec", s.cs2.preRollSec, 2, 60);
     s.cs2.maxClipSec = Num(c, L"maxClipSec", s.cs2.maxClipSec, 10, 600);
+    s.cs2.recordMatches = Bool(c, L"recordMatches", s.cs2.recordMatches);
+    s.cs2.matchCasual = Bool(c, L"matchCasual", s.cs2.matchCasual);
     if (auto e = Obj(c, L"events")) {
       s.cs2.evKills = Bool(e, L"kills", s.cs2.evKills);
       s.cs2.evMultiOnly = Bool(e, L"multiOnly", s.cs2.evMultiOnly);

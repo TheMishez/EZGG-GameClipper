@@ -17,6 +17,7 @@
 #include "Tray.h"
 #include "Extras.h"
 #include "GameDetect.h"
+#include "Match.h"
 #include "PipeServer.h"
 #include "ReplayBuffer.h"
 #include "Settings.h"
@@ -53,6 +54,9 @@ class Recorder {
   bool StartPipeline(HWND window);
   void StopPipeline();
   void WatchGame();
+  void OnCs2State(const Cs2State& s);
+  void BeginMatch();
+  void EndMatch(bool wait);
 
   Settings s_;
   std::wstring outDir_;
@@ -88,6 +92,12 @@ class Recorder {
   int64_t firstKill_ = 0, saveAt_ = 0;
   int kills_ = 0, others_ = 0;
   std::wstring map_, lastTag_;
+
+  // whole-match recording (CS2)
+  std::mutex matchMtx_;
+  MatchWriter mw_;
+  MatchTracker mt_;
+  std::atomic<int> matchesSaved_{0};
 
   // game detection
   GameInfo game_;
@@ -154,7 +164,10 @@ bool Recorder::StartPipeline(HWND window) {
   buf_.Clear();
   buf_.Configure(s_.bufferSeconds, size_t(s_.maxBufferMB) << 20);
 
-  auto push = [this](PacketPtr p) { buf_.Push(std::move(p)); };
+  auto push = [this](PacketPtr p) {
+    if (mw_.Active()) mw_.Push(p);
+    buf_.Push(std::move(p));
+  };
 
   if (!cap_.Init(s_.video, window)) {
     error_ = "Screen capture failed to start (needs Windows 10 2004+ / Windows 11)";
@@ -267,6 +280,7 @@ bool Recorder::StartPipeline(HWND window) {
   if (ParseHotkey(s_.markHotkey, mods, vk)) markOn_ = RegisterHotKey(nullptr, kMarkHotkeyId, mods, vk) != FALSE;
   if (ParseHotkey(s_.muteHotkey, mods, vk)) muteOn_ = RegisterHotKey(nullptr, kMuteHotkeyId, mods, vk) != FALSE;
   // GSI always listens so clips get event markers; auto-clipping is decided in OnEvent
+  gsi_.SetStateCb([this](const Cs2State& st) { OnCs2State(st); });
   gsi_.Start((uint16_t)s_.cs2.port,
              [this](const std::string& type, int n, const std::wstring& map) { OnEvent(type, n, map); });
   {
@@ -284,6 +298,7 @@ bool Recorder::StartPipeline(HWND window) {
 
 void Recorder::StopPipeline() {
   gsi_.Stop();
+  EndMatch(true);  // finalize a running match recording before the encoder goes away
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
   if (markOn_) UnregisterHotKey(nullptr, kMarkHotkeyId);
   if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
@@ -428,8 +443,88 @@ void Recorder::ToggleMute() {
                s_.notify.position);
 }
 
+// ---------------- whole-match recording ----------------
+void Recorder::OnCs2State(const Cs2State& st) {
+  if (!running_ || !s_.cs2.recordMatches) return;
+  const bool modeOk = s_.cs2.matchCasual || st.mode == L"competitive" || st.mode == L"scrimcomp2v2" || st.mode == L"premier";
+  MatchTracker::Action a;
+  {
+    std::lock_guard lk(matchMtx_);
+    a = mt_.Update(st, QpcNow(), modeOk);
+  }
+  if (a == MatchTracker::Action::Begin) BeginMatch();
+  if (a == MatchTracker::Action::End) EndMatch(false);
+}
+
+void Recorder::BeginMatch() {
+  std::lock_guard lk(matchMtx_);
+  if (mw_.Active()) return;
+  std::wstring dir = outDir_ + L"\\Matches";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  wchar_t name[128];
+  std::wstring map = mt_.Map();
+  if (map.rfind(L"de_", 0) == 0) map = map.substr(3);
+  swprintf_s(name, L"CS2_%s_%04d-%02d-%02d_%02d-%02d", map.c_str(), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+  std::vector<com_ptr<IMFMediaType>> types(3);
+  types[0] = enc_.OutputType();
+  if (deskOn_) types[1] = desk_.OutputType();
+  if (micOn_ && !micMixed_) types[2] = mic_.OutputType();
+  if (!mw_.Open(dir + L"\\" + name + L".mp4", types)) {
+    Log("Match recording couldn't start");
+    mt_.Reset();
+    return;
+  }
+  if (s_.notify.recordingStarted) g_toast.Show(L"Recording match", map, s_.notify.position);
+}
+
+void Recorder::EndMatch(bool wait) {
+  std::wstring path;
+  std::string json;
+  {
+    std::lock_guard lk(matchMtx_);
+    if (!mw_.Active()) { mt_.Reset(); return; }
+    const int64_t base = mw_.Base(), end = QpcNow();
+    std::vector<std::pair<int64_t, std::string>> ev;
+    {
+      std::lock_guard lk2(evMtx_);
+      ev.assign(events_.begin(), events_.end());
+    }
+    json = mt_.Json(base < 0 ? end : base, end, ev);
+    path = mw_.Path();
+    mt_.Reset();
+  }
+  auto finish = [this, path, json] {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool ok;
+    {
+      std::lock_guard lk(matchMtx_);
+      ok = mw_.Close();
+    }
+    if (ok) {
+      std::wstring js = path.substr(0, path.size() - 4) + L".json";
+      if (FILE* f = _wfopen(js.c_str(), L"wb")) { fwrite(json.data(), 1, json.size(), f); fclose(f); }
+      matchesSaved_++;
+      EnforceStorage(outDir_ + L"\\Matches", s_.storage.limitGB, s_.storage.deleteAfterDays);
+      if (s_.notify.clipSaved) g_toast.Show(L"Match saved", L"Open it in Matches", s_.notify.position);
+    }
+    CoUninitialize();
+  };
+  if (wait) finish();
+  else std::thread(finish).detach();
+}
+
 void Recorder::Tick() {
   WatchGame();
+  {
+    bool due;
+    {
+      std::lock_guard lk(matchMtx_);
+      due = mt_.EndDue(QpcNow());
+    }
+    if (due) EndMatch(false);
+  }
   int seconds = 0;
   std::wstring tag;
   {
@@ -463,7 +558,7 @@ std::string Recorder::Status() {
     << ",\"dropped\":" << enc_.Dropped() << ",\"clipsSaved\":" << saved_.load() << ",\"outputDir\":\""
     << JsonEscape(outDir_) << "\",\"lastClip\":\"" << JsonEscape(last) << "\",\"hotkey\":\""
     << JsonEscape(s_.hotkey) << "\",\"markHotkey\":\"" << JsonEscape(s_.markHotkey)
-    << "\",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << "}";
+    << "\",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << "}";
   return o.str();
 }
 
