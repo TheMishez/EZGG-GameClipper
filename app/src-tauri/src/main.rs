@@ -58,6 +58,7 @@ fn default_settings() -> Value {
         },
         "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "position": "top-right" },
         "storage": { "limitGB": 0, "deleteAfterDays": 0 },
+        "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
         "ui": { "confirmDelete": true, "seekSec": 5 }
     })
 }

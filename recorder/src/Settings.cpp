@@ -161,6 +161,15 @@ Settings LoadSettings() {
     s.notify.marks = Bool(n, L"marks", s.notify.marks);
     s.notify.position = Str(n, L"position", s.notify.position);
   }
+  if (auto so = Obj(root, L"sounds")) {
+    s.sounds.volume = Num(so, L"volume", s.sounds.volume, 0, 100);
+    s.sounds.clipSaved = Bool(so, L"clipSaved", s.saveSound);
+    s.sounds.recording = Bool(so, L"recording", s.sounds.recording);
+    s.sounds.marks = Bool(so, L"marks", s.sounds.marks);
+    s.sounds.mute = Bool(so, L"mute", s.sounds.mute);
+  } else {
+    s.sounds.clipSaved = s.saveSound;  // older settings files
+  }
   if (auto st = Obj(root, L"storage")) {
     s.storage.limitGB = Num(st, L"limitGB", s.storage.limitGB, 0, 100000);
     s.storage.deleteAfterDays = Num(st, L"deleteAfterDays", s.storage.deleteAfterDays, 0, 3650);

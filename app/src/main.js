@@ -180,7 +180,7 @@ const PAGES = [
         { k: "clipSeconds", type: "select", label: "Clip length", desc: "How far back a clip reaches.",
           options: [[15, "15 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"], [120, "2 minutes"]],
           after: () => { if (get("clipSeconds") > get("bufferSeconds")) set("bufferSeconds", get("clipSeconds")); } },
-        { k: "saveSound", type: "toggle", label: "Play a sound when a clip saves" },
+        { k: "sounds.clipSaved", type: "toggle", label: "Play a sound when a clip saves", sound: "clip_saved" },
       ] },
       { title: "Marks", desc: "Press the mark key during a game. Marks (and game events) show on the clip's timeline.", rows: [
         { k: "markHotkey", type: "hotkey", label: "Mark key", desc: "Drops a mark at this moment." },
@@ -240,6 +240,15 @@ const PAGES = [
         { k: "notify.marks", type: "toggle", label: "Mark saved" },
         { k: "notify.position", type: "custom", render: cornerPicker },
       ] },
+      { title: "Sounds", desc: "Short sounds so you know it worked without looking. ▶ plays a preview.", rows: [
+        { k: "sounds.volume", type: "range", label: "Sound volume", min: 0, max: 100, step: 5, fmt: (v) => (v ? v + "%" : "Off") },
+        { k: "sounds.clipSaved", type: "toggle", label: "Clip saved", desc: "A failed save always plays a warning.", sound: "clip_saved" },
+        { k: "sounds.recording", type: "toggle", label: "Recording started / stopped", desc: "When a game opens and closes.", sound: ["rec_start", "rec_stop"] },
+        { k: "sounds.marks", type: "toggle", label: "Mark saved", sound: "mark" },
+        { k: "sounds.mute", type: "toggle", label: "Mic muted / unmuted", sound: ["mute", "unmute"] },
+        { type: "custom", label: "Clip failed sound", render: () => h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Clip failed"), h("span", {}, "Always on, so you never miss a failed save.")), h("div", { class: "ctl" }, previewBtn("clip_failed"))) },
+        { type: "custom", render: () => h("p", { class: "muted small", style: "padding:10px 0;margin:0" }, "Tip: sounds play on your speakers, so \"Everything you hear\" clips can pick them up. Use \"Game and voice chat\" to keep them out.") },
+      ] },
     ],
   },
   {
@@ -287,6 +296,16 @@ const PAGES = [
 ];
 
 // ---------------- custom widgets ----------------
+function playSound(name) {
+  const a = new Audio(`assets/sounds/${name}.wav`);
+  a.volume = Math.max(0, Math.min(1, (get("sounds.volume") ?? 60) / 100));
+  a.play().catch(() => {});
+}
+function previewBtn(names) {
+  const list = [].concat(names);
+  return h("button", { class: "btn ghost small", title: "Preview", onclick: () => list.forEach((n, i) => setTimeout(() => playSound(n), i * 650)) }, "▶");
+}
+
 function extraOutputs() {
   const box = h("div", {});
   const draw = () => {
@@ -576,7 +595,7 @@ function rowEl(r) {
   }
   const el = h("div", { class: "row", "data-k": r.k || "" },
     h("div", { class: "lbl" }, h("b", {}, r.label), r.desc ? h("span", { class: "desc" }, valOf(r.desc)) : null),
-    h("div", { class: "ctl" }, control(r)));
+    h("div", { class: "ctl" }, r.sound ? previewBtn(r.sound) : null, control(r)));
   el._row = r;
   return el;
 }

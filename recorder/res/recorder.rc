@@ -2,3 +2,12 @@
 1   ICON "app.ico"
 101 ICON "tray_rec.ico"
 102 ICON "tray_idle.ico"
+
+// sound cues (built by tools/make_sounds.py)
+201 RCDATA "sounds/clip_saved.wav"
+202 RCDATA "sounds/clip_failed.wav"
+203 RCDATA "sounds/rec_start.wav"
+204 RCDATA "sounds/rec_stop.wav"
+205 RCDATA "sounds/mark.wav"
+206 RCDATA "sounds/mute.wav"
+207 RCDATA "sounds/unmute.wav"

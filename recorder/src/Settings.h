@@ -63,6 +63,11 @@ struct NotifySettings {
   std::wstring position = L"top-right";  // top-left | top-right | bottom-left | bottom-right
 };
 
+struct SoundSettings {
+  uint32_t volume = 60;  // percent
+  bool clipSaved = true, recording = true, marks = true, mute = true;
+};
+
 struct StorageSettings {
   uint32_t limitGB = 0;          // 0 = no limit; oldest unstarred clips go first
   uint32_t deleteAfterDays = 0;  // 0 = never
@@ -87,6 +92,7 @@ struct Settings {
   Cs2Settings cs2;
   NotifySettings notify;
   StorageSettings storage;
+  SoundSettings sounds;
 };
 
 std::wstring AppDataDir();

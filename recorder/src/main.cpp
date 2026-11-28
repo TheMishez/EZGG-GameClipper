@@ -13,6 +13,7 @@
 #include "ClipWriter.h"
 #include "Cs2Gsi.h"
 #include "Exporter.h"
+#include "Sounds.h"
 #include "Tray.h"
 #include "Extras.h"
 #include "GameDetect.h"
@@ -130,6 +131,7 @@ void Recorder::WatchGame() {
     // keep recording through alt-tabs; stop only when the game process exits
     if (gameProc_ && WaitForSingleObject(gameProc_, 0) == WAIT_OBJECT_0) {
       Log("%s closed, stopping capture", Utf8(game_.exe).c_str());
+      if (s_.sounds.recording) PlayCue(Cue::RecStop, s_.sounds.volume);
       Stop();
     }
     return;
@@ -139,7 +141,9 @@ void Recorder::WatchGame() {
   Log("Game detected: %s", Utf8(g.exe).c_str());
   game_ = g;
   gameProc_ = OpenProcess(SYNCHRONIZE, FALSE, g.pid);
-  if (!StartPipeline(s_.captureTarget == L"game" ? g.hwnd : nullptr)) {
+  if (StartPipeline(s_.captureTarget == L"game" ? g.hwnd : nullptr)) {
+    if (s_.sounds.recording) PlayCue(Cue::RecStart, s_.sounds.volume);
+  } else {
     nextDetect_ = now + 100'000'000;  // back off 10 s before retrying
     Stop();
   }
@@ -325,7 +329,8 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   std::wstring path = outDir_ + L"\\" + name + (tag.empty() ? L"" : L"_" + SafeName(tag)) + L".mp4";
   const int64_t start = snap.start;
   const int64_t end = tracks[0].packets.empty() ? start : tracks[0].packets.back()->pts + tracks[0].packets.back()->dur;
-  const bool beep = s_.saveSound;
+  const bool beep = s_.sounds.clipSaved;
+  const uint32_t soundVol = s_.sounds.volume;
   const bool notify = s_.notify.clipSaved;
   const std::wstring notifyPos = s_.notify.position;
   const uint32_t limitGB = s_.storage.limitGB, days = s_.storage.deleteAfterDays;
@@ -347,7 +352,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   std::string sidecar = js.str();
 
   saving_++;
-  std::thread([this, path, start, beep, notify, notifyPos, limitGB, days, sidecar, tag,
+  std::thread([this, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag,
                tracks = std::move(tracks)]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // low priority: muxing must never steal frames from the game
@@ -370,7 +375,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
     if (notify)
       g_toast.Show(ok ? L"Clip saved" : L"Clip failed to save", ok ? (tag.empty() ? L"EZGG Game Clipper" : tag) : L"See logs",
                    notifyPos);
-    if (beep) MessageBeep(ok ? MB_OK : MB_ICONHAND);
+    if (beep || !ok) PlayCue(ok ? Cue::ClipSaved : Cue::ClipFailed, soundVol);
     saving_--;
     CoUninitialize();
   }).detach();
@@ -412,11 +417,13 @@ void Recorder::Mark() {
     std::lock_guard lk(evMtx_);
     events_.push_back({QpcNow(), "mark"});
   }
+  if (s_.sounds.marks) PlayCue(Cue::Mark, s_.sounds.volume);
   if (s_.notify.marks) g_toast.Show(L"Marked", L"It'll show on the clip timeline", s_.notify.position);
 }
 
 void Recorder::ToggleMute() {
   micMuted_ = !micMuted_;
+  if (s_.sounds.mute) PlayCue(micMuted_ ? Cue::Mute : Cue::Unmute, s_.sounds.volume);
   g_toast.Show(micMuted_ ? L"Mic muted in recordings" : L"Mic recording again", L"Discord is not affected",
                s_.notify.position);
 }
