@@ -19,7 +19,7 @@ function newProject(clipList) {
   return {
     segs: clipList.map((c) => ({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] })),
     sel: 0, aspect: "original", cropX: 0.5, text: "", textPos: "bottom", textSize: 7,
-    gameVolume: 100, micVolume: 100, preset: "original",
+    gameVolume: 100, micVolume: 100, preset: "original", exact: true,
     name: (clipList[0]?.name || "clip") + "_edit",
   };
 }
@@ -31,9 +31,10 @@ function openEditor(clipList) {
 const segOut = (g) => ((g.end ?? 0) - g.start) / g.speed;
 const totalOut = () => ed.segs.reduce((a, g) => a + segOut(g), 0);
 const outStartOf = (i) => ed.segs.slice(0, i).reduce((a, g) => a + segOut(g), 0);
+const frontTrimmed = () => ed.segs.some((g) => g.start > 0.05);
 const needsEncode = () => {
   const p = ED_PRESETS[ed.preset];
-  return ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
+  return (ed.exact && frontTrimmed()) || ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
     ed.gameVolume !== 100 || ed.micVolume !== 100 || p.size || p.targetMB || p.maxFps || p.forceEncode;
 };
 
@@ -68,10 +69,11 @@ function renderEditor() {
       h("div", { class: "ed-timeline", id: "edTimeline" }),
       h("div", { class: "ed-add" },
         h("button", { class: "btn ghost small", onclick: toggleAddList }, "+ Add a clip (montage)"),
-        h("span", { class: "muted small" }, "Click the timeline to move · C splits · Delete removes a part · Space plays"),
+        h("span", { class: "muted small" }, "Drag a part's yellow edges to trim (Shift = fine) · [ ] trim to playhead · , . step a frame · C splits · Delete removes · Space plays"),
       ),
       h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
     h("div", { class: "ed-side" },
+      panel("Trim", h("div", { id: "edTrim" })),
       panel("Crop", h("div", { class: "seg wide", id: "edAspect" }, [["original", "Original"], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"]].map(([v, l]) =>
         h("button", { class: ed.aspect === v ? "on" : "", onclick: () => { ed.aspect = v; markSeg("#edAspect", v); drawOverlay(); updateMode(); } , "data-v": v }, l))),
         h("p", { class: "muted small" }, "Drag the box on the video to frame it.")),
@@ -87,6 +89,8 @@ function renderEditor() {
         h("select", { id: "edPreset", onchange: (e) => { ed.preset = e.target.value; const p = ED_PRESETS[ed.preset]; if (p.aspect) { ed.aspect = p.aspect; markSeg("#edAspect", p.aspect); drawOverlay(); } $("#edPresetNote").textContent = p.note; updateMode(); } },
           Object.entries(ED_PRESETS).map(([k, p]) => h("option", { value: k, selected: k === ed.preset }, p.label))),
         h("p", { class: "muted small", id: "edPresetNote" }, ED_PRESETS[ed.preset].note),
+        h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ed.exact, onchange: (e) => { ed.exact = e.target.checked; updateMode(); } }),
+          h("span", {}, "Frame-exact cuts", h("small", {}, "Lossless export can only cut on keyframes (about every second). On = the clip starts exactly where you trimmed it (re-encodes)."))),
         h("button", { class: "btn", id: "edExportBtn", style: "width:100%", onclick: doExport }, "Export"),
         h("div", { class: "ed-progress hidden", id: "edProg" }, h("div", { id: "edProgBar" })),
         h("div", { class: "muted small", id: "edExportMsg" })),
@@ -139,6 +143,7 @@ function drawTimeline() {
   ed.segs.forEach((g, i) => {
     const blk = h("div", { class: "ed-seg" + (i === ed.sel ? " on" : "") + (g.speed !== 1 ? " speed" : ""), style: `flex:${segOut(g) / total}`,
       onclick: (e) => {
+        if (e.target.classList.contains("ed-handle")) return;
         ed.sel = i;
         const r = e.currentTarget.getBoundingClientRect();
         seekOut(outStartOf(i) + ((e.clientX - r.left) / r.width) * segOut(g));
@@ -146,6 +151,9 @@ function drawTimeline() {
       } },
       h("span", {}, `${g.name.replace(/^EZClip_/, "")}${g.speed !== 1 ? " · " + g.speed + "×" : ""}`),
       h("small", {}, fmtTime(segOut(g))));
+    // drag handles: front (left) and back (right) edge trim this part
+    blk.append(h("div", { class: "ed-handle l", title: "Drag to trim the start" }), h("div", { class: "ed-handle r", title: "Drag to trim the end" }));
+    $$(".ed-handle", blk).forEach((hd) => hd.addEventListener("pointerdown", (e) => startTrimDrag(e, i, hd.classList.contains("l") ? "start" : "end")));
     // game events / marks inside this part
     for (const ev of g.events || []) if (ev.t >= g.start && ev.t <= g.end)
       blk.append(h("i", { class: "ed-ev", style: `left:${((ev.t - g.start) / (g.end - g.start)) * 100}%`, title: ev.type }, EV_ICON[ev.type] || "•"));
@@ -156,6 +164,89 @@ function drawTimeline() {
   $$("#edSpeed button").forEach((b) => b.classList.toggle("on", Number(b.dataset.sp) === ed.segs[ed.sel]?.speed));
   updateHead();
   updateMode();
+  drawTrimPanel();
+}
+
+// ---------------- precise trimming ----------------
+const FRAME = 1 / 60;
+const fmtPrecise = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;
+function setEdge(i, edge, t, seek = true) {
+  const g = ed.segs[i];
+  const max = g.full || g.end;
+  if (edge === "start") g.start = Math.max(0, Math.min(t, g.end - 0.1));
+  else g.end = Math.min(max, Math.max(t, g.start + 0.1));
+  if (seek) previewAt(i, edge === "start" ? g.start : Math.max(g.start, g.end - 0.02));
+}
+// show the exact frame at an edge while trimming
+function previewAt(i, srcTime) {
+  stopEdPlayback();
+  loadSeg(i, srcTime);
+  setTimeout(updateHead, 30);
+}
+function drawTrimPanel() {
+  const box = $("#edTrim");
+  if (!box || !ed.segs[ed.sel]) return;
+  const i = ed.sel, g = ed.segs[i];
+  const max = g.full || g.end;
+  box.innerHTML = "";
+  const edgeRow = (edge, label) => {
+    const val = h("b", { class: "ed-tval" }, fmtPrecise(g[edge]));
+    const rng = h("input", { type: "range", min: 0, max: max, step: FRAME, value: g[edge],
+      oninput: (e) => { setEdge(i, edge, Number(e.target.value)); val.textContent = fmtPrecise(g[edge]); e.target.value = g[edge]; refreshBlocks(); },
+      onchange: () => drawTimeline() });
+    const nudge = (d, txt, tip) => h("button", { class: "btn ghost small", title: tip, onclick: () => { setEdge(i, edge, g[edge] + d); drawTimeline(); } }, txt);
+    return h("div", { class: "ed-trimrow" },
+      h("div", { class: "ed-trimhead" }, h("span", {}, label), val),
+      rng,
+      h("div", { class: "ed-nudges" },
+        nudge(-1, "−1s", "Back 1 second"), nudge(-0.1, "−0.1", "Back 0.1 s"), nudge(-FRAME, "−1f", "Back 1 frame"),
+        nudge(FRAME, "+1f", "Forward 1 frame"), nudge(0.1, "+0.1", "Forward 0.1 s"), nudge(1, "+1s", "Forward 1 second"),
+        h("button", { class: "btn ghost small", title: "Set to where the playhead is", onclick: () => {
+          const v = $("#edVideo");
+          if (edPlay.idx !== i) return toast("Move the playhead into this part first");
+          setEdge(i, edge, v.currentTime, false); drawTimeline();
+        } }, "⌖ Playhead")));
+  };
+  box.append(
+    h("p", { class: "muted small" }, `Part ${i + 1} of ${ed.segs.length} · ${fmtPrecise(segOut(g))} long. Drag the yellow edges on the timeline, or fine-tune here.`),
+    edgeRow("start", "Start (front)"), edgeRow("end", "End (back)"));
+}
+// live-update block sizes without rebuilding (keeps drags smooth)
+function refreshBlocks() {
+  const total = totalOut() || 1;
+  $$("#edTimeline .ed-seg").forEach((b, i) => {
+    const g = ed.segs[i];
+    if (!g) return;
+    b.style.flex = String(segOut(g) / total);
+    const sm = $("small", b);
+    if (sm) sm.textContent = fmtTime(segOut(g));
+  });
+  updateHead();
+}
+function startTrimDrag(e, i, edge) {
+  e.stopPropagation();
+  e.preventDefault();
+  ed.sel = i;
+  $$("#edTimeline .ed-seg").forEach((b, k) => b.classList.toggle("on", k === i));
+  const g = ed.segs[i];
+  const tl = $("#edTimeline");
+  const pxPerOutSec = tl.clientWidth / (totalOut() || 1);  // fixed for the whole drag
+  const x0 = e.clientX, t0 = g[edge];
+  const move = (ev) => {
+    const dSrc = ((ev.clientX - x0) / pxPerOutSec) * g.speed;
+    // hold Shift for fine control (1/4 speed)
+    setEdge(i, edge, t0 + (ev.shiftKey ? dSrc / 4 : dSrc));
+    refreshBlocks();
+    const tv = $$("#edTrim .ed-tval")[edge === "start" ? 0 : 1];
+    if (tv) tv.textContent = fmtPrecise(g[edge]);
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    drawTimeline();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
 }
 function currentOut() {
   const v = $("#edVideo");
@@ -300,7 +391,7 @@ function updateMode() {
   const m = $("#edMode");
   if (!m || !ed) return;
   const enc = needsEncode();
-  m.textContent = enc ? "Re-encodes on your GPU" : "Lossless · instant";
+  m.textContent = enc ? "Re-encodes on your GPU" : frontTrimmed() ? "Lossless · start snaps to a keyframe" : "Lossless · instant";
   m.className = "tag" + (enc ? "" : " acc");
 }
 
@@ -315,6 +406,7 @@ async function doExport() {
     segments: ed.segs.map((g) => ({ src: g.src, start: g.start, end: g.end, speed: g.speed })),
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
+    exact: ed.exact && frontTrimmed(),
     size: p.size, maxFps: p.maxFps, targetMB: p.targetMB, bitrateKbps: p.forceEncode ? Math.round(S.video?.bitrateKbps || 40000) : 0,
   };
   if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${name}.mp4 already exists. Replace it?`)) return;
@@ -352,6 +444,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === " ") { e.preventDefault(); togglePlay(); }
   else if (e.key === "c" || e.key === "C") splitAtPlayhead();
   else if (e.key === "Delete") deleteSeg();
+  else if (e.key === "[" || e.key === "]") {
+    const v = $("#edVideo");
+    setEdge(edPlay.idx, e.key === "[" ? "start" : "end", v.currentTime, false);
+    ed.sel = edPlay.idx;
+    drawTimeline();
+  } else if (e.key === ",") { stopEdPlayback(); $("#edVideo").currentTime -= FRAME; setTimeout(updateHead, 30); }
+  else if (e.key === ".") { stopEdPlayback(); $("#edVideo").currentTime += FRAME; setTimeout(updateHead, 30); }
   else if (e.key === "ArrowLeft") seekOut(Math.max(0, currentOut() - (S.ui?.seekSec || 5)));
   else if (e.key === "ArrowRight") seekOut(Math.min(totalOut(), currentOut() + (S.ui?.seekSec || 5)));
 });

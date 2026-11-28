@@ -31,6 +31,7 @@ struct Spec {
   int size = 0, maxFps = 0;
   double targetMB = 0;
   uint32_t bitrateKbps = 0;
+  bool exact = false;  // frame-exact cuts: re-encode instead of snapping to keyframes
 };
 
 double Num(JsonObject const& o, const wchar_t* k, double d) {
@@ -70,6 +71,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.maxFps = (int)Num(o, L"maxFps", 0);
   s.targetMB = Num(o, L"targetMB", 0);
   s.bitrateKbps = (uint32_t)Num(o, L"bitrateKbps", 0);
+  s.exact = o.HasKey(L"exact") && o.GetNamedValue(L"exact").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"exact");
   if (s.out.empty() || s.segs.empty()) { err = "nothing to export"; return false; }
   return true;
 }
@@ -77,7 +79,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1) return false;
-  return s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
+  return !s.exact && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
 
