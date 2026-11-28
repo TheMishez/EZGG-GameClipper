@@ -25,6 +25,8 @@ fn default_settings() -> Value {
         "preset": "high",
         "hotkey": "Alt+F10",
         "markHotkey": "F7",
+        "recordHotkey": "F9",
+        "discord": { "webhook": "", "message": "" },
         "muteHotkey": "",
         "pttKey": "",
         "bufferSeconds": 60,
@@ -59,7 +61,7 @@ fn default_settings() -> Value {
         "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "position": "top-right" },
         "storage": { "limitGB": 0, "deleteAfterDays": 0 },
         "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
-        "ui": { "confirmDelete": true, "seekSec": 5 }
+        "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true }
     })
 }
 
@@ -241,7 +243,16 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(json!({}));
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let thumb = app_dir()
+                .join("thumbs")
+                .join(format!("{}_{}.jpg", stem, meta.len()));
             out.push(json!({
+                "thumb": if thumb.exists() { thumb.display().to_string() } else { String::new() },
                 "path": p.display().to_string(),
                 "name": p.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
                 "size": meta.len(),
@@ -263,6 +274,165 @@ fn delete_clip(path: String) -> Result<(), String> {
     }
     let _ = fs::remove_file(PathBuf::from(&path).with_extension("json"));
     fs::remove_file(path).map_err(|e| e.to_string())
+}
+
+// ---------------- sharing ----------------
+/// Puts the clip file on the clipboard, so Ctrl+V in Discord / Explorer pastes it.
+#[tauri::command]
+fn copy_clip(path: String) -> Result<(), String> {
+    let lit = path.replace('\'', "''");
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("Set-Clipboard -LiteralPath '{lit}'"),
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let st = cmd.status().map_err(|e| e.to_string())?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err("couldn't copy to the clipboard".into())
+    }
+}
+
+fn http() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .user_agent("EZGG-Game-Clipper")
+        .timeout(Duration::from_secs(180))
+        .build()
+        .unwrap()
+}
+
+/// Posts a clip (or just a message) to a Discord channel webhook.
+#[tauri::command]
+async fn send_discord(
+    webhook: String,
+    path: Option<String>,
+    message: String,
+) -> Result<(), String> {
+    if !webhook.starts_with("https://discord.com/api/webhooks/")
+        && !webhook.starts_with("https://discordapp.com/api/webhooks/")
+    {
+        return Err("That doesn't look like a Discord webhook URL".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload = json!({ "content": message, "username": "EZGG Clipper" }).to_string();
+        let mut form = reqwest::blocking::multipart::Form::new().text("payload_json", payload);
+        if let Some(p) = path {
+            form = form.file("files[0]", &p).map_err(|e| e.to_string())?;
+        }
+        let r = http()
+            .post(&webhook)
+            .multipart(form)
+            .send()
+            .map_err(|e| e.to_string())?;
+        if r.status().is_success() {
+            Ok(())
+        } else {
+            let code = r.status();
+            Err(format!(
+                "Discord said {code}: {}",
+                r.text()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            ))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn temp_file(name: String) -> String {
+    std::env::temp_dir().join(name).display().to_string()
+}
+
+// ---------------- updates (GitHub Releases) ----------------
+const RELEASES: &str = "https://api.github.com/repos/TheMishez/EZGG-GameClipper/releases/latest";
+
+fn ver(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v')
+        .split('.')
+        .map(|x| x.parse().unwrap_or(0))
+        .collect()
+}
+
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let r: Value = http()
+            .get(RELEASES)
+            .send()
+            .map_err(|e| e.to_string())?
+            .json()
+            .map_err(|e| e.to_string())?;
+        let tag = r["tag_name"].as_str().unwrap_or("").to_string();
+        let url = r["assets"]
+            .as_array()
+            .and_then(|a| {
+                a.iter().find(|x| {
+                    x["name"]
+                        .as_str()
+                        .map(|n| n.ends_with(".exe"))
+                        .unwrap_or(false)
+                })
+            })
+            .and_then(|x| x["browser_download_url"].as_str())
+            .unwrap_or("")
+            .to_string();
+        Ok(json!({
+            "current": current,
+            "latest": tag.trim_start_matches('v'),
+            "newer": !tag.is_empty() && !url.is_empty() && ver(&tag) > ver(&current),
+            "notes": r["body"].as_str().unwrap_or(""),
+            "url": url
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Downloads the new installer and runs it (it closes the recorder, installs, restarts it).
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !url
+        .to_lowercase()
+        .starts_with("https://github.com/themishez/ezgg-gameclipper/releases/download/")
+    {
+        return Err("unexpected download location".into());
+    }
+    let dest = std::env::temp_dir().join("EZGG-Game-Clipper-Setup.exe");
+    let d2 = dest.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let bytes = http()
+            .get(&url)
+            .send()
+            .map_err(|e| e.to_string())?
+            .bytes()
+            .map_err(|e| e.to_string())?;
+        fs::write(&d2, &bytes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    std::process::Command::new(&dest)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 /// Whole-match recordings: <clips folder>\Matches\*.mp4 + .json summary
@@ -421,7 +591,13 @@ fn main() {
             read_log,
             open_path,
             reset_settings,
-            list_matches
+            list_matches,
+            copy_clip,
+            send_discord,
+            temp_file,
+            check_update,
+            install_update,
+            app_version
         ])
         .run(tauri::generate_context!())
         .expect("error while running EZGG Game Clipper");

@@ -28,8 +28,10 @@
       <span class="chip" id="chipMark"><kbd>F7</kbd>Mark</span>
       <span class="spacer"></span>
       <span class="saved" id="savedNote"></span>
+      <button class="btn ghost small rec" id="recBtn" title="Start / stop a full recording">● Record</button>
       <button class="btn small" id="clipNow">Clip now</button>
     </header>
+    <div id="updateBar" class="updatebar hidden"></div>
     <div id="view" class="view"></div>
   </div>
 
@@ -57,6 +59,8 @@
       <div class="modal-actions">
         <button class="btn ghost" id="showFile">Show in folder</button>
         <button class="btn ghost" id="renameClip">Rename</button>
+        <button class="btn ghost" id="copyClip" title="Then Ctrl+V in Discord">📋 Copy</button>
+        <button class="btn ghost" id="discordClip">Send to Discord</button>
         <button class="btn" id="editClip">✂ Open in editor</button>
         <span class="spacer"></span>
         <button class="btn danger" id="deleteClip">Delete</button>

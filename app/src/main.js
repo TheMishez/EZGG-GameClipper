@@ -212,6 +212,7 @@ const PAGES = [
       { title: "In game", rows: [
         { k: "hotkey", type: "hotkey", label: "Save a clip", desc: () => `Saves the last ${get("clipSeconds")} seconds.` },
         { k: "markHotkey", type: "hotkey", label: "Mark a moment", desc: "Puts a mark on the timeline." },
+        { k: "recordHotkey", type: "hotkey", label: "Start / stop recording", desc: "Records anything, even outside a game, until you press it again." },
         { k: "muteHotkey", type: "hotkey", label: "Mute the microphone", desc: "Mutes your voice in recordings, not in Discord." },
         { k: "pttKey", type: "hotkey", label: "Push to talk", desc: "Used only when the mic records while held. Mouse4/5 work.", mouse: true },
       ] },
@@ -288,14 +289,36 @@ const PAGES = [
     ],
   },
   {
+    id: "sharing", icon: "↗", title: "Sharing", sub: "Send clips straight to a Discord channel. No cloud needed.",
+    sections: [
+      { title: "Discord", desc: "In Discord: Channel settings → Integrations → Webhooks → New webhook → Copy webhook URL. Paste it here.", rows: [
+        { k: "discord.webhook", type: "text", label: "Webhook URL", placeholder: "https://discord.com/api/webhooks/…" },
+        { k: "discord.message", type: "text", label: "Message", desc: "Posted with the clip. {name} is the clip's name.", placeholder: "{name}" },
+        { type: "button", label: "Test it", desc: "Posts a short message to the channel.", text: "Send test",
+          action: async () => { try { await invoke("send_discord", { webhook: get("discord.webhook") || "", path: null, message: "EZGG Clipper is connected ✅" }); toast("Sent! Check the channel"); } catch (e) { toast(String(e), 5000); } } },
+      ] },
+      { title: "How it sends", rows: [{ type: "custom", render: () => h("p", { class: "muted small", style: "padding:10px 0;margin:0" },
+        "Clips over 9.5 MB are shrunk first with the Discord (10 MB) export preset, on your GPU. The original stays untouched.") }] },
+    ],
+  },
+  {
     id: "logs", icon: "≡", title: "Logs", sub: "What the recorder is doing. Send this if something breaks.",
     sections: [{ rows: [{ type: "custom", render: logView }] }],
   },
   {
     id: "about", icon: "ⓘ", title: "About", sub: "EZGG Game Clipper by EZGGco.",
-    sections: [{ rows: [{ type: "custom", render: () => h("div", { class: "row block" },
-      h("p", {}, "Version 0.1 · Lightweight game clipper: GPU encoding, RAM replay buffer, nothing injected into games."),
-      h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log")) }] }],
+    sections: [
+      { rows: [{ type: "custom", render: () => {
+        const v = h("b", {}, "…");
+        invoke("app_version").then((x) => (v.textContent = "v" + x));
+        return h("div", { class: "row block" }, h("p", {}, "Version ", v, " · Lightweight game clipper: GPU encoding, RAM replay buffer, nothing injected into games."),
+          h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log"));
+      } }] },
+      { title: "Updates", rows: [
+        { k: "ui.autoUpdate", type: "toggle", label: "Check for updates when the app opens" },
+        { type: "button", label: "Check now", desc: "New versions come from the EZGG GitHub releases.", text: "Check for updates", action: () => checkUpdate(true) },
+      ] },
+    ],
   },
 ];
 
@@ -724,6 +747,9 @@ async function pollStatus() {
     $("#statusText").textContent = status.running
       ? `Recording${status.game ? " " + status.game.replace(/\.exe$/i, "") : ""}${status.matchRecording ? " · match ●" : ""} · ${status.bufferSec}s ready${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
       : status.mode === "off" ? "Recording off" : waiting ? "Waiting for a game" : `Not recording${status.error ? ": " + status.error : ""}`;
+    const rb = $("#recBtn");
+    rb.classList.toggle("on", !!status.manualRecording);
+    rb.textContent = status.manualRecording ? `■ Stop ${fmtTime(status.manualSec || 0)}` : `● Record${status.recordHotkey ? " (" + status.recordHotkey + ")" : ""}`;
     $("#statusText").title = `Encoder: ${status.encoder || "?"} · ${status.width}×${status.height}@${status.fps} · dropped frames: ${status.dropped}`;
     if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library") loadClips(); }
     if (status.matchesSaved !== pollStatus.lastM) {
@@ -740,6 +766,7 @@ async function pollStatus() {
     $("#statusText").append("Recorder stopped ", h("button", { class: "btn small", onclick: async () => { try { await invoke("start_recorder"); toast("Starting…"); } catch (e) { toast(String(e), 5000); } } }, "Start"));
   }
 }
+$("#recBtn").onclick = async () => { try { await rec("record"); setTimeout(pollStatus, 400); } catch (e) { toast(String(e)); } };
 $("#clipNow").onclick = async () => { try { await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
 $(".nav-item.edit").onclick = () => go("editor");
@@ -758,7 +785,7 @@ function renderLibrary() {
     h("div", { class: "toolbar" },
       h("input", { type: "text", placeholder: "Search clips", value: filterText, oninput: (e) => { filterText = e.target.value; renderGrid(); } }),
       h("select", { onchange: (e) => { filterKind = e.target.value; renderGrid(); } },
-        [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["manual", "Hotkey clips"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
+        [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["manual", "Hotkey clips"], ["recordings", "Recordings"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
       h("span", { class: "muted spacer", id: "clipCount" }),
       h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir }) }, "Open folder"),
       h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
@@ -767,25 +794,112 @@ function renderLibrary() {
       h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
   loadClips();
 }
+let gridShown = 60;
+const thumbQueue = [];
+let thumbBusy = false;
+function queueThumb(c, img) {
+  thumbQueue.push([c, img]);
+  if (!thumbBusy) nextThumb();
+}
+async function nextThumb() {
+  const job = thumbQueue.shift();
+  if (!job) { thumbBusy = false; return; }
+  thumbBusy = true;
+  const [c, img] = job;
+  try {
+    const r = await rec("thumb\t" + c.path);
+    if (r.ok) { c.thumb = r.thumb; img.src = convertFileSrc(r.thumb); img.classList.remove("ph"); }
+  } catch {}
+  nextThumb();
+}
 function renderGrid() {
   const grid = $("#grid");
   if (!grid) return;
+  thumbQueue.length = 0;
   const q = filterText.toLowerCase();
   const shown = clips.filter((c) => (!q || c.name.toLowerCase().includes(q)) &&
-    (filterKind !== "starred" || c.starred) && (filterKind !== "auto" || c.name.includes("_CS2_")) && (filterKind !== "manual" || !c.name.includes("_CS2_")));
+    (filterKind !== "starred" || c.starred) && (filterKind !== "auto" || c.name.includes("_CS2_")) &&
+    (filterKind !== "manual" || (!c.name.includes("_CS2_") && !c.name.startsWith("EZRec_"))) && (filterKind !== "recordings" || c.name.startsWith("EZRec_")));
   $("#clipCount").textContent = `${shown.length} clip${shown.length === 1 ? "" : "s"}`;
   $("#empty").classList.toggle("hidden", clips.length > 0);
   grid.innerHTML = "";
-  for (const c of shown) {
+  for (const c of shown.slice(0, gridShown)) {
     const kills = c.name.match(/_CS2_.*?(\d+K)$/);
-    const v = h("video", { preload: "metadata", muted: true, src: convertFileSrc(c.path) + "#t=0.5" });
-    const el = h("div", { class: "clip", onclick: () => openPlayer(c), onmouseenter: () => v.play().catch(() => {}), onmouseleave: () => { v.pause(); v.currentTime = 0.5; } },
-      v, c.starred ? h("span", { class: "starred" }, "★") : null,
+    // a still image per card (fast); the video only loads while you hover
+    const img = h("img", { class: "thumb" + (c.thumb ? "" : " ph"), loading: "lazy", src: c.thumb ? convertFileSrc(c.thumb) : "assets/app-icon.png", alt: "" });
+    if (!c.thumb) queueThumb(c, img);
+    const media = h("div", { class: "media" }, img);
+    let vid = null;
+    const el = h("div", { class: "clip", onclick: () => openPlayer(c),
+      onmouseenter: () => { vid = h("video", { muted: true, autoplay: true, loop: true, src: convertFileSrc(c.path) + "#t=0.5" }); media.append(vid); vid.play().catch(() => {}); },
+      onmouseleave: () => { if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; } } },
+      media, c.starred ? h("span", { class: "starred" }, "★") : null,
+      c.name.startsWith("EZRec_") ? h("span", { class: "rectag" }, "REC") : null,
+      h("div", { class: "qa" },
+        h("button", { title: "Copy (then Ctrl+V in Discord)", onclick: (e) => { e.stopPropagation(); copyClip(c); } }, "📋"),
+        h("button", { title: "Send to Discord", onclick: (e) => { e.stopPropagation(); sendToDiscord(c); } }, "➤"),
+        h("button", { title: "Open in editor", onclick: (e) => { e.stopPropagation(); openEditor([c]); } }, "✂")),
       h("div", { class: "meta" }, h("div", { class: "name" }, c.name),
         h("div", { class: "subl" }, h("span", {}, fmtDate(c.modified)),
           h("span", {}, kills ? h("span", { class: "tag acc" }, kills[1]) : null, " ", c.events?.length ? `${c.events.length} events · ` : "", fmtSize(c.size)))));
     grid.append(el);
   }
+  if (shown.length > gridShown) {
+    const more = h("button", { class: "btn ghost", style: "grid-column:1/-1", onclick: () => { gridShown += 60; renderGrid(); } }, `Show more (${shown.length - gridShown} left)`);
+    grid.append(more);
+    new IntersectionObserver((en, ob) => { if (en[0].isIntersecting) { ob.disconnect(); more.click(); } }).observe(more);
+  }
+}
+
+// ---------------- sharing ----------------
+async function copyClip(c) {
+  try { await invoke("copy_clip", { path: c.path }); toast("Copied. Paste it in Discord with Ctrl+V"); }
+  catch (e) { toast("Couldn't copy: " + e, 4000); }
+}
+async function sendToDiscord(c) {
+  const webhook = get("discord.webhook");
+  if (!webhook) { toast("Add your Discord webhook first"); closePlayer(); go("sharing"); return; }
+  const message = (get("discord.message") || "{name}").replaceAll("{name}", c.name);
+  let path = c.path;
+  try {
+    if (c.size > 9.5e6) {
+      // shrink with the Discord preset first (GPU), into a temp file
+      toast("Shrinking for Discord…", 60000);
+      const out = await invoke("temp_file", { name: c.name.replace(/[^\w.-]/g, "_") + "_discord.mp4" });
+      const dur = await new Promise((res) => { const v = document.createElement("video"); v.preload = "metadata"; v.onloadedmetadata = () => res(v.duration); v.onerror = () => res(0); v.src = convertFileSrc(c.path); });
+      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true }));
+      if (!r.ok) throw r.error;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 400));
+        const s = await rec("export_status");
+        if (s.running) { toast(`Shrinking for Discord… ${Math.round(s.progress * 100)}%`, 60000); continue; }
+        if (s.error) throw s.error;
+        break;
+      }
+      path = out;
+    }
+    toast("Sending to Discord…", 60000);
+    await invoke("send_discord", { webhook, path, message });
+    toast("Sent to Discord ✅");
+  } catch (e) { toast("Discord: " + e, 6000); }
+}
+
+// ---------------- updates ----------------
+async function checkUpdate(manual) {
+  try {
+    const u = await invoke("check_update");
+    const bar = $("#updateBar");
+    if (!u.newer) { if (manual) toast(`You're up to date (v${u.current})`); return; }
+    bar.innerHTML = "";
+    bar.append(h("span", {}, h("b", {}, `EZGG Clipper v${u.latest} is out`), ` · you have v${u.current}`),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn small", onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = "Downloading…";
+        try { await invoke("install_update", { url: u.url }); } catch (err) { toast("Update failed: " + err, 5000); e.target.disabled = false; e.target.textContent = "Update now"; }
+      } }, "Update now"),
+      h("button", { class: "x", title: "Later", onclick: () => bar.classList.add("hidden") }, "✕"));
+    bar.classList.remove("hidden");
+  } catch (e) { if (manual) toast("Couldn't check: " + e, 4000); }
 }
 
 // ---------------- player ----------------
@@ -846,6 +960,8 @@ $("#exportTrim").onclick = async () => {
   toast(r.ok ? "Trimmed copy saved (lossless)" : "Trim failed: " + r.error);
   if (r.ok) loadClips();
 };
+$("#copyClip").onclick = () => current && copyClip(current);
+$("#discordClip").onclick = () => current && sendToDiscord(current);
 $("#editClip").onclick = () => { if (!current) return; const c = current; closePlayer(); openEditor([c]); };
 $("#showFile").onclick = () => current && invoke("show_in_folder", { path: current.path });
 $("#deleteClip").onclick = async () => {
@@ -895,4 +1011,5 @@ document.addEventListener("keydown", (e) => {
   renderPage();
   await pollStatus();
   setInterval(pollStatus, 2000);
+  if (S.ui?.autoUpdate !== false) setTimeout(() => checkUpdate(false), 3000);
 })();
