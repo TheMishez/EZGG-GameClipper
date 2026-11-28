@@ -759,6 +759,12 @@ async function pollStatus() {
     $("#statusText").textContent = status.running
       ? `Recording${status.game ? " " + status.game.replace(/\.exe$/i, "") : ""}${status.matchRecording ? " · match ●" : ""} · ${status.bufferSec}s ready${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
       : status.mode === "off" ? "Recording off" : waiting ? "Waiting for a game" : `Not recording${status.error ? ": " + status.error : ""}`;
+    // recording turned off: say so loudly and offer a one-click fix
+    if (status.mode === "off" && !status.running) {
+      $("#statusText").innerHTML = "";
+      $("#statusText").append(h("b", { style: "color:var(--danger)" }, "Recording is off"), " · clips won't save ",
+        h("button", { class: "btn small", onclick: () => { set("recordMode", "games"); changed("recordMode"); toast("Recording turned on: it starts when a game opens"); if (page === "recording") renderPage(); } }, "Turn on"));
+    }
     const rb = $("#recBtn");
     rb.classList.toggle("on", !!status.manualRecording);
     rb.textContent = status.manualRecording ? `■ Stop ${fmtTime(status.manualSec || 0)}` : `● Record${status.recordHotkey ? " (" + status.recordHotkey + ")" : ""}`;
