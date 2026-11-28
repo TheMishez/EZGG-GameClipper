@@ -66,6 +66,15 @@ Clips: `Videos\EZGG Clips` (changeable in Settings)
 
 Clip quality: the recommended "High" preset is HEVC at 45–60 Mbps VBR, native resolution, 60 fps, and a keyframe every 1 s, so cuts are frame-accurate within a second.
 
+## Clip editor
+
+Open any clip → **Open in editor** (or **Editor** in the sidebar).
+- Split (C) and delete parts, change the speed of each part (0.25×–2×), and add more clips to make a montage
+- Crop to 9:16, 1:1 or 16:9 (drag the box), add a title, and change game and mic volume
+- Export presets: Original quality, Discord under 10 MB, Discord Nitro under 50 MB, YouTube, and TikTok/Shorts
+- If you only cut one clip, export is **lossless and instant**. Anything else is re-encoded to H.264 on the GPU, only when you export.
+- HEVC clips need the free *HEVC Video Extensions* (Microsoft Store) to play in the app and to re-encode.
+
 ## CS2 auto-clips
 
 1. Settings → **Set up CS2 integration**. This writes `gamestate_integration_ezgg.cfg` into your CS2 `cfg` folder.

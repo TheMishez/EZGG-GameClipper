@@ -16,7 +16,7 @@ The rule for every feature: **nothing new runs during gameplay unless it is near
 - [ ] **Clip JSON sidecar**: game, map, kills, timestamps; powers search and filters
 - [ ] Mute mic or desktop audio per clip in the player
 
-## v0.3: the editor (Medal-level)
+## v0.3: the editor (Medal-level) — first version shipped: split/delete, per-part speed, 9:16 crop, text, volume, montage, Discord presets
 - [ ] Multi-cut timeline editor: split, delete segments, merge clips into a montage
 - [ ] Speed ramps and slow-mo (from 120/240 fps recordings)
 - [ ] Text, emoji and kill-feed overlays, crop to 9:16 for TikTok/Shorts with auto-centre on the crosshair

@@ -544,6 +544,7 @@ function renderNav() {
     nav.append(h("button", { class: "nav-item" + (page === p.id ? " active" : ""), onclick: () => go(p.id) }, h("span", { class: "ico" }, p.icon), p.title));
   }
   $(".nav-item.lib").classList.toggle("active", page === "library");
+  $(".nav-item.edit").classList.toggle("active", page === "editor");
 }
 
 function go(id) {
@@ -559,7 +560,9 @@ function renderPage() {
   const view = $("#view");
   view.innerHTML = "";
   stopMeter();
+  if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library") return renderLibrary();
+  if (page === "editor") return renderEditor();
   const p = PAGES.find((x) => x.id === page);
   view.append(h("div", { class: "page" }, h("h1", {}, p.title), h("p", { class: "sub" }, p.sub), p.sections.map(sectionEl)));
   refreshVisibility();
@@ -638,6 +641,7 @@ async function pollStatus() {
 }
 $("#clipNow").onclick = async () => { try { await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
+$(".nav-item.edit").onclick = () => go("editor");
 
 // ---------------- library ----------------
 let filterText = "", filterKind = "";
@@ -740,6 +744,7 @@ $("#exportTrim").onclick = async () => {
   toast(r.ok ? "Trimmed copy saved (lossless)" : "Trim failed: " + r.error);
   if (r.ok) loadClips();
 };
+$("#editClip").onclick = () => { if (!current) return; const c = current; closePlayer(); openEditor([c]); };
 $("#showFile").onclick = () => current && invoke("show_in_folder", { path: current.path });
 $("#deleteClip").onclick = async () => {
   if (!current) return;

@@ -181,3 +181,45 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .modal-actions { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
 
 .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 9px 16px; border-radius: 9px; z-index: 20; }
+
+/* ---------- editor ---------- */
+.editor { display: grid; grid-template-columns: 1fr 300px; gap: 20px; max-width: 1500px; margin: -12px auto 0; }
+.ed-main { min-width: 0; }
+.ed-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.ed-stage { background: #000; border-radius: 10px; display: flex; justify-content: center; align-items: center; height: min(58vh, 620px); overflow: hidden; }
+.ed-frame { position: relative; overflow: hidden; isolation: isolate; }
+.ed-frame video { width: 100%; height: 100%; display: block; object-fit: fill; position: relative; z-index: 0; }
+.ed-crop { position: absolute; z-index: 2; border: 2px solid transparent; pointer-events: auto; }
+.ed-crop.active { border-color: var(--accent2); cursor: ew-resize; }
+.ed-mask { position: absolute; z-index: 1; background: rgba(0,0,0,.65); pointer-events: none; }
+.ed-text { position: absolute; left: 4%; right: 4%; text-align: center; color: #fff; font-weight: 900; line-height: 1.15;
+  text-shadow: -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000; pointer-events: none; font-family: "Segoe UI", sans-serif; }
+.ed-text.top { top: 6%; } .ed-text.center { top: 50%; transform: translateY(-50%); } .ed-text.bottom { bottom: 8%; }
+.ed-transport { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+.ed-time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.ed-timeline { position: relative; display: flex; gap: 3px; height: 64px; background: var(--panel); border-radius: 8px; padding: 6px; }
+.ed-seg { position: relative; min-width: 24px; background: #2a2550; border: 1.5px solid #3b3470; border-radius: 6px; padding: 6px 8px; cursor: pointer; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; }
+.ed-seg span { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-seg small { color: var(--muted); font-size: 10.5px; }
+.ed-seg.on { border-color: var(--accent2); background: #3a2f80; }
+.ed-seg.speed { background-image: repeating-linear-gradient(45deg, transparent 0 8px, rgba(255,255,255,.05) 8px 16px); }
+.ed-ev { position: absolute; bottom: 4px; font-size: 10px; transform: translateX(-50%); font-style: normal; }
+.ed-head-line { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; box-shadow: 0 0 6px rgba(255,255,255,.6); }
+.ed-add { display: flex; gap: 12px; align-items: center; margin-top: 10px; }
+.ed-side { display: flex; flex-direction: column; gap: 12px; }
+.ed-panel { background: var(--panel); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.ed-panel h3 { margin: 0; font-size: 13px; }
+.ed-panel input[type=text] { width: 100%; }
+.ed-panel select { max-width: none; width: 100%; }
+.ed-panel p { margin: 0; }
+.seg.wide { display: flex; } .seg.wide button { flex: 1; }
+.ed-slider { display: grid; grid-template-columns: 70px 1fr 46px; align-items: center; gap: 8px; }
+.ed-slider input { width: 100%; }
+.ed-progress { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; }
+.ed-progress div { height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+.ed-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
+.ed-pick { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+.ed-pick:hover { border-color: var(--accent); }
+.ed-pick video { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #000; }
+.ed-pick span { display: block; padding: 6px 8px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn:disabled { opacity: .5; cursor: default; }

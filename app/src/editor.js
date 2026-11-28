@@ -1,0 +1,357 @@
+// EZGG Game Clipper - built-in clip editor.
+// Preview runs in the page (plain <video>); export is done by the recorder:
+// lossless when you only cut, GPU re-encode for crop / speed / text / volume / size.
+// Shares helpers with main.js ($, h, rec, invoke, convertFileSrc, toast, fmtTime, clips, S).
+
+const ED_PRESETS = {
+  original: { label: "Original quality", note: "Lossless if you only cut", size: 0, targetMB: 0, maxFps: 0 },
+  discord10: { label: "Discord (under 10 MB)", note: "720p, fits the free upload limit", size: 720, targetMB: 9.5, maxFps: 60 },
+  discord50: { label: "Discord Nitro (under 50 MB)", note: "1080p", size: 1080, targetMB: 48, maxFps: 60 },
+  youtube: { label: "YouTube", note: "Full resolution, high bitrate", size: 0, targetMB: 0, maxFps: 0, bitrateKbps: 0, forceEncode: true },
+  vertical: { label: "TikTok / Shorts / Reels", note: "9:16 vertical, 1080p", size: 1080, targetMB: 0, maxFps: 60, aspect: "9:16" },
+};
+
+let ed = null; // editor project
+let edPlay = { idx: 0, raf: 0, playing: false };
+let edExportTimer = null;
+
+function newProject(clipList) {
+  return {
+    segs: clipList.map((c) => ({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] })),
+    sel: 0, aspect: "original", cropX: 0.5, text: "", textPos: "bottom", textSize: 7,
+    gameVolume: 100, micVolume: 100, preset: "original",
+    name: (clipList[0]?.name || "clip") + "_edit",
+  };
+}
+function openEditor(clipList) {
+  ed = newProject(clipList);
+  go("editor");
+}
+
+const segOut = (g) => ((g.end ?? 0) - g.start) / g.speed;
+const totalOut = () => ed.segs.reduce((a, g) => a + segOut(g), 0);
+const outStartOf = (i) => ed.segs.slice(0, i).reduce((a, g) => a + segOut(g), 0);
+const needsEncode = () => {
+  const p = ED_PRESETS[ed.preset];
+  return ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
+    ed.gameVolume !== 100 || ed.micVolume !== 100 || p.size || p.targetMB || p.maxFps || p.forceEncode;
+};
+
+// ---------------- page ----------------
+function renderEditor() {
+  const view = $("#view");
+  stopEdPlayback();
+  if (!ed || !ed.segs.length) {
+    view.append(h("div", { class: "page" }, h("h1", {}, "Editor"), h("p", { class: "sub" }, "Pick a clip to start. You can add more clips to make a montage."), clipPicker((c) => openEditor([c]))));
+    return;
+  }
+  const video = h("video", { id: "edVideo", preload: "auto" });
+  const cropBox = h("div", { class: "ed-crop", id: "edCrop" }, h("div", { class: "ed-text", id: "edText" }));
+  const masks = [0, 1, 2, 3].map((i) => h("div", { class: "ed-mask", id: "edMask" + i }));
+  const stage = h("div", { class: "ed-stage" }, h("div", { class: "ed-frame", id: "edFrame" }, video, ...masks, cropBox));
+  const timeLbl = h("span", { class: "ed-time", id: "edTime" }, "0:00 / 0:00");
+
+  view.append(h("div", { class: "editor" },
+    h("div", { class: "ed-main" },
+      h("div", { class: "ed-head" },
+        h("input", { class: "title-input", value: ed.name, oninput: (e) => (ed.name = e.target.value) }),
+        h("span", { class: "tag", id: "edMode" })),
+      stage,
+      h("div", { class: "ed-transport" },
+        h("button", { class: "btn ghost small", id: "edPlayBtn", onclick: togglePlay }, "▶ Play"),
+        timeLbl,
+        h("span", { class: "spacer" }),
+        h("button", { class: "btn ghost small", title: "C", onclick: splitAtPlayhead }, "✂ Split"),
+        h("button", { class: "btn ghost small", title: "Delete", onclick: deleteSeg }, "🗑 Delete part"),
+        h("span", { class: "muted small" }, "Speed"),
+        h("div", { class: "seg", id: "edSpeed" }, [0.25, 0.5, 1, 2].map((sp) => h("button", { "data-sp": sp, onclick: () => setSpeed(sp) }, sp + "×")))),
+      h("div", { class: "ed-timeline", id: "edTimeline" }),
+      h("div", { class: "ed-add" },
+        h("button", { class: "btn ghost small", onclick: toggleAddList }, "+ Add a clip (montage)"),
+        h("span", { class: "muted small" }, "Click the timeline to move · C splits · Delete removes a part · Space plays"),
+      ),
+      h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
+    h("div", { class: "ed-side" },
+      panel("Crop", h("div", { class: "seg wide", id: "edAspect" }, [["original", "Original"], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"]].map(([v, l]) =>
+        h("button", { class: ed.aspect === v ? "on" : "", onclick: () => { ed.aspect = v; markSeg("#edAspect", v); drawOverlay(); updateMode(); } , "data-v": v }, l))),
+        h("p", { class: "muted small" }, "Drag the box on the video to frame it.")),
+      panel("Text", h("input", { type: "text", placeholder: "Add a title, e.g. ACE on Mirage", value: ed.text, oninput: (e) => { ed.text = e.target.value; drawOverlay(); updateMode(); } }),
+        h("div", { class: "seg wide", id: "edTextPos" }, [["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"]].map(([v, l]) =>
+          h("button", { class: ed.textPos === v ? "on" : "", "data-v": v, onclick: () => { ed.textPos = v; markSeg("#edTextPos", v); drawOverlay(); } }, l))),
+        sliderRow("Size", 3, 15, 1, ed.textSize, (v) => { ed.textSize = v; drawOverlay(); }, (v) => v + "%")),
+      panel("Audio",
+        sliderRow("Game", 0, 200, 5, ed.gameVolume, (v) => { ed.gameVolume = v; video.volume = Math.min(1, v / 100); updateMode(); }, (v) => v + "%"),
+        sliderRow("Mic track", 0, 200, 5, ed.micVolume, (v) => { ed.micVolume = v; updateMode(); }, (v) => v + "%"),
+        h("p", { class: "muted small" }, "Mic track only applies to clips recorded with a separate mic track. Sped-up or slowed parts are silent.")),
+      panel("Export",
+        h("select", { id: "edPreset", onchange: (e) => { ed.preset = e.target.value; const p = ED_PRESETS[ed.preset]; if (p.aspect) { ed.aspect = p.aspect; markSeg("#edAspect", p.aspect); drawOverlay(); } $("#edPresetNote").textContent = p.note; updateMode(); } },
+          Object.entries(ED_PRESETS).map(([k, p]) => h("option", { value: k, selected: k === ed.preset }, p.label))),
+        h("p", { class: "muted small", id: "edPresetNote" }, ED_PRESETS[ed.preset].note),
+        h("button", { class: "btn", id: "edExportBtn", style: "width:100%", onclick: doExport }, "Export"),
+        h("div", { class: "ed-progress hidden", id: "edProg" }, h("div", { id: "edProgBar" })),
+        h("div", { class: "muted small", id: "edExportMsg" })),
+    )));
+
+  video.addEventListener("loadedmetadata", drawOverlay);
+  setupCropDrag();
+  loadDurations().then(() => { drawTimeline(); seekOut(0); updateMode(); });
+  window.addEventListener("resize", drawOverlay);
+}
+
+function panel(title, ...kids) { return h("div", { class: "ed-panel" }, h("h3", {}, title), ...kids); }
+function sliderRow(label, min, max, step, val, on, fmt) {
+  const out = h("span", { class: "val" }, fmt(val));
+  return h("div", { class: "ed-slider" }, h("span", {}, label),
+    h("input", { type: "range", min, max, step, value: val, oninput: (e) => { out.textContent = fmt(Number(e.target.value)); on(Number(e.target.value)); } }), out);
+}
+function markSeg(sel, v) { $$(sel + " button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }
+function clipPicker(onPick) {
+  const box = h("div", { class: "ed-picker" });
+  const fill = () => {
+    box.innerHTML = "";
+    if (!clips.length) box.append(h("p", { class: "muted" }, "No clips yet."));
+    for (const c of clips.slice(0, 60))
+      box.append(h("div", { class: "ed-pick", onclick: () => onPick(c) },
+        h("video", { preload: "metadata", muted: true, src: convertFileSrc(c.path) + "#t=0.5" }), h("span", {}, c.name)));
+  };
+  if (clips.length) fill(); else loadClips().then(fill);
+  return box;
+}
+function toggleAddList() { $("#edAddList").classList.toggle("hidden"); }
+
+// segment end = null until we know the clip's duration
+async function loadDurations() {
+  await Promise.all(ed.segs.filter((g) => g.end == null).map((g) => new Promise((res) => {
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    v.onloadedmetadata = () => { g.end = v.duration || 0; g.full = v.duration; res(); };
+    v.onerror = () => { g.end = 0; res(); };
+    v.src = convertFileSrc(g.src);
+  })));
+}
+
+// ---------------- timeline ----------------
+function drawTimeline() {
+  const tl = $("#edTimeline");
+  if (!tl) return;
+  tl.innerHTML = "";
+  const total = totalOut() || 1;
+  ed.segs.forEach((g, i) => {
+    const blk = h("div", { class: "ed-seg" + (i === ed.sel ? " on" : "") + (g.speed !== 1 ? " speed" : ""), style: `flex:${segOut(g) / total}`,
+      onclick: (e) => {
+        ed.sel = i;
+        const r = e.currentTarget.getBoundingClientRect();
+        seekOut(outStartOf(i) + ((e.clientX - r.left) / r.width) * segOut(g));
+        drawTimeline();
+      } },
+      h("span", {}, `${g.name.replace(/^EZClip_/, "")}${g.speed !== 1 ? " · " + g.speed + "×" : ""}`),
+      h("small", {}, fmtTime(segOut(g))));
+    // game events / marks inside this part
+    for (const ev of g.events || []) if (ev.t >= g.start && ev.t <= g.end)
+      blk.append(h("i", { class: "ed-ev", style: `left:${((ev.t - g.start) / (g.end - g.start)) * 100}%`, title: ev.type }, EV_ICON[ev.type] || "•"));
+    tl.append(blk);
+  });
+  tl.append(h("div", { class: "ed-head-line", id: "edHead" }));
+  markSeg("#edSpeed", "");
+  $$("#edSpeed button").forEach((b) => b.classList.toggle("on", Number(b.dataset.sp) === ed.segs[ed.sel]?.speed));
+  updateHead();
+  updateMode();
+}
+function currentOut() {
+  const v = $("#edVideo");
+  const g = ed.segs[edPlay.idx];
+  if (!v || !g) return 0;
+  return outStartOf(edPlay.idx) + Math.max(0, v.currentTime - g.start) / g.speed;
+}
+function updateHead() {
+  const head = $("#edHead");
+  if (!head) return;
+  const t = currentOut();
+  head.style.left = (t / (totalOut() || 1)) * 100 + "%";
+  $("#edTime").textContent = `${fmtTime(t)} / ${fmtTime(totalOut())}`;
+}
+
+// ---------------- playback across segments ----------------
+function loadSeg(i, srcTime) {
+  const v = $("#edVideo");
+  const g = ed.segs[i];
+  edPlay.idx = i;
+  const url = convertFileSrc(g.src);
+  const apply = () => { v.currentTime = srcTime; v.playbackRate = g.speed; v.muted = g.speed !== 1; v.volume = Math.min(1, ed.gameVolume / 100); };
+  if (v.dataset.src !== g.src) { v.dataset.src = g.src; v.src = url; v.addEventListener("loadedmetadata", apply, { once: true }); }
+  else apply();
+}
+function seekOut(t) {
+  let acc = 0;
+  for (let i = 0; i < ed.segs.length; i++) {
+    const d = segOut(ed.segs[i]);
+    if (t <= acc + d || i === ed.segs.length - 1) { loadSeg(i, ed.segs[i].start + Math.max(0, Math.min(d, t - acc)) * ed.segs[i].speed); break; }
+    acc += d;
+  }
+  setTimeout(updateHead, 50);
+}
+function tick() {
+  const v = $("#edVideo");
+  if (!v || !edPlay.playing) return;
+  const g = ed.segs[edPlay.idx];
+  if (v.currentTime >= g.end - 0.02 || v.ended) {
+    if (edPlay.idx + 1 < ed.segs.length) { loadSeg(edPlay.idx + 1, ed.segs[edPlay.idx + 1].start); v.play().catch(() => {}); }
+    else { stopEdPlayback(); seekOut(0); return; }
+  }
+  updateHead();
+  edPlay.raf = requestAnimationFrame(tick);
+}
+function togglePlay() {
+  const v = $("#edVideo");
+  if (!v) return;
+  if (edPlay.playing) { stopEdPlayback(); return; }
+  edPlay.playing = true;
+  v.play().catch(() => {});
+  $("#edPlayBtn").textContent = "⏸ Pause";
+  tick();
+}
+function stopEdPlayback() {
+  edPlay.playing = false;
+  cancelAnimationFrame(edPlay.raf);
+  const v = $("#edVideo");
+  if (v) v.pause();
+  if ($("#edPlayBtn")) $("#edPlayBtn").textContent = "▶ Play";
+}
+
+// ---------------- editing ----------------
+function splitAtPlayhead() {
+  const v = $("#edVideo");
+  const i = edPlay.idx, g = ed.segs[i];
+  const t = v.currentTime;
+  if (t - g.start < 0.2 || g.end - t < 0.2) return toast("Move the playhead inside a part to split it");
+  ed.segs.splice(i, 1, { ...g, end: t }, { ...g, start: t });
+  ed.sel = i + 1;
+  drawTimeline();
+}
+function deleteSeg() {
+  if (ed.segs.length < 2) return toast("Split first, then delete the part you don't want");
+  ed.segs.splice(ed.sel, 1);
+  ed.sel = Math.min(ed.sel, ed.segs.length - 1);
+  drawTimeline();
+  seekOut(outStartOf(ed.sel));
+}
+function setSpeed(sp) {
+  ed.segs[ed.sel].speed = sp;
+  drawTimeline();
+  seekOut(outStartOf(ed.sel));
+}
+
+// ---------------- crop + text overlay ----------------
+function cropRect() {
+  const v = $("#edVideo");
+  const W = v?.videoWidth || 16, H = v?.videoHeight || 9;
+  const ar = ed.aspect === "16:9" ? 16 / 9 : ed.aspect === "9:16" ? 9 / 16 : ed.aspect === "1:1" ? 1 : W / H;
+  let cw = W, ch = H;
+  if (W / H > ar) cw = H * ar; else ch = W / ar;
+  return { x: (W - cw) * ed.cropX / W, y: (H - ch) / 2 / H, w: cw / W, h: ch / H };
+}
+function drawOverlay() {
+  const frame = $("#edFrame"), box = $("#edCrop"), txt = $("#edText");
+  if (!frame || !box) return;
+  // fit the frame to the video inside the stage (so the crop box lines up with real pixels)
+  const v = $("#edVideo"), stage = frame.parentElement;
+  const vw = v?.videoWidth || 16, vh = v?.videoHeight || 9;
+  const sc = Math.min(stage.clientWidth / vw, stage.clientHeight / vh);
+  frame.style.width = vw * sc + "px";
+  frame.style.height = vh * sc + "px";
+  const r = cropRect();
+  Object.assign(box.style, { left: r.x * 100 + "%", top: r.y * 100 + "%", width: r.w * 100 + "%", height: r.h * 100 + "%" });
+  box.classList.toggle("active", ed.aspect !== "original");
+  // dim everything outside the crop (left, right, top, bottom)
+  const on = ed.aspect !== "original";
+  const P = (n) => n * 100 + "%";
+  const m = [
+    { left: "0", top: "0", width: P(r.x), height: "100%" },
+    { left: P(r.x + r.w), top: "0", width: P(1 - r.x - r.w), height: "100%" },
+    { left: P(r.x), top: "0", width: P(r.w), height: P(r.y) },
+    { left: P(r.x), top: P(r.y + r.h), width: P(r.w), height: P(1 - r.y - r.h) },
+  ];
+  m.forEach((st, i) => { const el = $("#edMask" + i); Object.assign(el.style, st); el.classList.toggle("hidden", !on); });
+  txt.textContent = ed.text;
+  txt.className = "ed-text " + ed.textPos;
+  txt.style.fontSize = (box.clientHeight * ed.textSize / 100) + "px";
+}
+function setupCropDrag() {
+  const box = $("#edCrop");
+  let drag = null;
+  box.addEventListener("pointerdown", (e) => {
+    if (ed.aspect === "original") return;
+    drag = { x: e.clientX, cropX: ed.cropX };
+    box.setPointerCapture(e.pointerId);
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const frameW = $("#edFrame").clientWidth;
+    const r = cropRect();
+    const free = (1 - r.w) * frameW;
+    if (free <= 0) return;
+    ed.cropX = Math.max(0, Math.min(1, drag.cropX + (e.clientX - drag.x) / free));
+    drawOverlay();
+  });
+  box.addEventListener("pointerup", () => (drag = null));
+}
+
+function updateMode() {
+  const m = $("#edMode");
+  if (!m || !ed) return;
+  const enc = needsEncode();
+  m.textContent = enc ? "Re-encodes on your GPU" : "Lossless · instant";
+  m.className = "tag" + (enc ? "" : " acc");
+}
+
+// ---------------- export ----------------
+async function doExport() {
+  stopEdPlayback();
+  const p = ED_PRESETS[ed.preset];
+  const dir = ed.segs[0].src.replace(/[^\\/]+$/, "");
+  const name = (ed.name || "clip_edit").replace(/[\\/:*?"<>|]/g, "_");
+  const spec = {
+    out: dir + name + ".mp4",
+    segments: ed.segs.map((g) => ({ src: g.src, start: g.start, end: g.end, speed: g.speed })),
+    aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
+    gameVolume: ed.gameVolume, micVolume: ed.micVolume,
+    size: p.size, maxFps: p.maxFps, targetMB: p.targetMB, bitrateKbps: p.forceEncode ? Math.round(S.video?.bitrateKbps || 40000) : 0,
+  };
+  if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${name}.mp4 already exists. Replace it?`)) return;
+  let r;
+  try { r = await rec("export\t" + JSON.stringify(spec)); } catch (e) { return toast("Recorder isn't running: " + e); }
+  if (!r.ok) return toast("Export failed: " + r.error, 5000);
+  $("#edExportBtn").disabled = true;
+  $("#edProg").classList.remove("hidden");
+  $("#edExportMsg").textContent = r.lossless ? "Copying (lossless)…" : "Encoding on your GPU…";
+  const cancelBtn = h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel");
+  $("#edExportMsg").append(" ", cancelBtn);
+  clearInterval(edExportTimer);
+  edExportTimer = setInterval(async () => {
+    let s;
+    try { s = await rec("export_status"); } catch { return; }
+    if ($("#edProgBar")) $("#edProgBar").style.width = Math.round(s.progress * 100) + "%";
+    if (s.running) return;
+    clearInterval(edExportTimer);
+    if (!$("#edExportBtn")) return;
+    $("#edExportBtn").disabled = false;
+    const msg = $("#edExportMsg");
+    msg.innerHTML = "";
+    if (s.error) { msg.textContent = "✕ " + s.error; msg.style.color = "var(--danger)"; return; }
+    msg.style.color = "";
+    msg.append("✓ Saved ", h("b", {}, name + ".mp4"), " ",
+      h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: s.out }) }, "Show in folder"));
+    toast("Export done");
+    loadClips();
+  }, 300);
+}
+
+// editor keys
+document.addEventListener("keydown", (e) => {
+  if (page !== "editor" || !ed || !$("#edVideo") || document.activeElement.tagName === "INPUT") return;
+  if (e.key === " ") { e.preventDefault(); togglePlay(); }
+  else if (e.key === "c" || e.key === "C") splitAtPlayhead();
+  else if (e.key === "Delete") deleteSeg();
+  else if (e.key === "ArrowLeft") seekOut(Math.max(0, currentOut() - (S.ui?.seekSec || 5)));
+  else if (e.key === "ArrowRight") seekOut(Math.min(totalOut(), currentOut() + (S.ui?.seekSec || 5)));
+});
