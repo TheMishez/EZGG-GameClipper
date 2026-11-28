@@ -52,7 +52,7 @@ fn default_settings() -> Value {
             "extraOutputs": []
         },
         "cs2": {
-            "autoClipKills": true, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60,
+            "autoClipKills": true, "recordMatches": true, "matchCasual": false, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60,
             "events": { "kills": true, "multiOnly": false, "deaths": false, "mvps": false,
                         "plants": false, "defuses": true, "roundWins": false }
         },
@@ -265,6 +265,40 @@ fn delete_clip(path: String) -> Result<(), String> {
     fs::remove_file(path).map_err(|e| e.to_string())
 }
 
+/// Whole-match recordings: <clips folder>\Matches\*.mp4 + .json summary
+#[tauri::command]
+fn list_matches(dir: String) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mdir = PathBuf::from(&dir).join("Matches");
+    if let Ok(rd) = fs::read_dir(&mdir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let video = p.with_extension("mp4");
+            if !video.exists() {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if v.get("type").and_then(|t| t.as_str()) != Some("match") {
+                continue;
+            }
+            v["path"] = json!(video.display().to_string());
+            v["name"] = json!(video.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+            v["size"] = json!(fs::metadata(&video).map(|m| m.len()).unwrap_or(0));
+            out.push(v);
+        }
+    }
+    out.sort_by(|a, b| b["recordedAt"].as_i64().cmp(&a["recordedAt"].as_i64()));
+    out
+}
+
 /// Starred clips are never removed by storage cleanup.
 #[tauri::command]
 fn star_clip(path: String, starred: bool) -> Result<(), String> {
@@ -386,7 +420,8 @@ fn main() {
             star_clip,
             read_log,
             open_path,
-            reset_settings
+            reset_settings,
+            list_matches
         ])
         .run(tauri::generate_context!())
         .expect("error while running EZGG Game Clipper");

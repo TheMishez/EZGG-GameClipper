@@ -102,6 +102,10 @@ const PAGES = [
         { type: "custom", render: monitorPicker, show: () => get("captureTarget") === "monitor" || get("recordMode") === "always" },
         { k: "video.captureCursor", type: "toggle", label: "Show the mouse cursor", desc: "Off is cleaner for FPS games." },
       ] },
+      { title: "Matches", desc: "Whole CS2 matches, warmup to final scoreboard, with rounds and stats in the Matches tab.", rows: [
+        { k: "cs2.recordMatches", type: "toggle", label: "Record whole CS2 matches", desc: () => `Competitive, Premier and Wingman. Uses about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour of disk at this bitrate.` },
+        { k: "cs2.matchCasual", type: "toggle", label: "Also record Casual and other modes", show: () => get("cs2.recordMatches") },
+      ] },
       { title: "Quality", desc: "A preset sets the three numbers under it. Change one and it becomes Custom.", rows: [
         { k: "preset", type: "select", label: "Preset", desc: "High is native resolution at 60 fps.",
           options: [["performance", "Performance"], ["high", "High (recommended)"], ["max", "Max"], ["custom", "Custom"]],
@@ -635,6 +639,7 @@ function renderNav() {
   }
   $(".nav-item.lib").classList.toggle("active", page === "library");
   $(".nav-item.edit").classList.toggle("active", page === "editor");
+  $(".nav-item.matches").classList.toggle("active", page === "matches" || page === "match");
 }
 
 function go(id) {
@@ -653,6 +658,8 @@ function renderPage() {
   if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library") return renderLibrary();
   if (page === "editor") return renderEditor();
+  if (page === "matches") return renderMatches();
+  if (page === "match") return renderMatchView();
   const p = PAGES.find((x) => x.id === page);
   view.append(h("div", { class: "page" }, h("h1", {}, p.title), h("p", { class: "sub" }, p.sub), p.sections.map(sectionEl)));
   refreshVisibility();
@@ -715,10 +722,14 @@ async function pollStatus() {
     const waiting = !status.running && status.mode === "games" && !status.error;
     $("#dot").className = "dot " + (status.running ? "on" : waiting ? "" : "err");
     $("#statusText").textContent = status.running
-      ? `Recording${status.game ? " " + status.game.replace(/\.exe$/i, "") : ""} · ${status.bufferSec}s ready${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
+      ? `Recording${status.game ? " " + status.game.replace(/\.exe$/i, "") : ""}${status.matchRecording ? " · match ●" : ""} · ${status.bufferSec}s ready${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
       : status.mode === "off" ? "Recording off" : waiting ? "Waiting for a game" : `Not recording${status.error ? ": " + status.error : ""}`;
     $("#statusText").title = `Encoder: ${status.encoder || "?"} · ${status.width}×${status.height}@${status.fps} · dropped frames: ${status.dropped}`;
     if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library") loadClips(); }
+    if (status.matchesSaved !== pollStatus.lastM) {
+      if (pollStatus.lastM !== undefined && page === "matches") renderPage();
+      pollStatus.lastM = status.matchesSaved;
+    }
     if (status.clipsSaved !== pollStatus.last) {
       if (pollStatus.last !== undefined && page === "library") loadClips();
       pollStatus.last = status.clipsSaved;
@@ -732,6 +743,7 @@ async function pollStatus() {
 $("#clipNow").onclick = async () => { try { await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
 $(".nav-item.edit").onclick = () => go("editor");
+$(".nav-item.matches").onclick = () => go("matches");
 
 // ---------------- library ----------------
 let filterText = "", filterKind = "";
