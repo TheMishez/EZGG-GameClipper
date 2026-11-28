@@ -463,6 +463,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "status") return rec.Status();
     if (cmd == "devices") return ListAudioDevicesJson();
     if (cmd == "monitors") return ListMonitorsJson();
+    if (cmd == "encoders") return ListEncodersJson();
     if (cmd == "storage") return StorageJson(ResolveOutputDir(LoadSettings()));
     if (cmd.rfind("meter", 0) == 0) return g_meter.Poll(cmd.size() > 6 ? Wide(cmd.substr(6)) : L"");
     if (cmd.rfind("export\t", 0) == 0) return g_export.Start(cmd.substr(7));

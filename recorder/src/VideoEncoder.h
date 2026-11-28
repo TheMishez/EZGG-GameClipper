@@ -7,6 +7,9 @@
 
 // Hardware H.264/HEVC encoder via Media Foundation (NVENC / AMF / QuickSync
 // are exposed as hardware MFTs by the GPU drivers). Input stays on the GPU.
+// [{"codec":"hevc","vendor":"nvidia","name":"NVIDIA HEVC Encoder MFT"},...] hardware encoders on this PC
+std::string ListEncodersJson();
+
 class VideoEncoder {
  public:
   using PacketCb = std::function<void(PacketPtr)>;

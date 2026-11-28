@@ -115,12 +115,9 @@ const PAGES = [
           after: syncMaxBitrate },
       ] },
       { rows: [
-        { k: "video.encoder", type: "select", label: "Encoder", desc: () => `Automatic picks your GPU's encoder.${status.encoder ? " Now: " + status.encoder : ""}`,
-          options: [["auto", "Automatic"], ["nvidia", "NVIDIA NVENC"], ["amd", "AMD AMF"], ["intel", "Intel QuickSync"]] },
+        { type: "custom", label: "Encoder", desc: "codec HEVC H.264 NVENC AMF QuickSync GPU", render: encoderPicker },
       ] },
       { title: "Advanced", rows: [
-        { k: "video.codec", type: "select", label: "Codec", desc: "HEVC is smaller at the same quality. H.264 plays everywhere.",
-          options: [["hevc", "HEVC / H.265"], ["h264", "H.264"]] },
         { k: "video.rateControl", type: "select", label: "Rate control", desc: "VBR saves space on calm scenes.",
           options: [["vbr", "Variable bitrate (VBR)"], ["cbr", "Constant bitrate (CBR)"], ["quality", "Constant quality"]] },
         { k: "video.quality", type: "range", label: "Quality target", min: 0, max: 100, step: 1, fmt: (v) => v, desc: "Constant quality only.",
@@ -288,6 +285,45 @@ const PAGES = [
 ];
 
 // ---------------- custom widgets ----------------
+const VENDOR = { nvidia: "NVIDIA NVENC", amd: "AMD AMF", intel: "Intel QuickSync", other: "GPU" };
+const CODEC = { hevc: "HEVC", h264: "H.264" };
+let encoders = null; // what this PC actually has, from the recorder
+function encoderPicker() {
+  const sel = h("select", { style: "max-width:300px" });
+  const note = h("span", { class: "desc" });
+  const fill = () => {
+    const cur = `${get("video.encoder")}|${get("video.codec")}`;
+    const opts = [["auto|hevc", "Automatic · HEVC (default)"], ["auto|h264", "Automatic · H.264"]];
+    const list = encoders ?? ["nvidia", "amd", "intel"].flatMap((v) => ["hevc", "h264"].map((c) => ({ vendor: v, codec: c })));
+    const seen = new Set();
+    for (const e of list) {
+      const key = `${e.vendor}|${e.codec}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      opts.push([key, `${VENDOR[e.vendor] || e.vendor} · ${CODEC[e.codec] || e.codec}`]);
+    }
+    if (!opts.some(([k]) => k === cur)) opts.push([cur, `${VENDOR[get("video.encoder")] || get("video.encoder")} · ${CODEC[get("video.codec")]} (not found on this PC)`]);
+    sel.innerHTML = "";
+    for (const [k, l] of opts) sel.append(h("option", { value: k, selected: k === cur }, l));
+    const codec = get("video.codec");
+    note.textContent = (codec === "hevc"
+      ? "HEVC: smaller files at the same quality. Some PCs need the free HEVC Video Extensions to play it, and Discord won't preview it."
+      : "H.264: plays everywhere, including Discord previews and phones. Files are a bit bigger.")
+      + (status.encoder ? ` In use: ${status.encoder}.` : "")
+      + (encoders && !encoders.length ? " No hardware encoder was found." : "");
+  };
+  sel.addEventListener("change", () => {
+    const [enc, codec] = sel.value.split("|");
+    set("video.encoder", enc);
+    set("video.codec", codec);
+    changed("video.codec");
+    fill();
+  });
+  fill();
+  if (!encoders) rec("encoders").then((e) => { encoders = e; fill(); }).catch(() => {});
+  return h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Encoder"), note), h("div", { class: "ctl" }, sel));
+}
+
 function syncMaxBitrate() { set("video.maxBitrateKbps", Math.round(get("video.bitrateKbps") * 1.33)); }
 
 function monitorPicker() {

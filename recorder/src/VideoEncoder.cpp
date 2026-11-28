@@ -318,3 +318,33 @@ void VideoEncoder::Stop() {
   mft_ = nullptr;
   cb_ = nullptr;
 }
+
+std::string ListEncodersJson() {
+  std::string out = "[";
+  bool first = true;
+  const std::pair<const char*, GUID> codecs[] = {{"hevc", MFVideoFormat_HEVC}, {"h264", MFVideoFormat_H264}};
+  for (auto& [codec, sub] : codecs) {
+    MFT_REGISTER_TYPE_INFO info{MFMediaType_Video, sub};
+    IMFActivate** acts = nullptr;
+    UINT32 n = 0;
+    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &info,
+                         &acts, &n)))
+      continue;
+    for (UINT32 i = 0; i < n; ++i) {
+      std::wstring ven, name;
+      wchar_t* s = nullptr;
+      UINT32 len = 0;
+      if (SUCCEEDED(acts[i]->GetAllocatedString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &s, &len))) { ven = s; CoTaskMemFree(s); }
+      if (SUCCEEDED(acts[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &s, &len))) { name = s; CoTaskMemFree(s); }
+      const char* vendor = ven.find(L"10DE") != std::wstring::npos ? "nvidia"
+                           : ven.find(L"1002") != std::wstring::npos ? "amd"
+                           : ven.find(L"8086") != std::wstring::npos ? "intel" : "other";
+      out += std::string(first ? "" : ",") + "{\"codec\":\"" + codec + "\",\"vendor\":\"" + vendor + "\",\"name\":\"" +
+             JsonEscape(name) + "\"}";
+      first = false;
+      acts[i]->Release();
+    }
+    CoTaskMemFree(acts);
+  }
+  return out + "]";
+}
