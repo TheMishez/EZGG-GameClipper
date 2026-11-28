@@ -1,0 +1,4 @@
+// icons for the recorder exe and its tray icon (built by tools/make_icons.py)
+1   ICON "app.ico"
+101 ICON "tray_rec.ico"
+102 ICON "tray_idle.ico"

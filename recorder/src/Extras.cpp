@@ -96,7 +96,7 @@ LRESULT CALLBACK Toast::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       FillRect(dc, &rc, bg);
       DeleteObject(bg);
       RECT bar{0, 0, 5, rc.bottom};
-      HBRUSH acc = CreateSolidBrush(RGB(124, 92, 255));
+      HBRUSH acc = CreateSolidBrush(RGB(254, 206, 18));  // EZGG yellow
       FillRect(dc, &bar, acc);
       DeleteObject(acc);
       SetBkMode(dc, TRANSPARENT);

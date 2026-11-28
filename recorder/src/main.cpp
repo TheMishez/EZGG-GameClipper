@@ -13,6 +13,7 @@
 #include "ClipWriter.h"
 #include "Cs2Gsi.h"
 #include "Exporter.h"
+#include "Tray.h"
 #include "Extras.h"
 #include "GameDetect.h"
 #include "PipeServer.h"
@@ -42,6 +43,10 @@ class Recorder {
   std::string Status();
   std::string Trim(const std::string& args);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
+  bool IsRecording() const { return running_; }
+  std::wstring Game() const { return game_.exe; }
+  std::wstring Mode() const { return s_.recordMode; }
+  std::wstring OutDir() const { return outDir_; }
 
  private:
   bool StartPipeline(HWND window);
@@ -477,11 +482,36 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return "{\"ok\":false,\"error\":\"unknown command\"}";
   });
 
+  // tray icon: double-click opens the app, right-click for the menu
+  Tray tray;
+  auto openUi = [] {
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring dir = self;
+    dir = dir.substr(0, dir.find_last_of(L"\\") + 1);
+    for (const wchar_t* name : {L"EZGG Game Clipper.exe", L"ezgg-clipper.exe"}) {
+      std::wstring p = dir + name;
+      if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+        return;
+      }
+    }
+    Log("Tray: app exe not found next to the recorder");
+  };
+  tray.Create({openUi, [&] { PostThreadMessageW(mainThread, WM_APP_SAVE, 0, 0); },
+               [&] { ShellExecuteW(nullptr, L"open", rec.OutDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); },
+               [&] { PostThreadMessageW(mainThread, WM_QUIT, 0, 0); }});
+
   bool run = true;
   while (run) {
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
     MSG m;
     while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      if (m.hwnd) {  // tray window
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+        continue;
+      }
       if (m.message == WM_QUIT) run = false;
       else if (m.message == WM_HOTKEY && m.wParam == kHotkeyId) rec.SaveClip(rec.ClipSeconds(), L"");
       else if (m.message == WM_HOTKEY && m.wParam == kMarkHotkeyId) rec.Mark();
@@ -495,7 +525,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
     }
     rec.Tick();
+    {
+      std::wstring g = rec.Game();
+      if (g.size() > 4) g = g.substr(0, g.size() - 4);
+      tray.SetState(rec.IsRecording(), rec.IsRecording() ? L"EZGG Clipper - recording" + (g.empty() ? L"" : L" " + g)
+                                       : rec.Mode() == L"off" ? L"EZGG Clipper - recording off"
+                                                              : L"EZGG Clipper - waiting for a game");
+    }
   }
+  tray.Destroy();
 
   pipe.Stop();
   rec.Stop();

@@ -697,7 +697,7 @@ function renderLibrary() {
       h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir }) }, "Open folder"),
       h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
     h("div", { class: "grid", id: "grid" }),
-    h("div", { class: "empty hidden", id: "empty" }, h("h2", {}, "No clips yet"),
+    h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No clips yet"),
       h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
   loadClips();
 }

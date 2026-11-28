@@ -22,6 +22,8 @@ add_executable(ezgg-recorder WIN32
   src/GameDetect.cpp
   src/Extras.cpp
   src/Exporter.cpp
+  src/Tray.cpp
+  res/recorder.rc
 )
 
 target_compile_definitions(ezgg-recorder PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
