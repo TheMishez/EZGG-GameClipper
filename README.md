@@ -35,14 +35,14 @@ The UI and the recorder talk through a named pipe and share `%APPDATA%\EZGGClipp
 ## Build (Windows 10 2004+ / Windows 11)
 
 Prerequisites:
-- Visual Studio 2022 with **Desktop development with C++** and a **Windows 11 SDK (10.0.22621+)**
+- Visual Studio 2022 or newer with **Desktop development with C++** and a **Windows 11 SDK (10.0.22621+)**
 - CMake 3.24+
 - Rust (stable) and Node.js 18+
 
 ```powershell
 # 1) Recorder
 cd recorder
-cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake -B build -A x64
 cmake --build build --config Release
 # -> recorder\build\Release\ezgg-recorder.exe
 

@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT MSVC)
-  message(FATAL_ERROR "EZGG recorder must be built with MSVC (Visual Studio 2022) on Windows.")
+  message(FATAL_ERROR "EZGG recorder must be built with MSVC (Visual Studio 2022+) on Windows.")
 endif()
 
 add_executable(ezgg-recorder WIN32
