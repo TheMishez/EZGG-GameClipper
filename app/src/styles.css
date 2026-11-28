@@ -236,3 +236,4 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .empty h2 { font-style: italic; }
 .clip .starred { color: var(--accent); }
 .star.on { color: var(--accent); }
+.row .lbl select { margin-top: 6px; max-width: 320px; width: 100%; }

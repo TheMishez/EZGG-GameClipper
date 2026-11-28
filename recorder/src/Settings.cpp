@@ -125,6 +125,16 @@ Settings LoadSettings() {
     s.audio.excludeApp = Str(a, L"excludeApp", s.audio.excludeApp);
     s.audio.discord = Bool(a, L"discord", s.audio.discord);
     s.audio.discordVolume = Num(a, L"discordVolume", s.audio.discordVolume, 0, 200);
+    if (a.HasKey(L"extraOutputs") && a.GetNamedValue(L"extraOutputs").ValueType() == JsonValueType::Array) {
+      for (auto v : a.GetNamedArray(L"extraOutputs")) {
+        if (v.ValueType() != JsonValueType::Object || s.audio.extraOutputs.size() >= 4) continue;
+        auto o = v.as<JsonObject>();  // (GetObject clashes with a windows.h macro)
+        ExtraOutput e;
+        e.id = Str(o, L"id", L"");
+        e.volume = Num(o, L"volume", 100, 0, 200);
+        if (!e.id.empty()) s.audio.extraOutputs.push_back(e);
+      }
+    }
     uint32_t k = Num(a, L"bitrateKbps", s.audio.bitrateKbps, 96, 192);
     // Windows AAC encoder only accepts these
     s.audio.bitrateKbps = k >= 176 ? 192 : k >= 144 ? 160 : k >= 112 ? 128 : 96;

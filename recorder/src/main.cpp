@@ -62,6 +62,11 @@ class Recorder {
   bool deskOn_ = false, micOn_ = false, micMixed_ = false, discordOn_ = false;
   MixBus bus_, discordBus_;
   AudioTrack discord_;
+  // extra output devices (GoXLR Chat / Music lines etc.), each mixed in at its own level
+  static constexpr int kExtra = 4;
+  MixBus extraBus_[kExtra];
+  AudioTrack extra_[kExtra];
+  bool extraOn_[kExtra] = {};
   Cs2Gsi gsi_;
   bool running_ = false;
   bool hotkeyOn_ = false, markOn_ = false, muteOn_ = false;
@@ -223,6 +228,19 @@ bool Recorder::StartPipeline(HWND window) {
       if (discordOn_) mixIns.push_back(&discordBus_);
     }
   }
+  for (int i = 0; i < kExtra; ++i) {
+    extraOn_[i] = false;
+    extraBus_[i].Reset();
+    if (!a.desktop || i >= (int)a.extraOutputs.size()) continue;
+    const auto& eo = a.extraOutputs[i];
+    if (gameSrc.kind == AudioSource::Device && eo.id == gameSrc.deviceId) continue;  // already the main output
+    AudioSource es;
+    es.kind = AudioSource::Device;
+    es.deviceId = eo.id;
+    es.label = "extra output";
+    extraOn_[i] = extra_[i].Init(es, 4 + i, a.bitrateKbps, eo.volume / 100.f, nullptr, &extraBus_[i]);
+    if (extraOn_[i]) mixIns.push_back(&extraBus_[i]);
+  }
   if (a.desktop) {
     deskOn_ = desk_.Init(gameSrc, 1, a.bitrateKbps, deskGain, push, nullptr, mixIns);
     if (!deskOn_ && gameSrc.kind != AudioSource::Device) {
@@ -233,6 +251,8 @@ bool Recorder::StartPipeline(HWND window) {
   }
   if (micOn_) mic_.Start();
   if (discordOn_) discord_.Start();
+  for (int i = 0; i < kExtra; ++i)
+    if (extraOn_[i]) extra_[i].Start();
   if (deskOn_) desk_.Start();
 
   unsigned mods = 0, vk = 0;
@@ -269,6 +289,10 @@ void Recorder::StopPipeline() {
   if (deskOn_) desk_.Stop();
   if (micOn_) mic_.Stop();
   if (discordOn_) discord_.Stop();
+  for (int i = 0; i < kExtra; ++i) {
+    if (extraOn_[i]) extra_[i].Stop();
+    extraOn_[i] = false;
+  }
   deskOn_ = micOn_ = micMixed_ = discordOn_ = false;
   running_ = false;
   // let in-flight saves finish (they hold their own packet refs)

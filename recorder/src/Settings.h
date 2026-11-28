@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // Mirrors %APPDATA%\EZGGClipper\settings.json (written by the EZGG Game Clipper app).
 // Every field has a safe default so the recorder also runs with no file.
@@ -20,6 +21,11 @@ struct VideoSettings {
   bool captureCursor = false;
 };
 
+struct ExtraOutput {
+  std::wstring id;        // output device endpoint id (recorded via loopback)
+  uint32_t volume = 100;  // percent, 0-200
+};
+
 struct AudioSettings {
   bool desktop = true;   // track 1: game / system audio
   bool mic = false;      // track 2: microphone (separate track)
@@ -36,6 +42,7 @@ struct AudioSettings {
   std::wstring excludeApp = L"spotify.exe";  // used by "exclude"
   bool discord = true;                       // with "game": mix Discord voice in too
   uint32_t discordVolume = 100;
+  std::vector<ExtraOutput> extraOutputs;     // more output devices mixed in (e.g. GoXLR Chat / Music), max 4
 };
 
 struct Cs2Settings {

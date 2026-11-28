@@ -151,9 +151,11 @@ const PAGES = [
           show: () => get("audio.gameAudioSource") === "exclude" },
         { k: "audio.desktopVolume", type: "range", label: "Sound level", desc: "100% is as loud as you hear it. More is a boost.",
           min: 0, max: 200, step: 5, fmt: (v) => v + "%" },
-        { k: "audio.outputDevice", type: "device", flow: "outputs", label: "Output device", desc: "The device you listen on.",
+        { k: "audio.outputDevice", type: "device", flow: "outputs", label: "Main output device", desc: "The device you listen on.",
           show: () => get("audio.gameAudioSource") !== "game" },
       ] },
+      { title: "More outputs", desc: "Record other output lines too, like a GoXLR's Chat or Music channel. Each has its own level and is mixed into the clip.",
+        show: () => get("audio.desktop"), rows: [{ type: "custom", label: "More outputs", desc: "extra output devices channels goxlr chat music line", render: extraOutputs }] },
       { title: "Microphone", rows: [
         { k: "audio.mic", type: "toggle", label: "Microphone", desc: "Record your voice." },
         { k: "audio.inputDevice", type: "device", flow: "inputs", label: "Microphone device", desc: "The meter shows what the clipper hears right now.", meter: true },
@@ -285,6 +287,39 @@ const PAGES = [
 ];
 
 // ---------------- custom widgets ----------------
+function extraOutputs() {
+  const box = h("div", {});
+  const draw = () => {
+    const list = get("audio.extraOutputs") || [];
+    box.innerHTML = "";
+    const outs = devices.outputs || [];
+    const mainId = get("audio.outputDevice") || outs.find((d) => d.default)?.id || "";
+    list.forEach((eo, i) => {
+      const used = new Set(list.filter((_, j) => j !== i).map((x) => x.id).concat(mainId));
+      const sel = h("select", { onchange: (e) => { list[i].id = e.target.value; set("audio.extraOutputs", list); changed("audio.extraOutputs"); draw(); } },
+        outs.map((d) => h("option", { value: d.id, selected: d.id === eo.id, disabled: used.has(d.id) && d.id !== eo.id }, d.name + (used.has(d.id) && d.id !== eo.id ? " (already recorded)" : ""))),
+        eo.id && !outs.some((d) => d.id === eo.id) ? h("option", { value: eo.id, selected: true }, "Saved device (not connected)") : null);
+      const out = h("span", { class: "val" }, eo.volume + "%");
+      const rng = h("input", { type: "range", min: 0, max: 200, step: 5, value: eo.volume,
+        oninput: (e) => { out.textContent = e.target.value + "%"; },
+        onchange: (e) => { list[i].volume = Number(e.target.value); set("audio.extraOutputs", list); changed("audio.extraOutputs"); } });
+      box.append(h("div", { class: "row" },
+        h("div", { class: "lbl" }, h("b", {}, `Output ${i + 2}`), sel),
+        h("div", { class: "ctl" }, rng, out,
+          h("button", { class: "x", title: "Remove", onclick: () => { list.splice(i, 1); set("audio.extraOutputs", list); changed("audio.extraOutputs"); draw(); } }, "✕"))));
+    });
+    const free = outs.filter((d) => d.id !== mainId && !list.some((x) => x.id === d.id));
+    box.append(h("div", { class: "row" },
+      h("div", { class: "lbl" }, h("span", {}, list.length ? `${list.length} of 4 extra outputs` : "Only the main output is recorded.")),
+      h("button", { class: "btn ghost small", disabled: list.length >= 4 || !free.length, onclick: () => {
+        list.push({ id: free[0].id, volume: 100 });
+        set("audio.extraOutputs", list); changed("audio.extraOutputs"); draw();
+      } }, "+ Add an output")));
+  };
+  draw();
+  return box;
+}
+
 const VENDOR = { nvidia: "NVIDIA NVENC", amd: "AMD AMF", intel: "Intel QuickSync", other: "GPU" };
 const CODEC = { hevc: "HEVC", h264: "H.264" };
 let encoders = null; // what this PC actually has, from the recorder

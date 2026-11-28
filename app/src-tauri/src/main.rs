@@ -48,7 +48,8 @@ fn default_settings() -> Value {
             "desktopVolume": 100, "micVolume": 100,
             "gameAudioSource": "all", "excludeApp": "spotify.exe",
             "discord": true, "discordVolume": 100,
-            "micMono": false, "pushToTalk": false
+            "micMono": false, "pushToTalk": false,
+            "extraOutputs": []
         },
         "cs2": {
             "autoClipKills": true, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60,
