@@ -1,35 +1,35 @@
 // EZGG Game Clipper UI. Plain JS on purpose: no framework, tiny footprint.
+// Settings pages are described as data (PAGES) and rendered by one renderer,
+// so search, auto-save and "show only when…" work the same everywhere.
 const { invoke, convertFileSrc } = window.__TAURI__.core;
-const $ = (s) => document.querySelector(s);
-const $$ = (s) => [...document.querySelectorAll(s)];
-
-let settings = null;
-let outDir = "";
-let clips = [];
-let current = null; // clip open in player
-let trim = { start: 0, end: 0 };
-
-// Presets only fill values; the recorder just reads the final numbers.
-const PRESETS = {
-  low:  { video: { codec: "hevc", rateControl: "vbr", bitrateKbps: 20000, maxBitrateKbps: 30000, fps: 60, outputHeight: 1080, speedQuality: 20 }, bufferSeconds: 30, audio: { bitrateKbps: 128 } },
-  high: { video: { codec: "hevc", rateControl: "vbr", bitrateKbps: 45000, maxBitrateKbps: 60000, fps: 60, outputHeight: 0, speedQuality: 50 }, bufferSeconds: 60, audio: { bitrateKbps: 160 } },
-  max:  { video: { codec: "hevc", rateControl: "vbr", bitrateKbps: 90000, maxBitrateKbps: 120000, fps: 120, outputHeight: 0, speedQuality: 80 }, bufferSeconds: 120, audio: { bitrateKbps: 192 } },
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
 };
 
-// ---------- helpers ----------
-const get = (obj, path) => path.split(".").reduce((o, k) => (o == null ? o : o[k]), obj);
-function set(obj, path, val) {
+let S = null; // settings
+let status = {};
+let devices = { outputs: [], inputs: [] };
+let monitors = [];
+let clips = [];
+let page = "recording";
+let outDir = "";
+
+// ---------------- helpers ----------------
+const get = (path) => path.split(".").reduce((o, k) => (o == null ? o : o[k]), S);
+function set(path, val) {
   const ks = path.split(".");
-  let o = obj;
+  let o = S;
   ks.slice(0, -1).forEach((k) => (o = o[k] ??= {}));
   o[ks.at(-1)] = val;
-}
-function deepMerge(a, b) {
-  for (const [k, v] of Object.entries(b)) {
-    if (v && typeof v === "object" && !Array.isArray(v)) deepMerge((a[k] ??= {}), v);
-    else a[k] = v;
-  }
-  return a;
 }
 function toast(msg, ms = 2500) {
   const t = $("#toast");
@@ -38,99 +38,673 @@ function toast(msg, ms = 2500) {
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.add("hidden"), ms);
 }
-const fmtSize = (b) => (b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB");
+const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(0) + " MB");
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const fmtDate = (sec) => new Date(sec * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+async function rec(cmd) { return JSON.parse(await invoke("recorder", { cmd })); }
 
-// ---------- tabs ----------
-$$(".tab").forEach((b) =>
-  b.addEventListener("click", () => {
-    $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
-    $$(".page").forEach((p) => p.classList.toggle("hidden", p.id !== "tab-" + b.dataset.tab));
-    if (b.dataset.tab === "clips") loadClips();
-  })
-);
+// auto-save: every change is saved ~0.7 s after you stop touching things
+let saveTimer = null;
+function changed(path) {
+  if (QUALITY_KEYS.includes(path)) S.preset = "custom";
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      await invoke("save_settings", { settings: S });
+      const n = $("#savedNote");
+      n.textContent = "✓ Saved";
+      n.style.opacity = 1;
+      setTimeout(() => (n.style.opacity = 0), 1500);
+      updateChips();
+    } catch (e) { toast("Couldn't save: " + e); }
+  }, 700);
+}
 
-// ---------- recorder status ----------
-async function pollStatus() {
-  try {
-    const s = JSON.parse(await invoke("recorder", { cmd: "status" }));
-    const dot = $("#statusDot");
-    dot.className = "dot " + (s.running ? "on" : "err");
-    const waiting = !s.running && s.mode === "games" && !s.error;
-    dot.className = "dot " + (s.running ? "on" : waiting ? "" : "err");
-    $("#statusText").textContent = s.running
-      ? `Recording${s.game ? " " + s.game.replace(/\.exe$/, "") : ""} · ${s.width}×${s.height}@${s.fps} · ${s.bufferSec}s / ${s.bufferMB} MB in buffer${s.error ? " · ⚠ " + s.error : ""}`
-      : waiting ? "Waiting for a game…" : `Not recording${s.error ? ": " + s.error : ""}`;
-    $("#status").title = `Encoder: ${s.encoder || "?"}\nDropped frames: ${s.dropped}`;
-    if (s.outputDir && s.outputDir !== outDir) { outDir = s.outputDir; loadClips(); }
-    if (s.clipsSaved !== pollStatus.lastSaved) {
-      if (pollStatus.lastSaved !== undefined) loadClips();
-      pollStatus.lastSaved = s.clipsSaved;
+// ---------------- data ----------------
+const PRESETS = {
+  performance: { "video.outputHeight": 1080, "video.fps": 60, "video.bitrateKbps": 20000 },
+  high: { "video.outputHeight": 0, "video.fps": 60, "video.bitrateKbps": 45000 },
+  max: { "video.outputHeight": 0, "video.fps": 120, "video.bitrateKbps": 90000 },
+};
+const QUALITY_KEYS = ["video.outputHeight", "video.fps", "video.bitrateKbps"];
+
+const KNOWN_GAMES = [
+  ["Counter-Strike 2", "cs2.exe", "Auto-clips: kills, deaths, MVPs, plants, defuses, round wins"],
+  ["Valorant", "VALORANT-Win64-Shipping.exe"], ["League of Legends", "League of Legends.exe"],
+  ["Deadlock", "project8.exe"], ["Dota 2", "dota2.exe"], ["Fortnite", "FortniteClient-Win64-Shipping.exe"],
+  ["Rainbow Six Siege", "RainbowSix.exe"], ["Apex Legends", "r5apex.exe"], ["Overwatch 2", "Overwatch.exe"],
+  ["Rocket League", "RocketLeague.exe"], ["Call of Duty", "cod.exe"], ["PUBG", "TslGame.exe"],
+  ["Marvel Rivals", "Marvel-Win64-Shipping.exe"], ["The Finals", "TheFinals.exe"], ["Escape from Tarkov", "EscapeFromTarkov.exe"],
+  ["Rust", "Rust.exe"], ["Minecraft", "Minecraft.exe"], ["GTA V", "GTA5.exe"], ["Elden Ring", "eldenring.exe"],
+  ["Helldivers 2", "helldivers2.exe"], ["Destiny 2", "destiny2.exe"], ["Dead by Daylight", "DeadByDaylight-Win64-Shipping.exe"],
+  ["Team Fortress 2", "tf_win64.exe"], ["Left 4 Dead 2", "left4dead2.exe"], ["Battlefield 2042", "BF2042.exe"],
+  ["Battlefield 6", "bf6.exe"], ["ARC Raiders", "PioneerGame.exe"], ["Lethal Company", "Lethal Company.exe"],
+  ["Content Warning", "Content Warning.exe"], ["Propnight", "Propnight.exe"],
+];
+
+// ---------------- pages ----------------
+// row types: toggle, select, seg, radio, range, number, text, hotkey, device, checks, button, custom
+const PAGES = [
+  { group: "Recorder" },
+  {
+    id: "recording", icon: "◉", title: "Recording", sub: "When it records, what it captures and at what quality.",
+    sections: [
+      { title: "Record", desc: "The replay buffer lives in RAM; nothing touches your disk until you clip.", rows: [
+        { k: "recordMode", type: "radio", options: [
+          ["games", "Only while I'm playing", "Starts when a game is detected, stops when it closes. Lightest on your PC."],
+          ["always", "Always", "Keeps clips ready on the desktop too. Uses your GPU encoder all the time."],
+          ["off", "Off", "Nothing records. Turn it back on any time."],
+        ] },
+      ] },
+      { title: "What to capture", rows: [
+        { k: "captureTarget", type: "seg", label: "Capture", desc: "Game window keeps Discord popups and notifications out.",
+          options: [["game", "Game window"], ["monitor", "Whole monitor"]] },
+        { type: "custom", render: monitorPicker, show: () => get("captureTarget") === "monitor" || get("recordMode") === "always" },
+        { k: "video.captureCursor", type: "toggle", label: "Show the mouse cursor", desc: "Off is cleaner for FPS games." },
+      ] },
+      { title: "Quality", desc: "A preset sets the three numbers under it. Change one and it becomes Custom.", rows: [
+        { k: "preset", type: "select", label: "Preset", desc: "High is native resolution at 60 fps.",
+          options: [["performance", "Performance"], ["high", "High (recommended)"], ["max", "Max"], ["custom", "Custom"]],
+          onchange: (v) => { if (PRESETS[v]) { for (const [k, val] of Object.entries(PRESETS[v])) set(k, val); syncMaxBitrate(); renderPage(); } } },
+        { k: "video.outputHeight", type: "seg", label: "Resolution", desc: "Native records at the size the game runs.",
+          options: [[0, "Native"], [720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "4K"]] },
+        { k: "video.fps", type: "seg", label: "Frame rate", desc: "120+ doubles the file size. Great for slow-mo.",
+          options: [[30, "30"], [60, "60"], [120, "120"], [144, "144"], [240, "240"]] },
+        { k: "video.bitrateKbps", type: "range", label: "Bitrate", min: 5000, max: 150000, step: 1000,
+          fmt: (v) => Math.round(v / 1000) + " Mbps", desc: () => `About ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(1)} GB per hour · ${Math.round(get("video.bitrateKbps") * get("clipSeconds") / 8 / 1000)} MB per clip`,
+          after: syncMaxBitrate },
+      ] },
+      { rows: [
+        { k: "video.encoder", type: "select", label: "Encoder", desc: () => `Automatic picks your GPU's encoder.${status.encoder ? " Now: " + status.encoder : ""}`,
+          options: [["auto", "Automatic"], ["nvidia", "NVIDIA NVENC"], ["amd", "AMD AMF"], ["intel", "Intel QuickSync"]] },
+      ] },
+      { title: "Advanced", rows: [
+        { k: "video.codec", type: "select", label: "Codec", desc: "HEVC is smaller at the same quality. H.264 plays everywhere.",
+          options: [["hevc", "HEVC / H.265"], ["h264", "H.264"]] },
+        { k: "video.rateControl", type: "select", label: "Rate control", desc: "VBR saves space on calm scenes.",
+          options: [["vbr", "Variable bitrate (VBR)"], ["cbr", "Constant bitrate (CBR)"], ["quality", "Constant quality"]] },
+        { k: "video.quality", type: "range", label: "Quality target", min: 0, max: 100, step: 1, fmt: (v) => v, desc: "Constant quality only.",
+          show: () => get("video.rateControl") === "quality" },
+        { k: "video.speedQuality", type: "range", label: "Encoder preset", min: 0, max: 100, step: 10,
+          fmt: (v) => (v <= 20 ? "Fastest" : v <= 60 ? "Balanced" : "Quality"), desc: "Slower presets trade GPU time for quality." },
+        { k: "video.keyframeSec", type: "seg", label: "Keyframe every", desc: "1 s gives exact cuts.", options: [[1, "1 s"], [2, "2 s"], [4, "4 s"]] },
+        { k: "bufferSeconds", type: "select", label: "Replay buffer", desc: () => `≈ ${Math.round(get("video.bitrateKbps") * 1.3 * get("bufferSeconds") / 8 / 1000)} MB of RAM`,
+          options: [[30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [300, "5 minutes"]] },
+        { k: "maxBufferMB", type: "select", label: "RAM cap", desc: "The buffer never grows past this.",
+          options: [[1024, "1 GB"], [2048, "2 GB"], [4096, "4 GB"], [8192, "8 GB"]] },
+      ] },
+    ],
+  },
+  {
+    id: "audio", icon: "♪", title: "Audio", sub: "What a clip hears, and how loud.",
+    sections: [
+      { title: "Sound", rows: [
+        { k: "audio.desktop", type: "toggle", label: "Record sound", desc: "Turn off for silent clips." },
+        { k: "audio.gameAudioSource", type: "radio", show: () => get("audio.desktop"), options: [
+          ["game", "Game and voice chat", "The game plus Discord. Music and other apps stay out."],
+          ["all", "Everything you hear", "All sound on this PC, music and browser tabs included."],
+          ["exclude", "Everything except one app", "Like Everything, minus an app such as Spotify."],
+        ] },
+      ] },
+      { show: () => get("audio.desktop"), rows: [
+        { k: "audio.discord", type: "toggle", label: "Include Discord", desc: "Your friends' voices, mixed in.", show: () => get("audio.gameAudioSource") === "game" },
+        { k: "audio.discordVolume", type: "range", label: "Discord level", min: 0, max: 200, step: 5, fmt: (v) => v + "%",
+          show: () => get("audio.gameAudioSource") === "game" && get("audio.discord") },
+        { k: "audio.excludeApp", type: "text", label: "App to leave out", desc: "Its .exe name.", placeholder: "spotify.exe",
+          show: () => get("audio.gameAudioSource") === "exclude" },
+        { k: "audio.desktopVolume", type: "range", label: "Sound level", desc: "100% is as loud as you hear it. More is a boost.",
+          min: 0, max: 200, step: 5, fmt: (v) => v + "%" },
+        { k: "audio.outputDevice", type: "device", flow: "outputs", label: "Output device", desc: "The device you listen on.",
+          show: () => get("audio.gameAudioSource") !== "game" },
+      ] },
+      { title: "Microphone", rows: [
+        { k: "audio.mic", type: "toggle", label: "Microphone", desc: "Record your voice." },
+        { k: "audio.inputDevice", type: "device", flow: "inputs", label: "Microphone device", desc: "The meter shows what the clipper hears right now.", meter: true },
+        { type: "custom", render: () => h("div", { class: "meter-note", id: "meterNote" }, "Say something: the bars should move.") },
+        { k: "audio.micVolume", type: "range", label: "Microphone level", desc: "100% is your mic as Windows sets it.", min: 0, max: 200, step: 5, fmt: (v) => v + "%" },
+        { k: "audio.micMode", type: "select", label: "Mic in clips", desc: "Mixed plays everywhere, including Discord.",
+          options: [["mix", "Mixed into the sound"], ["separate", "Own track (for editing)"]] },
+      ] },
+      { rows: [
+        { k: "audio.pushToTalk", type: "toggle", label: "Only while a key is held", desc: () => get("pttKey") ? `Push-to-talk on ${get("pttKey")}.` : "Set a push-to-talk key in Hotkeys first." },
+        { k: "audio.micMono", type: "toggle", label: "Mono microphone", desc: "Fixes mics that only come out of one side." },
+      ] },
+      { title: "Advanced", rows: [
+        { k: "audio.bitrateKbps", type: "seg", label: "Audio quality", options: [[96, "96k"], [128, "128k"], [160, "160k"], [192, "192k"]] },
+      ] },
+    ],
+  },
+  {
+    id: "clips", icon: "✂", title: "Clips & marks", sub: "Clips you save, and marks on the timeline.",
+    sections: [
+      { title: "Clips", rows: [
+        { k: "clipSeconds", type: "select", label: "Clip length", desc: "How far back a clip reaches.",
+          options: [[15, "15 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"], [120, "2 minutes"]],
+          after: () => { if (get("clipSeconds") > get("bufferSeconds")) set("bufferSeconds", get("clipSeconds")); } },
+        { k: "saveSound", type: "toggle", label: "Play a sound when a clip saves" },
+      ] },
+      { title: "Marks", desc: "Press the mark key during a game. Marks (and game events) show on the clip's timeline.", rows: [
+        { k: "markHotkey", type: "hotkey", label: "Mark key", desc: "Drops a mark at this moment." },
+        { k: "notify.marks", type: "toggle", label: "Show a notice when you mark" },
+      ] },
+    ],
+  },
+  {
+    id: "auto", icon: "⚡", title: "Auto-clipping", sub: "Clips saved for you when something happens in a game.",
+    sections: [
+      { rows: [
+        { k: "cs2.autoClipKills", type: "toggle", label: "Auto-clip", desc: "Save a clip around the events you pick." },
+        { k: "cs2.preRollSec", type: "range", label: "Seconds before", min: 2, max: 30, step: 1, fmt: (v) => v + " s" },
+        { k: "cs2.secondsAfterKill", type: "range", label: "Seconds after", desc: "Events this close together become one clip.", min: 1, max: 15, step: 1, fmt: (v) => v + " s" },
+        { k: "cs2.maxClipSec", type: "select", label: "Longest auto-clip", options: [[30, "30 s"], [60, "1 min"], [120, "2 min"]] },
+      ] },
+      { title: "Games", desc: "Integrated games only. Other games still record; just use the clip key.", rows: [
+        { type: "custom", render: cs2Events },
+      ] },
+    ],
+  },
+  {
+    id: "hotkeys", icon: "⌨", title: "Hotkeys", sub: "Keys that work while you play.",
+    sections: [
+      { title: "In game", rows: [
+        { k: "hotkey", type: "hotkey", label: "Save a clip", desc: () => `Saves the last ${get("clipSeconds")} seconds.` },
+        { k: "markHotkey", type: "hotkey", label: "Mark a moment", desc: "Puts a mark on the timeline." },
+        { k: "muteHotkey", type: "hotkey", label: "Mute the microphone", desc: "Mutes your voice in recordings, not in Discord." },
+        { k: "pttKey", type: "hotkey", label: "Push to talk", desc: "Used only when the mic records while held. Mouse4/5 work.", mouse: true },
+      ] },
+      { title: "In the player", rows: [
+        { type: "custom", render: () => h("div", {}, ...[["Play or pause", "Space"], ["Back / forward", "← →"], ["Previous / next frame", ", ."],
+          ["Faster / slower", "↑ ↓"], ["Normal speed", "Backspace"], ["Set trim start / end", "[ ]"], ["Star", "S"], ["Close", "Esc"]]
+          .map(([a, k]) => h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, a)), h("kbd", {}, k)))) },
+        { k: "ui.seekSec", type: "range", label: "Seek amount", desc: "How far back and forward move.", min: 1, max: 15, step: 1, fmt: (v) => v + " s" },
+      ] },
+    ],
+  },
+  {
+    id: "games", icon: "◈", title: "Games", sub: "Which games start a recording.",
+    sections: [
+      { title: "Add a game", desc: "Not detected? Add its .exe name (Task Manager → Details shows it).", rows: [{ type: "custom", render: addGame }] },
+      { title: "Your games", rows: [{ type: "custom", render: customGames }] },
+      { title: "Detection", rows: [
+        { k: "detectFullscreen", type: "toggle", label: "Treat any fullscreen app as a game", desc: "Browsers and video players are ignored." },
+      ] },
+      { title: "Built in", desc: "Detected automatically.", rows: [{ type: "custom", render: builtInGames }] },
+    ],
+  },
+  { group: "App" },
+  {
+    id: "notify", icon: "🔔", title: "Notifications", sub: "What the clipper tells you while you play.",
+    sections: [
+      { title: "In game", desc: "A small notice over borderless and windowed games. Nothing is injected into the game.", rows: [
+        { k: "notify.recordingStarted", type: "toggle", label: "Recording started" },
+        { k: "notify.clipSaved", type: "toggle", label: "Clip saved" },
+        { k: "notify.marks", type: "toggle", label: "Mark saved" },
+        { k: "notify.position", type: "custom", render: cornerPicker },
+      ] },
+    ],
+  },
+  {
+    id: "storage", icon: "▤", title: "Storage", sub: "Where clips live, and when old ones go.",
+    sections: [
+      { title: "On this PC", rows: [
+        { k: "outputDir", type: "text", label: "Clips folder", desc: () => outDir || "Videos\\EZGG Clips", placeholder: "Videos\\EZGG Clips (default)",
+          extra: () => h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir }) }, "Open") },
+        { type: "custom", render: storageStats },
+        { k: "storage.limitGB", type: "select", label: "Storage limit", desc: "Oldest clips go first. Starred clips stay.",
+          options: [[0, "No limit"], [25, "25 GB"], [50, "50 GB"], [100, "100 GB"], [250, "250 GB"], [500, "500 GB"]] },
+        { k: "storage.deleteAfterDays", type: "select", label: "Delete clips after", desc: "Starred clips stay.",
+          options: [[0, "Never"], [7, "1 week"], [14, "2 weeks"], [30, "1 month"], [90, "3 months"]] },
+        { k: "ui.confirmDelete", type: "toggle", label: "Ask before deleting a clip" },
+      ] },
+    ],
+  },
+  {
+    id: "app", icon: "⚙", title: "App", sub: "Starting and resetting the clipper.",
+    sections: [
+      { title: "Startup", rows: [
+        { k: "startWithWindows", type: "toggle", label: "Start with Windows", desc: "The recorder has to be running to clip. It's tiny when idle." },
+      ] },
+      { title: "CS2", rows: [
+        { type: "button", label: "CS2 integration", desc: "Lets CS2 tell the clipper about kills and rounds. Restart CS2 after.", text: "Set up",
+          action: async () => { try { toast("Installed: " + (await invoke("install_cs2", { port: Number(get("cs2.port")) }))); } catch (e) { toast("Couldn't install: " + e, 5000); } } },
+        { k: "cs2.port", type: "number", label: "Integration port", desc: "Change only if something else uses it, then press Set up again." },
+      ] },
+      { title: "Defaults", rows: [
+        { type: "button", label: "Reset all settings", desc: "Puts every page back the way the clipper starts.", text: "Reset", danger: true,
+          action: async () => { if (!confirm("Reset all settings?")) return; await invoke("reset_settings"); S = await invoke("get_settings"); renderPage(); toast("Settings reset"); } },
+      ] },
+    ],
+  },
+  {
+    id: "logs", icon: "≡", title: "Logs", sub: "What the recorder is doing. Send this if something breaks.",
+    sections: [{ rows: [{ type: "custom", render: logView }] }],
+  },
+  {
+    id: "about", icon: "ⓘ", title: "About", sub: "EZGG Game Clipper by EZGGco.",
+    sections: [{ rows: [{ type: "custom", render: () => h("div", { class: "row block" },
+      h("p", {}, "Version 0.1 · Lightweight game clipper: GPU encoding, RAM replay buffer, nothing injected into games."),
+      h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log")) }] }],
+  },
+];
+
+// ---------------- custom widgets ----------------
+function syncMaxBitrate() { set("video.maxBitrateKbps", Math.round(get("video.bitrateKbps") * 1.33)); }
+
+function monitorPicker() {
+  const box = h("div", { class: "monitors" });
+  const draw = () => {
+    box.innerHTML = "";
+    if (!monitors.length) { box.append(h("span", { class: "muted" }, "Start the recorder to see your monitors.")); return; }
+    const minX = Math.min(...monitors.map((m) => m.x)), minY = Math.min(...monitors.map((m) => m.y));
+    const maxX = Math.max(...monitors.map((m) => m.x + m.width)), maxY = Math.max(...monitors.map((m) => m.y + m.height));
+    const scale = Math.min(520 / (maxX - minX), 110 / (maxY - minY));
+    const offX = (600 - (maxX - minX) * scale) / 2;
+    box.style.height = (maxY - minY) * scale + 40 + "px";
+    for (const m of monitors) {
+      const el = h("div", { class: "mon" + (get("video.monitor") === m.index ? " on" : ""), title: m.name,
+        style: `left:${offX + (m.x - minX) * scale}px;top:${(m.y - minY) * scale}px;width:${m.width * scale - 4}px;height:${m.height * scale - 4}px`,
+        onclick: () => { set("video.monitor", m.index); changed("video.monitor"); draw(); } },
+        h("b", {}, m.index + 1), m.primary ? h("span", { class: "small" }, "Main") : null,
+        h("small", {}, `${m.name} · ${m.width}×${m.height} · ${m.hz} Hz`));
+      box.append(el);
     }
-  } catch {
-    $("#statusDot").className = "dot err";
-    $("#statusText").innerHTML = 'Recorder stopped <button class="btn small" id="startRec">Start</button>';
-    $("#startRec").onclick = async () => {
-      try { await invoke("start_recorder"); toast("Recorder starting…"); } catch (e) { toast(String(e), 5000); }
-    };
+  };
+  draw();
+  rec("monitors").then((m) => { monitors = m; draw(); }).catch(() => {});
+  return h("div", { class: "row block", style: "position:relative" }, h("div", { style: "position:relative;width:600px;margin:0 auto" }, box));
+}
+
+function cs2Events() {
+  const ev = [["kills", "Kills"], ["multiOnly", "Multi-kills only"], ["deaths", "Deaths"], ["mvps", "MVPs"],
+    ["plants", "Bomb plants"], ["defuses", "Defuses"], ["roundWins", "Round wins"]];
+  const count = () => ev.filter(([k]) => get("cs2.events." + k)).length;
+  const sub = h("span", {}, `${count()} of ${ev.length} events`);
+  return h("div", {},
+    h("div", { class: "list-item" }, h("div", { class: "gi" }, "CS"),
+      h("div", { class: "grow" }, h("b", {}, "Counter-Strike 2"), sub),
+      h("span", { class: "tag" }, "Needs CS2 integration · App page")),
+    h("div", { class: "checks" }, ev.map(([k, label]) => h("label", {},
+      h("input", { type: "checkbox", checked: !!get("cs2.events." + k),
+        onchange: (e) => { set("cs2.events." + k, e.target.checked); sub.textContent = `${count()} of ${ev.length} events`; changed("cs2.events." + k); } }),
+      h("span", {}, label)))),
+    h("div", { class: "list-item" }, h("div", { class: "gi" }, "+"),
+      h("div", { class: "grow" }, h("b", {}, "More games"), h("span", {}, "League, Dota 2 and others are on the roadmap."))));
+}
+
+const customList = () => (get("extraGames") || "").split(",").map((s) => s.trim()).filter(Boolean);
+function addGame() {
+  const input = h("input", { type: "text", placeholder: "Search or type mygame.exe", list: "gameList" });
+  const dl = h("datalist", { id: "gameList" }, KNOWN_GAMES.map(([n, exe]) => h("option", { value: exe }, n)));
+  const add = () => {
+    let v = input.value.trim();
+    if (!v) return;
+    const known = KNOWN_GAMES.find(([n]) => n.toLowerCase() === v.toLowerCase());
+    if (known) v = known[1];
+    if (!v.toLowerCase().endsWith(".exe")) v += ".exe";
+    const list = customList();
+    if (!list.some((x) => x.toLowerCase() === v.toLowerCase())) list.push(v);
+    set("extraGames", list.join(", "));
+    changed("extraGames");
+    renderPage();
+  };
+  input.addEventListener("keydown", (e) => e.key === "Enter" && add());
+  return h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Game")), h("div", { class: "ctl" }, input, dl, h("button", { class: "btn small", onclick: add }, "Add")));
+}
+function customGames() {
+  const list = customList();
+  if (!list.length) return h("div", { class: "row" }, h("span", { class: "muted" }, "None yet. Games you add show here."));
+  return h("div", {}, list.map((exe) => h("div", { class: "list-item" }, h("div", { class: "gi" }, "🎮"),
+    h("div", { class: "grow" }, h("b", {}, exe.replace(/\.exe$/i, "")), h("span", {}, exe)),
+    status.game && status.game.toLowerCase() === exe.toLowerCase() ? h("span", { class: "tag acc" }, "Recording") : null,
+    h("button", { class: "x", title: "Remove", onclick: () => { set("extraGames", customList().filter((x) => x !== exe).join(", ")); changed("extraGames"); renderPage(); } }, "✕"))));
+}
+function builtInGames() {
+  return h("div", {}, KNOWN_GAMES.map(([n, exe, note]) => h("div", { class: "list-item" },
+    h("div", { class: "gi" }, n[0]), h("div", { class: "grow" }, h("b", {}, n), h("span", {}, note || exe)),
+    status.game && status.game.toLowerCase() === exe.toLowerCase() ? h("span", { class: "tag acc" }, "Recording") : h("span", { class: "tag" }, note ? "Integrated" : "Detected"))));
+}
+
+function cornerPicker() {
+  const corners = [["top-left", "Top left"], ["top-right", "Top right"], ["bottom-left", "Bottom left"], ["bottom-right", "Bottom right"]];
+  return h("div", { class: "row block" },
+    h("div", { class: "lbl", style: "margin-bottom:10px" }, h("b", {}, "Position"), h("span", {}, "Where in-game notices appear.")),
+    h("div", { class: "corners" }, corners.map(([v, l]) => h("button", { class: get("notify.position") === v ? "on" : "",
+      onclick: (e) => { set("notify.position", v); changed("notify.position"); $$(".corners button").forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); } }, v === get("notify.position") ? "✓ Clip saved" : l))));
+}
+
+function storageStats() {
+  const el = h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Space"), h("span", {}, "Checking…")));
+  rec("storage").then((s) => { el.querySelector("span").textContent = `${fmtSize(s.usedBytes)} in ${s.clips} clips · ${fmtSize(s.freeBytes)} free on this drive`; })
+    .catch(() => (el.querySelector("span").textContent = "Start the recorder to see space used."));
+  return el;
+}
+
+function logView() {
+  const pre = h("pre", { class: "log" }, "Loading…");
+  const load = async () => { pre.textContent = await invoke("read_log"); pre.scrollTop = pre.scrollHeight; };
+  load();
+  return h("div", { class: "row block" },
+    h("div", { style: "display:flex;gap:8px;margin-bottom:10px" },
+      h("button", { class: "btn ghost small", onclick: load }, "Refresh"),
+      h("button", { class: "btn ghost small", onclick: async () => { await navigator.clipboard.writeText(pre.textContent); toast("Log copied"); } }, "Copy")),
+    pre);
+}
+
+// ---------------- renderer ----------------
+function control(r) {
+  const v = get(r.k);
+  const commit = (val) => {
+    set(r.k, val);
+    r.onchange?.(val);
+    r.after?.();
+    changed(r.k);
+    refreshVisibility();
+  };
+  switch (r.type) {
+    case "toggle":
+      return h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: !!v, onchange: (e) => commit(e.target.checked) }), h("i"));
+    case "select": {
+      const s = h("select", { onchange: (e) => commit(typeof r.options[0][0] === "number" ? Number(e.target.value) : e.target.value) },
+        r.options.map(([val, l]) => h("option", { value: val, selected: String(val) === String(v) }, l)));
+      return s;
+    }
+    case "seg": {
+      const box = h("div", { class: "seg" });
+      for (const [val, l] of r.options)
+        box.append(h("button", { class: String(val) === String(v) ? "on" : "", onclick: () => {
+          $$("button", box).forEach((b) => b.classList.remove("on"));
+          box.children[r.options.findIndex((o) => o[0] === val)].classList.add("on");
+          commit(val);
+        } }, l));
+      return box;
+    }
+    case "range": {
+      const out = h("span", { class: "val" }, r.fmt ? r.fmt(v) : v);
+      const inp = h("input", { type: "range", min: r.min, max: r.max, step: r.step, value: v,
+        oninput: (e) => { out.textContent = r.fmt ? r.fmt(Number(e.target.value)) : e.target.value; set(r.k, Number(e.target.value)); r.after?.(); refreshDescs(); },
+        onchange: (e) => commit(Number(e.target.value)) });
+      return h("div", { class: "ctl" }, inp, out);
+    }
+    case "number":
+      return h("input", { type: "number", value: v, onchange: (e) => commit(Number(e.target.value)) });
+    case "text":
+      return h("div", { class: "ctl" }, h("input", { type: "text", value: v ?? "", placeholder: r.placeholder || "", onchange: (e) => commit(e.target.value.trim()) }), r.extra?.());
+    case "hotkey":
+      return hotkeyInput(r, commit);
+    case "device": {
+      const list = devices[r.flow] || [];
+      const def = list.find((d) => d.default);
+      const s = h("select", { onchange: (e) => { commit(e.target.value); if (r.meter) meterDevice = e.target.value; } },
+        h("option", { value: "" }, `Default device${def ? " (" + def.name + ")" : ""}`),
+        list.map((d) => h("option", { value: d.id, selected: d.id === v }, d.name)),
+        v && !list.some((d) => d.id === v) ? h("option", { value: v, selected: true }, "Saved device (not connected)") : null);
+      if (!v) s.value = "";
+      if (!r.meter) return s;
+      meterDevice = v || "";
+      return h("div", { class: "ctl" }, h("div", { class: "meter", id: "meter" }, Array.from({ length: 12 }, () => h("i"))), s);
+    }
+    case "radio": {
+      const box = h("div", { class: "radios", style: "width:100%" });
+      for (const [val, l, d] of r.options)
+        box.append(h("div", { class: "opt" + (val === v ? " on" : ""), onclick: (e) => {
+          $$(".opt", box).forEach((o) => o.classList.remove("on"));
+          e.currentTarget.classList.add("on");
+          commit(val);
+        } }, h("div", { class: "r" }), h("div", {}, h("b", {}, l), h("span", {}, d))));
+      return box;
+    }
+    case "button":
+      return h("button", { class: "btn " + (r.danger ? "danger" : "ghost"), onclick: r.action }, r.text);
   }
 }
-$("#saveNow").onclick = async () => {
-  try { await invoke("recorder", { cmd: "save" }); toast("Clip saved"); setTimeout(loadClips, 1500); }
-  catch (e) { toast(String(e)); }
-};
 
-// ---------- clips ----------
+function hotkeyInput(r, commit) {
+  const v = get(r.k);
+  const b = h("button", { class: "hotkey" + (v ? "" : " none") }, v || "None");
+  const stop = () => { b.classList.remove("listening"); b.textContent = get(r.k) || "None"; b.classList.toggle("none", !get(r.k)); document.removeEventListener("keydown", onKey, true); document.removeEventListener("mousedown", onMouse, true); };
+  const onKey = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    if (e.key === "Escape") return stop();
+    if (e.key === "Backspace" || e.key === "Delete") { commit(""); return stop(); }
+    const parts = [];
+    if (e.ctrlKey) parts.push("Ctrl");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey) parts.push("Shift");
+    parts.push(e.code.replace(/^Key/, "").replace(/^Digit/, "").replace(/^Numpad(\d)$/, "Num$1"));
+    commit(parts.join("+"));
+    stop();
+  };
+  const onMouse = (e) => {
+    if (!r.mouse || (e.button !== 3 && e.button !== 4)) return;
+    e.preventDefault();
+    commit(e.button === 3 ? "Mouse4" : "Mouse5");
+    stop();
+  };
+  b.addEventListener("click", () => {
+    b.classList.add("listening");
+    b.textContent = "Press a key…";
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onMouse, true);
+  });
+  b.addEventListener("blur", stop);
+  return h("div", { class: "ctl" }, b, h("span", { class: "muted small", title: "Backspace clears" }, "⌫ clears"));
+}
+
+const valOf = (x) => (typeof x === "function" ? x() : x);
+function rowEl(r) {
+  if (r.type === "custom") {
+    const el = r.render();
+    el._row = r;
+    return el;
+  }
+  if (r.type === "radio") {
+    const el = h("div", { class: "row" }, control(r));
+    el._row = r;
+    return el;
+  }
+  const el = h("div", { class: "row", "data-k": r.k || "" },
+    h("div", { class: "lbl" }, h("b", {}, r.label), r.desc ? h("span", { class: "desc" }, valOf(r.desc)) : null),
+    h("div", { class: "ctl" }, control(r)));
+  el._row = r;
+  return el;
+}
+
+function sectionEl(sec) {
+  const rows = h("div", { class: "card" }, sec.rows.map(rowEl));
+  const el = h("div", { class: "section" }, sec.title ? h("h3", {}, sec.title) : null, sec.desc ? h("p", { class: "sdesc" }, sec.desc) : null, rows);
+  el._sec = sec;
+  return el;
+}
+
+function refreshVisibility() {
+  for (const el of $$("#view .section")) {
+    if (el._sec?.show) el.classList.toggle("hidden", !el._sec.show());
+  }
+  for (const el of $$("#view .card > *")) {
+    if (el._row?.show) el.classList.toggle("hidden", !el._row.show());
+  }
+  refreshDescs();
+}
+function refreshDescs() {
+  for (const el of $$("#view .card > .row")) {
+    const r = el._row;
+    if (r && typeof r.desc === "function") {
+      const d = $(".desc", el);
+      if (d) d.textContent = r.desc();
+    }
+  }
+}
+
+function renderNav() {
+  const nav = $("#nav");
+  nav.innerHTML = "";
+  for (const p of PAGES) {
+    if (p.group) { nav.append(h("div", { class: "nav-group" }, p.group)); continue; }
+    nav.append(h("button", { class: "nav-item" + (page === p.id ? " active" : ""), onclick: () => go(p.id) }, h("span", { class: "ico" }, p.icon), p.title));
+  }
+  $(".nav-item.lib").classList.toggle("active", page === "library");
+}
+
+function go(id) {
+  page = id;
+  if (id === "audio") rec("devices").then((d) => { devices = d; if (page === "audio" && !$("#search").value) renderPage(); }).catch(() => {});
+  $("#search").value = "";
+  renderNav();
+  renderPage();
+  $("#view").scrollTop = 0;
+}
+
+function renderPage() {
+  const view = $("#view");
+  view.innerHTML = "";
+  stopMeter();
+  if (page === "library") return renderLibrary();
+  const p = PAGES.find((x) => x.id === page);
+  view.append(h("div", { class: "page" }, h("h1", {}, p.title), h("p", { class: "sub" }, p.sub), p.sections.map(sectionEl)));
+  refreshVisibility();
+  if ($("#meter")) startMeter();
+}
+
+// search across every page's labels/descriptions
+$("#search").addEventListener("input", (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  if (!q) return renderPage();
+  const view = $("#view");
+  view.innerHTML = "";
+  stopMeter();
+  const pageEl = h("div", { class: "page" }, h("h1", {}, "Search"), h("p", { class: "sub" }, `Settings matching "${q}"`));
+  let hits = 0;
+  for (const p of PAGES) {
+    if (!p.sections) continue;
+    const rows = p.sections.flatMap((s) => s.rows).filter((r) => r.label && (r.label.toLowerCase().includes(q) || String(valOf(r.desc) || "").toLowerCase().includes(q)));
+    if (!rows.length) continue;
+    hits += rows.length;
+    pageEl.append(h("div", { class: "search-group" }, p.title), h("div", { class: "card" }, rows.map(rowEl)));
+  }
+  if (!hits) pageEl.append(h("p", { class: "muted" }, "Nothing matches."));
+  view.append(pageEl);
+  if ($("#meter")) startMeter();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && document.activeElement.tagName !== "INPUT" && $("#player").classList.contains("hidden")) { e.preventDefault(); $("#search").focus(); }
+});
+
+// ---------------- live mic meter ----------------
+let meterDevice = "", meterTimer = null, lastSignal = 0;
+function startMeter() {
+  stopMeter();
+  const bars = $$("#meter i");
+  meterTimer = setInterval(async () => {
+    let lvl = 0, name = "";
+    try { const r = await rec("meter\t" + meterDevice); lvl = r.level; name = r.device; } catch { lvl = -1; }
+    const on = Math.round(Math.max(0, lvl) * bars.length);
+    bars.forEach((b, i) => { b.className = i < on ? "on" + (i >= 9 ? " hi" : "") + (i >= 11 ? " clip" : "") : ""; });
+    const note = $("#meterNote");
+    if (!note) return;
+    if (lvl < 0) note.textContent = "The recorder isn't running, so the meter can't listen.";
+    else if (lvl > 0.15) { lastSignal = Date.now(); note.textContent = `✓ Hearing you on ${name || "your mic"}.`; note.style.color = "var(--ok)"; }
+    else if (Date.now() - lastSignal > 4000) { note.textContent = `Say something: the bars should move. Listening on ${name || "your mic"}.`; note.style.color = ""; }
+  }, 100);
+}
+function stopMeter() { clearInterval(meterTimer); meterTimer = null; }
+
+// ---------------- status ----------------
+function updateChips() {
+  $("#chipClip").innerHTML = "";
+  $("#chipClip").append(h("kbd", {}, S.hotkey || "None"), `Clip ${S.clipSeconds}s`);
+  $("#chipMark").innerHTML = "";
+  $("#chipMark").append(h("kbd", {}, S.markHotkey || "None"), "Mark");
+}
+async function pollStatus() {
+  try {
+    status = await rec("status");
+    const waiting = !status.running && status.mode === "games" && !status.error;
+    $("#dot").className = "dot " + (status.running ? "on" : waiting ? "" : "err");
+    $("#statusText").textContent = status.running
+      ? `Recording${status.game ? " " + status.game.replace(/\.exe$/i, "") : ""} · ${status.bufferSec}s ready${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
+      : status.mode === "off" ? "Recording off" : waiting ? "Waiting for a game" : `Not recording${status.error ? ": " + status.error : ""}`;
+    $("#statusText").title = `Encoder: ${status.encoder || "?"} · ${status.width}×${status.height}@${status.fps} · dropped frames: ${status.dropped}`;
+    if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library") loadClips(); }
+    if (status.clipsSaved !== pollStatus.last) {
+      if (pollStatus.last !== undefined && page === "library") loadClips();
+      pollStatus.last = status.clipsSaved;
+    }
+  } catch {
+    $("#dot").className = "dot err";
+    $("#statusText").innerHTML = "";
+    $("#statusText").append("Recorder stopped ", h("button", { class: "btn small", onclick: async () => { try { await invoke("start_recorder"); toast("Starting…"); } catch (e) { toast(String(e), 5000); } } }, "Start"));
+  }
+}
+$("#clipNow").onclick = async () => { try { await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
+$(".nav-item.lib").onclick = () => go("library");
+
+// ---------------- library ----------------
+let filterText = "", filterKind = "";
 async function loadClips() {
   if (!outDir) outDir = await invoke("output_dir");
   clips = await invoke("list_clips", { dir: outDir });
-  renderClips();
+  if (page === "library") renderGrid();
 }
-function renderClips() {
-  const q = $("#search").value.toLowerCase();
-  const f = $("#filter").value;
-  const shown = clips.filter((c) => {
-    if (q && !c.name.toLowerCase().includes(q)) return false;
-    if (f === "CS2" && !c.name.includes("_CS2_")) return false;
-    if (f === "manual" && c.name.includes("_CS2_")) return false;
-    return true;
-  });
+function renderLibrary() {
+  const view = $("#view");
+  view.append(h("div", { class: "libpage" },
+    h("div", { class: "toolbar" },
+      h("input", { type: "text", placeholder: "Search clips", value: filterText, oninput: (e) => { filterText = e.target.value; renderGrid(); } }),
+      h("select", { onchange: (e) => { filterKind = e.target.value; renderGrid(); } },
+        [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["manual", "Hotkey clips"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
+      h("span", { class: "muted spacer", id: "clipCount" }),
+      h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir }) }, "Open folder"),
+      h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
+    h("div", { class: "grid", id: "grid" }),
+    h("div", { class: "empty hidden", id: "empty" }, h("h2", {}, "No clips yet"),
+      h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
+  loadClips();
+}
+function renderGrid() {
+  const grid = $("#grid");
+  if (!grid) return;
+  const q = filterText.toLowerCase();
+  const shown = clips.filter((c) => (!q || c.name.toLowerCase().includes(q)) &&
+    (filterKind !== "starred" || c.starred) && (filterKind !== "auto" || c.name.includes("_CS2_")) && (filterKind !== "manual" || !c.name.includes("_CS2_")));
   $("#clipCount").textContent = `${shown.length} clip${shown.length === 1 ? "" : "s"}`;
   $("#empty").classList.toggle("hidden", clips.length > 0);
-  const grid = $("#grid");
   grid.innerHTML = "";
   for (const c of shown) {
-    const el = document.createElement("div");
-    el.className = "clip";
     const kills = c.name.match(/_CS2_.*?(\d+K)$/);
-    el.innerHTML = `
-      <video preload="metadata" muted src="${convertFileSrc(c.path)}#t=0.5"></video>
-      <div class="meta">
-        <div class="name"></div>
-        <div class="sub"><span>${fmtDate(c.modified)}</span><span>${kills ? `<span class="tag">${kills[1]}</span> ` : ""}${fmtSize(c.size)}</span></div>
-      </div>`;
-    el.querySelector(".name").textContent = c.name;
-    const v = el.querySelector("video");
-    el.addEventListener("mouseenter", () => v.play().catch(() => {}));
-    el.addEventListener("mouseleave", () => { v.pause(); v.currentTime = 0.5; });
-    el.addEventListener("click", () => openPlayer(c));
-    grid.appendChild(el);
+    const v = h("video", { preload: "metadata", muted: true, src: convertFileSrc(c.path) + "#t=0.5" });
+    const el = h("div", { class: "clip", onclick: () => openPlayer(c), onmouseenter: () => v.play().catch(() => {}), onmouseleave: () => { v.pause(); v.currentTime = 0.5; } },
+      v, c.starred ? h("span", { class: "starred" }, "★") : null,
+      h("div", { class: "meta" }, h("div", { class: "name" }, c.name),
+        h("div", { class: "subl" }, h("span", {}, fmtDate(c.modified)),
+          h("span", {}, kills ? h("span", { class: "tag acc" }, kills[1]) : null, " ", c.events?.length ? `${c.events.length} events · ` : "", fmtSize(c.size)))));
+    grid.append(el);
   }
 }
-$("#search").oninput = renderClips;
-$("#filter").onchange = renderClips;
-$("#refresh").onclick = loadClips;
-$("#openFolder").onclick = () => clips[0] ? invoke("show_in_folder", { path: clips[0].path }) : toast(outDir);
 
-// ---------- player + trim ----------
+// ---------------- player ----------------
 const video = $("#video");
+let current = null, trim = { start: 0, end: 0 };
+const EV_ICON = { kill: "💀", death: "☠", mvp: "★", plant: "💣", defuse: "✂", roundwin: "🏆", mark: "🚩" };
 function openPlayer(c) {
   current = c;
   $("#clipName").value = c.name;
+  $("#starBtn").classList.toggle("on", !!c.starred);
+  $("#starBtn").textContent = c.starred ? "★" : "☆";
   video.src = convertFileSrc(c.path);
+  video.playbackRate = 1;
+  $("#speedLabel").textContent = "1×";
   $("#player").classList.remove("hidden");
-  video.onloadedmetadata = () => { trim = { start: 0, end: video.duration }; drawTrim(); };
+  video.onloadedmetadata = () => {
+    trim = { start: 0, end: video.duration };
+    drawTrim();
+    const evBox = $("#tlEvents");
+    evBox.innerHTML = "";
+    for (const e of c.events || [])
+      evBox.append(h("span", { class: "ev", title: `${e.type} at ${fmtTime(e.t)}`, style: `left:${(e.t / video.duration) * 100}%`,
+        onclick: () => (video.currentTime = Math.max(0, e.t - 2)) }, EV_ICON[e.type] || "•"));
+  };
+  video.ontimeupdate = () => ($("#tlHead").style.left = (video.currentTime / (video.duration || 1)) * 100 + "%");
   video.play().catch(() => {});
 }
 function closePlayer() {
@@ -146,20 +720,30 @@ function drawTrim() {
   $("#trimSel").style.width = ((trim.end - trim.start) / d) * 100 + "%";
   $("#trimLabel").textContent = `${fmtTime(trim.start)} → ${fmtTime(trim.end)} (${(trim.end - trim.start).toFixed(1)}s)`;
 }
+$("#tlBar").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); video.currentTime = ((e.clientX - r.left) / r.width) * (video.duration || 0); };
 $("#closePlayer").onclick = closePlayer;
 $("#player").onclick = (e) => { if (e.target.id === "player") closePlayer(); };
 $("#setStart").onclick = () => { trim.start = Math.min(video.currentTime, trim.end - 0.5); drawTrim(); };
 $("#setEnd").onclick = () => { trim.end = Math.max(video.currentTime, trim.start + 0.5); drawTrim(); };
+$("#starBtn").onclick = async () => {
+  if (!current) return;
+  current.starred = !current.starred;
+  await invoke("star_clip", { path: current.path, starred: current.starred });
+  $("#starBtn").classList.toggle("on", current.starred);
+  $("#starBtn").textContent = current.starred ? "★" : "☆";
+  renderGrid();
+};
 $("#exportTrim").onclick = async () => {
   if (!current) return;
   const out = current.path.replace(/\.mp4$/i, `_trim_${Date.now() % 100000}.mp4`);
-  const r = JSON.parse(await invoke("recorder", { cmd: `trim\t${current.path}\t${out}\t${trim.start}\t${trim.end}` }));
+  const r = await rec(`trim\t${current.path}\t${out}\t${trim.start}\t${trim.end}`);
   toast(r.ok ? "Trimmed copy saved (lossless)" : "Trim failed: " + r.error);
   if (r.ok) loadClips();
 };
 $("#showFile").onclick = () => current && invoke("show_in_folder", { path: current.path });
 $("#deleteClip").onclick = async () => {
   if (!current) return;
+  if (S.ui?.confirmDelete !== false && !confirm(`Delete ${current.name}?`)) return;
   const p = current.path;
   closePlayer();
   try { await invoke("delete_clip", { path: p }); toast("Deleted"); } catch (e) { toast(String(e)); }
@@ -175,135 +759,33 @@ $("#renameClip").onclick = async () => {
   loadClips();
 };
 document.addEventListener("keydown", (e) => {
-  if ($("#player").classList.contains("hidden")) return;
-  if (e.key === "Escape") closePlayer();
-  if (e.key === "[") $("#setStart").click();
-  if (e.key === "]") $("#setEnd").click();
+  if ($("#player").classList.contains("hidden") || document.activeElement === $("#clipName")) return;
+  const seek = S.ui?.seekSec || 5;
+  const frame = 1 / 60;
+  const k = e.key;
+  if (k === "Escape") closePlayer();
+  else if (k === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+  else if (k === "ArrowLeft") video.currentTime -= seek;
+  else if (k === "ArrowRight") video.currentTime += seek;
+  else if (k === ",") { video.pause(); video.currentTime -= frame; }
+  else if (k === ".") { video.pause(); video.currentTime += frame; }
+  else if (k === "ArrowUp") { e.preventDefault(); video.playbackRate = Math.min(4, video.playbackRate + 0.25); }
+  else if (k === "ArrowDown") { e.preventDefault(); video.playbackRate = Math.max(0.25, video.playbackRate - 0.25); }
+  else if (k === "Backspace") video.playbackRate = 1;
+  else if (k === "[") $("#setStart").click();
+  else if (k === "]") $("#setEnd").click();
+  else if (k === "s" || k === "S") $("#starBtn").click();
+  else return;
+  $("#speedLabel").textContent = video.playbackRate + "×";
 });
 
-// ---------- audio devices ----------
-async function loadDevices() {
-  let devs = { outputs: [], inputs: [] };
-  try { devs = JSON.parse(await invoke("recorder", { cmd: "devices" })); } catch {}
-  for (const sel of $$(".devsel")) {
-    const list = devs[sel.dataset.flow] || [];
-    const def = list.find((d) => d.default);
-    const want = get(settings, sel.dataset.k) || "";
-    sel.innerHTML = "";
-    const o = new Option(`Windows default${def ? " (" + def.name + ")" : ""}`, "");
-    sel.add(o);
-    for (const d of list) sel.add(new Option(d.name, d.id));
-    // keep a saved device that's currently unplugged so the choice isn't lost
-    if (want && !list.some((d) => d.id === want)) sel.add(new Option("Saved device (not connected)", want));
-    sel.value = want;
-  }
-}
-$("#refreshDevices").onclick = loadDevices;
-
-function syncAudioSource() {
-  const v = $("#gameAudioSource").value;
-  $$(".src-exclude").forEach((r) => r.classList.toggle("hidden", v !== "exclude"));
-  $$(".src-game").forEach((r) => r.classList.toggle("hidden", v !== "game"));
-  $$(".src-all").forEach((r) => r.classList.toggle("hidden", v !== "all"));
-}
-$("#gameAudioSource").addEventListener("change", syncAudioSource);
-
-// ---------- settings ----------
-function fillForm() {
-  for (const el of $$("[data-k]")) {
-    const v = get(settings, el.dataset.k);
-    if (el.type === "checkbox") el.checked = !!v;
-    else el.value = v ?? "";
-  }
-  $$("output[data-for]").forEach((o) => (o.textContent = get(settings, o.dataset.for)));
-  markPreset(settings.preset || "custom");
-  syncAudioSource();
-  updateEstimate();
-}
-function readForm() {
-  for (const el of $$("[data-k]")) {
-    let v;
-    if (el.type === "checkbox") v = el.checked;
-    else if (el.type === "number" || el.type === "range" || el.hasAttribute("data-num")) v = Number(el.value);
-    else v = el.value;
-    set(settings, el.dataset.k, v);
-  }
-}
-function markPreset(p) {
-  settings.preset = p;
-  $$(".preset").forEach((b) => b.classList.toggle("active", b.dataset.preset === p));
-}
-function updateEstimate() {
-  readForm();
-  const v = settings.video;
-  const kbps = (v.rateControl === "cbr" ? v.bitrateKbps : v.maxBitrateKbps) +
-    (settings.audio.desktop ? settings.audio.bitrateKbps : 0) + (settings.audio.mic ? settings.audio.bitrateKbps : 0);
-  const mb = Math.round((kbps * settings.bufferSeconds) / 8 / 1000);
-  const clipMb = Math.round((kbps * settings.clipSeconds) / 8 / 1000);
-  $("#estimate").textContent =
-    `≈ ${mb} MB RAM for the replay buffer (max ${settings.maxBufferMB} MB) · ≈ ${clipMb} MB per ${settings.clipSeconds}s clip · ~0% CPU (GPU encoder)`;
-}
-$$(".preset").forEach((b) =>
-  b.addEventListener("click", () => {
-    const p = b.dataset.preset;
-    if (PRESETS[p]) { readForm(); deepMerge(settings, structuredClone(PRESETS[p])); fillForm(); }
-    markPreset(p);
-  })
-);
-$("#settings").addEventListener("input", (e) => {
-  if (e.target.closest(".advanced")) markPreset("custom");
-  const o = $(`output[data-for="${e.target.dataset.k}"]`);
-  if (o) o.textContent = e.target.value;
-  updateEstimate();
-});
-$("#settings").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  readForm();
-  if (settings.clipSeconds > settings.bufferSeconds) settings.bufferSeconds = settings.clipSeconds;
-  try {
-    await invoke("save_settings", { settings });
-    $("#saveMsg").textContent = "Saved. Recorder restarted with new settings.";
-    $("#emptyHotkey").textContent = settings.hotkey;
-    $("#emptySecs").textContent = settings.clipSeconds;
-    outDir = "";
-    setTimeout(() => ($("#saveMsg").textContent = ""), 4000);
-  } catch (err) { $("#saveMsg").textContent = "Error: " + err; }
-});
-
-// hotkey capture: click the box, press a combo
-const hk = $("#hotkey");
-hk.addEventListener("click", () => { hk.classList.add("listening"); hk.value = "Press keys…"; });
-hk.addEventListener("keydown", (e) => {
-  if (!hk.classList.contains("listening")) return;
-  e.preventDefault();
-  if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
-  const parts = [];
-  if (e.ctrlKey) parts.push("Ctrl");
-  if (e.altKey) parts.push("Alt");
-  if (e.shiftKey) parts.push("Shift");
-  let key = e.code.replace(/^Key/, "").replace(/^Digit/, "").replace(/^Numpad(\d)$/, "Num$1");
-  if (key === "Escape") { hk.value = get(settings, "hotkey"); hk.classList.remove("listening"); return; }
-  parts.push(key);
-  hk.value = parts.join("+");
-  hk.classList.remove("listening");
-});
-hk.addEventListener("blur", () => { if (hk.classList.contains("listening")) { hk.value = settings.hotkey; hk.classList.remove("listening"); } });
-
-$("#installCs2").onclick = async () => {
-  try {
-    const p = await invoke("install_cs2", { port: Number(get(settings, "cs2.port")) });
-    $("#cs2Result").textContent = "Installed: " + p + ". Restart CS2 once and kills will auto-clip.";
-  } catch (e) { $("#cs2Result").textContent = "Couldn't install: " + e; }
-};
-
-// ---------- boot ----------
+// ---------------- boot ----------------
 (async () => {
-  settings = await invoke("get_settings");
-  fillForm();
-  loadDevices();
-  $("#emptyHotkey").textContent = settings.hotkey;
-  $("#emptySecs").textContent = settings.clipSeconds;
+  S = await invoke("get_settings");
+  updateChips();
+  try { devices = await rec("devices"); } catch {}
+  renderNav();
+  renderPage();
   await pollStatus();
   setInterval(pollStatus, 2000);
-  loadClips();
 })();

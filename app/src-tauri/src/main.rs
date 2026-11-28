@@ -24,6 +24,9 @@ fn default_settings() -> Value {
     json!({
         "preset": "high",
         "hotkey": "Alt+F10",
+        "markHotkey": "F7",
+        "muteHotkey": "",
+        "pttKey": "",
         "bufferSeconds": 60,
         "clipSeconds": 30,
         "maxBufferMB": 2048,
@@ -44,9 +47,17 @@ fn default_settings() -> Value {
             "outputDevice": "", "inputDevice": "", "micMode": "mix",
             "desktopVolume": 100, "micVolume": 100,
             "gameAudioSource": "all", "excludeApp": "spotify.exe",
-            "discord": true, "discordVolume": 100
+            "discord": true, "discordVolume": 100,
+            "micMono": false, "pushToTalk": false
         },
-        "cs2": { "autoClipKills": true, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60 }
+        "cs2": {
+            "autoClipKills": true, "port": 37123, "secondsAfterKill": 3, "preRollSec": 8, "maxClipSec": 60,
+            "events": { "kills": true, "multiOnly": false, "deaths": false, "mvps": false,
+                        "plants": false, "defuses": true, "roundWins": false }
+        },
+        "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "position": "top-right" },
+        "storage": { "limitGB": 0, "deleteAfterDays": 0 },
+        "ui": { "confirmDelete": true, "seekSec": 5 }
     })
 }
 
@@ -224,11 +235,18 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let side: Value = fs::read_to_string(p.with_extension("json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(json!({}));
             out.push(json!({
                 "path": p.display().to_string(),
                 "name": p.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
                 "size": meta.len(),
-                "modified": modified
+                "modified": modified,
+                "game": side.get("game").cloned().unwrap_or(json!("")),
+                "starred": side.get("starred").cloned().unwrap_or(json!(false)),
+                "events": side.get("events").cloned().unwrap_or(json!([]))
             }));
         }
     }
@@ -241,7 +259,40 @@ fn delete_clip(path: String) -> Result<(), String> {
     if !path.to_lowercase().ends_with(".mp4") {
         return Err("not a clip".into());
     }
+    let _ = fs::remove_file(PathBuf::from(&path).with_extension("json"));
     fs::remove_file(path).map_err(|e| e.to_string())
+}
+
+/// Starred clips are never removed by storage cleanup.
+#[tauri::command]
+fn star_clip(path: String, starred: bool) -> Result<(), String> {
+    let js = PathBuf::from(&path).with_extension("json");
+    let mut v: Value = fs::read_to_string(&js)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(json!({}));
+    v["starred"] = json!(starred);
+    fs::write(js, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_log() -> String {
+    let t =
+        fs::read_to_string(app_dir().join("recorder.log")).unwrap_or_else(|_| "No log yet.".into());
+    let lines: Vec<&str> = t.lines().collect();
+    lines[lines.len().saturating_sub(400)..].join("\n")
+}
+
+#[tauri::command]
+fn open_path(path: String) {
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+}
+
+#[tauri::command]
+fn reset_settings() -> Result<(), String> {
+    let _ = fs::remove_file(settings_path());
+    let _ = pipe_cmd("reload");
+    Ok(())
 }
 
 #[tauri::command]
@@ -256,6 +307,7 @@ fn rename_clip(path: String, name: String) -> Result<String, String> {
         return Err("a clip with that name already exists".into());
     }
     fs::rename(&p, &np).map_err(|e| e.to_string())?;
+    let _ = fs::rename(p.with_extension("json"), np.with_extension("json"));
     Ok(np.display().to_string())
 }
 
@@ -290,7 +342,7 @@ fn install_cs2(port: u16) -> Result<String, String> {
             }
         }
         let cfg = format!(
-            "\"EZGG Game Clipper\"\n{{\n  \"uri\" \"http://127.0.0.1:{port}\"\n  \"timeout\" \"1.0\"\n  \"buffer\" \"0.0\"\n  \"throttle\" \"0.1\"\n  \"heartbeat\" \"10.0\"\n  \"data\"\n  {{\n    \"provider\" \"1\"\n    \"map\" \"1\"\n    \"player_id\" \"1\"\n    \"player_state\" \"1\"\n  }}\n}}\n"
+            "\"EZGG Game Clipper\"\n{{\n  \"uri\" \"http://127.0.0.1:{port}\"\n  \"timeout\" \"1.0\"\n  \"buffer\" \"0.0\"\n  \"throttle\" \"0.1\"\n  \"heartbeat\" \"10.0\"\n  \"data\"\n  {{\n    \"provider\" \"1\"\n    \"map\" \"1\"\n    \"player_id\" \"1\"\n    \"player_state\" \"1\"\n    \"player_match_stats\" \"1\"\n    \"round\" \"1\"\n  }}\n}}\n"
         );
         for lib in libs {
             let dir = lib.join(r"steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg");
@@ -328,7 +380,11 @@ fn main() {
             delete_clip,
             rename_clip,
             show_in_folder,
-            install_cs2
+            install_cs2,
+            star_clip,
+            read_log,
+            open_path,
+            reset_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running EZGG Game Clipper");
