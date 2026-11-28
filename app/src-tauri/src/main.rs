@@ -101,6 +101,10 @@ fn pipe_cmd(cmd: &str) -> Result<String, String> {
             }
             Err(e) => {
                 last_err = e.to_string();
+                // no pipe at all = recorder isn't running: fail right away instead of retrying
+                if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(2) {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(40)); // pipe busy between clients
             }
         }
@@ -150,8 +154,15 @@ fn get_settings() -> Value {
     s
 }
 
+// pipe calls never run on the UI thread (a slow or missing recorder used to freeze the window)
 #[tauri::command]
-fn save_settings(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
+async fn save_settings(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_settings_blocking(app, settings))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
     fs::create_dir_all(app_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(), text).map_err(|e| e.to_string())?;
@@ -184,8 +195,10 @@ fn set_autostart(app: &tauri::AppHandle, enable: bool) {
 fn set_autostart(_: &tauri::AppHandle, _: bool) {}
 
 #[tauri::command]
-fn recorder(cmd: String) -> Result<String, String> {
-    pipe_cmd(&cmd)
+async fn recorder(cmd: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pipe_cmd(&cmd))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

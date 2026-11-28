@@ -54,6 +54,8 @@ async function ensureRecorder() {
   return false;
 }
 
+async function refreshDevices() { try { devices = await rec("devices"); } catch {} }
+
 // auto-save: every change is saved ~0.7 s after you stop touching things
 let saveTimer = null;
 function changed(path) {
@@ -380,6 +382,12 @@ function extraOutputs() {
         h("div", { class: "ctl" }, rng, out,
           h("button", { class: "x", title: "Remove", onclick: () => { list.splice(i, 1); set("audio.extraOutputs", list); changed("audio.extraOutputs"); draw(); } }, "✕"))));
     });
+    if (!outs.length) {
+      box.append(h("div", { class: "row" },
+        h("div", { class: "lbl" }, h("span", {}, "Start the recorder to see your output devices (GoXLR channels etc.).")),
+        h("button", { class: "btn small", onclick: async () => { if (await ensureRecorder()) { await refreshDevices(); draw(); } } }, "Start recorder")));
+      return;
+    }
     const free = outs.filter((d) => d.id !== mainId && !list.some((x) => x.id === d.id));
     box.append(h("div", { class: "row" },
       h("div", { class: "lbl" }, h("span", {}, list.length ? `${list.length} of 4 extra outputs` : "Only the main output is recorded.")),
@@ -744,9 +752,14 @@ let meterDevice = "", meterTimer = null, lastSignal = 0;
 function startMeter() {
   stopMeter();
   const bars = $$("#meter i");
+  let busy = false, downUntil = 0;
   meterTimer = setInterval(async () => {
+    if (busy || Date.now() < downUntil) return; // one call at a time; back off while the recorder is off
+    busy = true;
     let lvl = 0, name = "";
-    try { const r = await rec("meter\t" + meterDevice); lvl = r.level; name = r.device; } catch { lvl = -1; }
+    try { const r = await rec("meter\t" + meterDevice); lvl = r.level; name = r.device; } catch { lvl = -1; downUntil = Date.now() + 3000; }
+    busy = false;
+    if (!meterTimer) return;
     const on = Math.round(Math.max(0, lvl) * bars.length);
     bars.forEach((b, i) => { b.className = i < on ? "on" + (i >= 9 ? " hi" : "") + (i >= 11 ? " clip" : "") : ""; });
     const note = $("#meterNote");
