@@ -15,6 +15,10 @@
 //   "gameVolume": 100, "micVolume": 100,
 //   "size": 0 | 720 | 1080 | 1440  (short side; 0 = keep), "maxFps": 0 | 30 | 60,
 //   "targetMB": 0 | 10 | 50 | 500,  "bitrateKbps": 0 (auto) }
+// Small JPEG preview for the clip library: %APPDATA%\EZGGClipper\thumbs\<name>_<bytes>.jpg
+std::wstring ThumbPath(const std::wstring& mp4);
+bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg);
+
 class Exporter {
  public:
   std::string Start(const std::string& specJson);

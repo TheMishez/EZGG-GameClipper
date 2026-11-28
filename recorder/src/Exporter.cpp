@@ -9,6 +9,9 @@
 #include <winrt/Windows.Foundation.h>
 
 #include "ClipWriter.h"
+#include "Settings.h"
+
+#include <wincodec.h>
 
 using namespace winrt::Windows::Data::Json;
 
@@ -450,6 +453,84 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 }
 
 }  // namespace
+
+// ---------------- thumbnails ----------------
+std::wstring ThumbPath(const std::wstring& mp4) {
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!GetFileAttributesExW(mp4.c_str(), GetFileExInfoStandard, &fa)) return {};
+  const uint64_t size = (uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+  std::wstring stem = mp4.substr(mp4.find_last_of(L"\\/") + 1);
+  stem = stem.substr(0, stem.find_last_of(L'.'));
+  std::wstring dir = AppDataDir() + L"\\thumbs";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\" + stem + L"_" + std::to_wstring(size) + L".jpg";
+}
+
+bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg) {
+  std::vector<DWORD> aud;
+  auto r = OpenDecoder(mp4, aud);
+  if (!r) return false;
+  r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+  r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+  com_ptr<IMFMediaType> ct;
+  r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
+  UINT32 w = 0, hgt = 0;
+  MFGetAttributeSize(ct.get(), MF_MT_FRAME_SIZE, &w, &hgt);
+  if (!w || !hgt) return false;
+  PROPVARIANT pv;
+  InitPropVariantFromInt64(10'000'000, &pv);  // 1 s in: past any black first frame
+  r->SetCurrentPosition(GUID_NULL, pv);
+  PropVariantClear(&pv);
+  com_ptr<IMFSample> smp;
+  for (int tries = 0; tries < 120 && !smp; ++tries) {
+    DWORD si, flags;
+    LONGLONG ts;
+    if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &flags, &ts, smp.put())) ||
+        (flags & MF_SOURCE_READERF_ENDOFSTREAM))
+      break;
+  }
+  if (!smp) return false;
+  com_ptr<IMFMediaBuffer> buf;
+  smp->ConvertToContiguousBuffer(buf.put());
+  BYTE* scan0 = nullptr;
+  LONG pitch = 0;
+  auto b2 = buf.try_as<IMF2DBuffer>();
+  BYTE* raw = nullptr;
+  if (!(b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch)))) {
+    if (FAILED(buf->Lock(&raw, nullptr, nullptr))) return false;
+    scan0 = raw;
+    pitch = LONG(w * 4);
+  }
+  const int tw = 384, th = int(int64_t(tw) * hgt / w) & ~1;
+  Painter p;
+  bool ok = p.Init(tw, th, L"", 0);
+  if (ok) p.Draw(scan0, pitch, RECT{0, 0, LONG(w), LONG(hgt)});
+  if (raw) buf->Unlock(); else b2->Unlock2D();
+  if (!ok) return false;
+  GdiFlush();
+
+  com_ptr<IWICImagingFactory> f;
+  com_ptr<IWICBitmap> bmp;
+  com_ptr<IWICStream> st;
+  com_ptr<IWICBitmapEncoder> enc;
+  com_ptr<IWICBitmapFrameEncode> fr;
+  com_ptr<IPropertyBag2> props;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put())))) return false;
+  if (FAILED(f->CreateBitmapFromMemory(tw, th, GUID_WICPixelFormat32bppBGR, tw * 4, tw * th * 4, p.bits, bmp.put()))) return false;
+  const std::wstring tmp = jpg + L".tmp";
+  if (FAILED(f->CreateStream(st.put())) || FAILED(st->InitializeFromFilename(tmp.c_str(), GENERIC_WRITE))) return false;
+  ok = SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, enc.put())) &&
+       SUCCEEDED(enc->Initialize(st.get(), WICBitmapEncoderNoCache)) &&
+       SUCCEEDED(enc->CreateNewFrame(fr.put(), props.put())) && SUCCEEDED(fr->Initialize(props.get())) &&
+       SUCCEEDED(fr->SetSize(tw, th)) && SUCCEEDED(fr->WriteSource(bmp.get(), nullptr)) && SUCCEEDED(fr->Commit()) &&
+       SUCCEEDED(enc->Commit());
+  fr = nullptr;
+  enc = nullptr;
+  st = nullptr;
+  if (ok) ok = MoveFileExW(tmp.c_str(), jpg.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+  else DeleteFileW(tmp.c_str());
+  return ok;
+}
 
 std::string Exporter::Start(const std::string& json) {
   if (running_) return "{\"ok\":false,\"error\":\"an export is already running\"}";

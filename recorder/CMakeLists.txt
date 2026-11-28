@@ -37,6 +37,6 @@ target_link_options(ezgg-recorder PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OP
 target_link_libraries(ezgg-recorder PRIVATE
   d3d11 dxgi mmdevapi
   mfplat mfuuid mfreadwrite mf wmcodecdspuuid
-  ole32 oleaut32 propsys shell32 user32 gdi32 winmm ws2_32
+  ole32 oleaut32 propsys shell32 user32 gdi32 winmm windowscodecs ws2_32
   windowsapp
 )

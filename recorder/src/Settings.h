@@ -78,6 +78,7 @@ struct StorageSettings {
 struct Settings {
   std::wstring hotkey = L"Alt+F10";   // save clip
   std::wstring markHotkey = L"F7";    // drop a mark on the timeline
+  std::wstring recordHotkey = L"F9";  // start/stop a full recording of anything
   std::wstring muteHotkey;            // toggle mic in recordings (not in Discord)
   std::wstring pttKey;                // push-to-talk key for the recording (keyboard or Mouse4/Mouse5)
   uint32_t bufferSeconds = 60;

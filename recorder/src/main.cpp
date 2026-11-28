@@ -27,7 +27,8 @@
 constexpr UINT WM_APP_RELOAD = WM_APP + 1;
 constexpr UINT WM_APP_SAVE = WM_APP + 2;
 constexpr UINT WM_APP_MARK = WM_APP + 3;
-constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3;
+constexpr UINT WM_APP_RECORD = WM_APP + 4;
+constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3, kRecordHotkeyId = 4;
 
 static Toast g_toast;
 static MicMeter g_meter;
@@ -41,6 +42,8 @@ class Recorder {
   void OnEvent(const std::string& type, int count, const std::wstring& map);
   void Mark();
   void ToggleMute();
+  void ToggleRecord();
+  void FinishManual();
   void Tick();
   std::string Status();
   std::string Trim(const std::string& args);
@@ -74,7 +77,11 @@ class Recorder {
   bool extraOn_[kExtra] = {};
   Cs2Gsi gsi_;
   bool running_ = false;
-  bool hotkeyOn_ = false, markOn_ = false, muteOn_ = false;
+  bool hotkeyOn_ = false, markOn_ = false, muteOn_ = false, recordOn_ = false;
+  // manual recording (F9)
+  MatchWriter recw_;
+  bool manualPipeline_ = false;  // we started capture just for this recording
+  int64_t manualStart_ = 0;
   std::atomic<bool> micMuted_{false};
   // marks + game events on the QPC clock, written next to each clip
   std::mutex evMtx_;
@@ -125,6 +132,7 @@ bool Recorder::Start() {
 
 void Recorder::Stop() {
   StopPipeline();
+  manualPipeline_ = false;
   if (gameProc_) CloseHandle(gameProc_);
   gameProc_ = nullptr;
   game_ = {};
@@ -166,6 +174,7 @@ bool Recorder::StartPipeline(HWND window) {
 
   auto push = [this](PacketPtr p) {
     if (mw_.Active()) mw_.Push(p);
+    if (recw_.Active()) recw_.Push(p);
     buf_.Push(std::move(p));
   };
 
@@ -298,7 +307,8 @@ bool Recorder::StartPipeline(HWND window) {
 
 void Recorder::StopPipeline() {
   gsi_.Stop();
-  EndMatch(true);  // finalize a running match recording before the encoder goes away
+  EndMatch(true);
+  FinishManual();  // finalize a running match recording before the encoder goes away
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
   if (markOn_) UnregisterHotKey(nullptr, kMarkHotkeyId);
   if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
@@ -386,6 +396,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
         saved_++;
       }
       EnforceStorage(outDir_, limitGB, days);
+      MakeThumbnail(path, ThumbPath(path));  // library shows it instantly
     }
     if (notify)
       g_toast.Show(ok ? L"Clip saved" : L"Clip failed to save", ok ? (tag.empty() ? L"EZGG Game Clipper" : tag) : L"See logs",
@@ -441,6 +452,76 @@ void Recorder::ToggleMute() {
   if (s_.sounds.mute) PlayCue(micMuted_ ? Cue::Mute : Cue::Unmute, s_.sounds.volume);
   g_toast.Show(micMuted_ ? L"Mic muted in recordings" : L"Mic recording again", L"Discord is not affected",
                s_.notify.position);
+}
+
+// ---------------- manual recording (F9) ----------------
+void Recorder::ToggleRecord() {
+  if (recw_.Active()) {
+    FinishManual();
+    if (manualPipeline_) {  // capture was started only for this recording
+      manualPipeline_ = false;
+      if (s_.recordMode != L"always" && !gameProc_) StopPipeline();
+    }
+    return;
+  }
+  if (!running_) {
+    if (!StartPipeline(nullptr)) {
+      StopPipeline();
+      g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position);
+      return;
+    }
+    manualPipeline_ = true;
+  }
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  wchar_t name[96];
+  swprintf_s(name, L"EZRec_%04d-%02d-%02d_%02d-%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+  std::vector<com_ptr<IMFMediaType>> types(3);
+  types[0] = enc_.OutputType();
+  if (deskOn_) types[1] = desk_.OutputType();
+  if (micOn_ && !micMixed_) types[2] = mic_.OutputType();
+  if (!recw_.Open(outDir_ + L"\\" + name + L".mp4", types)) {
+    g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position);
+    return;
+  }
+  manualStart_ = QpcNow();
+  if (s_.sounds.recording) PlayCue(Cue::RecStart, s_.sounds.volume);
+  g_toast.Show(L"Recording", s_.recordHotkey + L" to stop", s_.notify.position);
+}
+
+void Recorder::FinishManual() {
+  if (!recw_.Active()) return;
+  const int64_t base = recw_.Base() < 0 ? manualStart_ : recw_.Base(), end = QpcNow();
+  const std::wstring path = recw_.Path();
+  const bool ok = recw_.Close();
+  if (ok) {
+    std::ostringstream js;
+    js << "{\n  \"type\": \"recording\",\n  \"game\": \"" << JsonEscape(game_.exe) << "\",\n  \"duration\": "
+       << double(end - base) / 1e7 << ",\n  \"starred\": false,\n  \"events\": [";
+    {
+      std::lock_guard lk(evMtx_);
+      bool first = true;
+      for (auto& [t, type] : events_) {
+        if (t < base || t > end) continue;
+        js << (first ? "" : ",") << "\n    {\"t\": " << double(t - base) / 1e7 << ", \"type\": \"" << type << "\"}";
+        first = false;
+      }
+    }
+    js << "\n  ]\n}\n";
+    const std::string side = js.str();
+    if (FILE* f = _wfopen((path.substr(0, path.size() - 4) + L".json").c_str(), L"wb")) {
+      fwrite(side.data(), 1, side.size(), f);
+      fclose(f);
+    }
+    std::thread([path] {
+      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      MakeThumbnail(path, ThumbPath(path));
+      CoUninitialize();
+    }).detach();
+    saved_++;
+  }
+  if (s_.sounds.recording) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, s_.sounds.volume);
+  g_toast.Show(ok ? L"Recording saved" : L"Recording failed", ok ? L"It's in your clip library" : L"See Logs", s_.notify.position);
 }
 
 // ---------------- whole-match recording ----------------
@@ -558,7 +639,9 @@ std::string Recorder::Status() {
     << ",\"dropped\":" << enc_.Dropped() << ",\"clipsSaved\":" << saved_.load() << ",\"outputDir\":\""
     << JsonEscape(outDir_) << "\",\"lastClip\":\"" << JsonEscape(last) << "\",\"hotkey\":\""
     << JsonEscape(s_.hotkey) << "\",\"markHotkey\":\"" << JsonEscape(s_.markHotkey)
-    << "\",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << "}";
+    << "\",\"manualRecording\":" << (recw_.Active() ? "true" : "false")
+    << ",\"manualSec\":" << (recw_.Active() ? int((QpcNow() - manualStart_) / 10'000'000) : 0)
+    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << "}";
   return o.str();
 }
 
@@ -595,6 +678,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "devices") return ListAudioDevicesJson();
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
+    if (cmd == "record") { PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0); return "{\"ok\":true}"; }
+    if (cmd.rfind("thumb\t", 0) == 0) {
+      std::wstring mp4 = Wide(cmd.substr(6)), jpg = ThumbPath(mp4);
+      bool ok = !jpg.empty() && (GetFileAttributesW(jpg.c_str()) != INVALID_FILE_ATTRIBUTES || MakeThumbnail(mp4, jpg));
+      return ok ? "{\"ok\":true,\"thumb\":\"" + JsonEscape(jpg) + "\"}" : "{\"ok\":false}";
+    }
     if (cmd == "storage") return StorageJson(ResolveOutputDir(LoadSettings()));
     if (cmd.rfind("meter", 0) == 0) return g_meter.Poll(cmd.size() > 6 ? Wide(cmd.substr(6)) : L"");
     if (cmd.rfind("export\t", 0) == 0) return g_export.Start(cmd.substr(7));
@@ -628,6 +717,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                [&] { ShellExecuteW(nullptr, L"open", rec.OutDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); },
                [&] { PostThreadMessageW(mainThread, WM_QUIT, 0, 0); }});
 
+  unsigned rmods = 0, rvk = 0;
+  auto regRecordKey = [&] {
+    UnregisterHotKey(nullptr, kRecordHotkeyId);
+    if (ParseHotkey(LoadSettings().recordHotkey, rmods, rvk)) RegisterHotKey(nullptr, kRecordHotkeyId, rmods, rvk);
+  };
+  regRecordKey();
+
   bool run = true;
   while (run) {
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
@@ -643,11 +739,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       else if (m.message == WM_HOTKEY && m.wParam == kMarkHotkeyId) rec.Mark();
       else if (m.message == WM_HOTKEY && m.wParam == kMuteHotkeyId) rec.ToggleMute();
       else if (m.message == WM_APP_MARK) rec.Mark();
+      else if ((m.message == WM_HOTKEY && m.wParam == kRecordHotkeyId) || m.message == WM_APP_RECORD) rec.ToggleRecord();
       else if (m.message == WM_APP_SAVE) rec.SaveClip(rec.ClipSeconds(), L"");
       else if (m.message == WM_APP_RELOAD) {
         Log("Reloading settings");
         rec.Stop();
         rec.Start();
+        regRecordKey();
       }
     }
     rec.Tick();

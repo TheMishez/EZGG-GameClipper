@@ -82,6 +82,7 @@ Settings LoadSettings() {
 
   s.hotkey = Str(root, L"hotkey", s.hotkey);
   s.markHotkey = Str(root, L"markHotkey", s.markHotkey);
+  s.recordHotkey = Str(root, L"recordHotkey", s.recordHotkey);
   s.muteHotkey = Str(root, L"muteHotkey", s.muteHotkey);
   s.pttKey = Str(root, L"pttKey", s.pttKey);
   s.bufferSeconds = Num(root, L"bufferSeconds", s.bufferSeconds, 5, 600);
