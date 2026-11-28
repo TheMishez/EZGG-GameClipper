@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <shellapi.h>
+#include <dbghelp.h>
 #include <sstream>
 #include <winrt/Windows.Foundation.h>
 
@@ -656,13 +657,36 @@ std::string Recorder::Trim(const std::string& args) {
   return ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"trim failed\"}";
 }
 
+// If the recorder ever crashes: log where, save crash.dmp next to the log.
+static LONG WINAPI OnCrash(EXCEPTION_POINTERS* ep) {
+  HMODULE mod = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     (LPCWSTR)ep->ExceptionRecord->ExceptionAddress, &mod);
+  wchar_t modName[MAX_PATH] = L"?";
+  if (mod) GetModuleFileNameW(mod, modName, MAX_PATH);
+  Log("CRASH: code 0x%08X at %s+0x%llX", (unsigned)ep->ExceptionRecord->ExceptionCode, Utf8(modName).c_str(),
+      (unsigned long long)((uintptr_t)ep->ExceptionRecord->ExceptionAddress - (uintptr_t)mod));
+  std::wstring dmp = AppDataDir() + L"\\crash.dmp";
+  HANDLE f = CreateFileW(dmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (f != INVALID_HANDLE_VALUE) {
+    MINIDUMP_EXCEPTION_INFORMATION mi{GetCurrentThreadId(), ep, FALSE};
+    MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpNormal, &mi, nullptr, nullptr);
+    CloseHandle(f);
+  }
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\EZGGGameClipperRecorder");
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  SetUnhandledExceptionFilter(OnCrash);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   MFStartup(MF_VERSION);
+  // keep the previous log (useful after a crash), start a fresh one
+  MoveFileExW((AppDataDir() + L"\\recorder.log").c_str(), (AppDataDir() + L"\\recorder.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+  DeleteFileW((AppDataDir() + L"\\user_quit").c_str());
   LogInit(AppDataDir() + L"\\recorder.log");
   StartAudioDeviceWatcher();
   g_toast.Start();
@@ -715,7 +739,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   tray.Create({openUi, [&] { PostThreadMessageW(mainThread, WM_APP_SAVE, 0, 0); },
                [&] { ShellExecuteW(nullptr, L"open", rec.OutDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); },
-               [&] { PostThreadMessageW(mainThread, WM_QUIT, 0, 0); }});
+               [&] {
+                 if (FILE* f = _wfopen((AppDataDir() + L"\\user_quit").c_str(), L"wb")) fclose(f);
+                 PostThreadMessageW(mainThread, WM_QUIT, 0, 0);
+               }});
 
   unsigned rmods = 0, rvk = 0;
   auto regRecordKey = [&] {

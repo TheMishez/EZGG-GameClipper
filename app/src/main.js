@@ -42,6 +42,17 @@ const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFi
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const fmtDate = (sec) => new Date(sec * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 async function rec(cmd) { return JSON.parse(await invoke("recorder", { cmd })); }
+// make sure the background recorder is running (start it and wait up to ~6 s)
+async function ensureRecorder() {
+  try { await rec("status"); return true; } catch {}
+  try { await invoke("start_recorder"); } catch (e) { toast("Couldn't start the recorder: " + e, 6000); return false; }
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    try { await rec("status"); return true; } catch {}
+  }
+  toast("The recorder didn't start. Check Settings → Logs.", 6000);
+  return false;
+}
 
 // auto-save: every change is saved ~0.7 s after you stop touching things
 let saveTimer = null;
@@ -742,6 +753,7 @@ function updateChips() {
 async function pollStatus() {
   try {
     status = await rec("status");
+    pollStatus.fails = 0;
     const waiting = !status.running && status.mode === "games" && !status.error;
     $("#dot").className = "dot " + (status.running ? "on" : waiting ? "" : "err");
     $("#statusText").textContent = status.running
@@ -763,11 +775,17 @@ async function pollStatus() {
   } catch {
     $("#dot").className = "dot err";
     $("#statusText").innerHTML = "";
+    pollStatus.fails = (pollStatus.fails || 0) + 1;
+    if (pollStatus.fails === 2) {
+      invoke("user_quit").then((quit) => {
+        if (!quit) { toast("Recorder stopped. Restarting it…"); invoke("start_recorder").catch(() => {}); }
+      });
+    }
     $("#statusText").append("Recorder stopped ", h("button", { class: "btn small", onclick: async () => { try { await invoke("start_recorder"); toast("Starting…"); } catch (e) { toast(String(e), 5000); } } }, "Start"));
   }
 }
-$("#recBtn").onclick = async () => { try { await rec("record"); setTimeout(pollStatus, 400); } catch (e) { toast(String(e)); } };
-$("#clipNow").onclick = async () => { try { await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
+$("#recBtn").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("record"); setTimeout(pollStatus, 400); } catch (e) { toast(String(e)); } };
+$("#clipNow").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
 $(".nav-item.edit").onclick = () => go("editor");
 $(".nav-item.matches").onclick = () => go("matches");
@@ -863,6 +881,7 @@ async function sendToDiscord(c) {
   let path = c.path;
   try {
     if (c.size > 9.5e6) {
+      if (!(await ensureRecorder())) return;  // shrinking uses the recorder's GPU encoder
       // shrink with the Discord preset first (GPU), into a temp file
       toast("Shrinking for Discord…", 60000);
       const out = await invoke("temp_file", { name: c.name.replace(/[^\w.-]/g, "_") + "_discord.mp4" });

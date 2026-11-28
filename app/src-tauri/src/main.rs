@@ -481,10 +481,25 @@ fn star_clip(path: String, starred: bool) -> Result<(), String> {
     fs::write(js, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
 }
 
+/// true if the recorder was quit on purpose from its tray menu
+#[tauri::command]
+fn user_quit() -> bool {
+    app_dir().join("user_quit").exists()
+}
+
 #[tauri::command]
 fn read_log() -> String {
-    let t =
+    let mut t =
         fs::read_to_string(app_dir().join("recorder.log")).unwrap_or_else(|_| "No log yet.".into());
+    // after a crash/restart, the previous run's last lines explain what happened
+    if let Ok(prev) = fs::read_to_string(app_dir().join("recorder.prev.log")) {
+        let tail: Vec<&str> = prev.lines().collect();
+        t = format!(
+            "--- previous run ---\n{}\n--- this run ---\n{}",
+            tail[tail.len().saturating_sub(60)..].join("\n"),
+            t
+        );
+    }
     let lines: Vec<&str> = t.lines().collect();
     lines[lines.len().saturating_sub(400)..].join("\n")
 }
@@ -597,7 +612,8 @@ fn main() {
             temp_file,
             check_update,
             install_update,
-            app_version
+            app_version,
+            user_quit
         ])
         .run(tauri::generate_context!())
         .expect("error while running EZGG Game Clipper");
