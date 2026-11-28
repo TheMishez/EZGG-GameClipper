@@ -24,7 +24,7 @@ let page = "recording";
 let outDir = "";
 
 // ---------------- helpers ----------------
-const get = (path) => path.split(".").reduce((o, k) => (o == null ? o : o[k]), S);
+const get = (path) => (path ? path.split(".").reduce((o, k) => (o == null ? o : o[k]), S) : undefined);
 function set(path, val) {
   const ks = path.split(".");
   let o = S;
