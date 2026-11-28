@@ -29,6 +29,8 @@ struct AudioSettings {
   std::wstring micMode = L"mix";  // mix = mic mixed into game audio (plays everywhere) | separate = own track
   uint32_t desktopVolume = 100;   // percent, 0-200
   uint32_t micVolume = 100;
+  bool micMono = false;      // average L+R (fixes mics that only fill one side)
+  bool pushToTalk = false;   // mic only records while pttKey is held
   // per-app audio (Windows 10 2004+)
   std::wstring gameAudioSource = L"all";     // all = whole output device | game = only the game | exclude = all but one app
   std::wstring excludeApp = L"spotify.exe";  // used by "exclude"
@@ -37,27 +39,47 @@ struct AudioSettings {
 };
 
 struct Cs2Settings {
-  bool autoClipKills = true;
+  bool autoClipKills = true;      // master switch for CS2 auto-clips
   uint32_t port = 37123;
-  uint32_t secondsAfterKill = 3;  // keep recording this long after the last kill
-  uint32_t preRollSec = 8;        // seconds before the first kill
+  uint32_t secondsAfterKill = 3;  // keep recording this long after the last event
+  uint32_t preRollSec = 8;        // seconds before the first event
   uint32_t maxClipSec = 60;
+  // which events start a clip
+  bool evKills = true, evMultiOnly = false, evDeaths = false, evMvps = false, evPlants = false,
+       evDefuses = true, evRoundWins = false;
+};
+
+struct NotifySettings {
+  bool clipSaved = true;         // small in-game notice (borderless/windowed games)
+  bool recordingStarted = true;
+  bool marks = true;
+  std::wstring position = L"top-right";  // top-left | top-right | bottom-left | bottom-right
+};
+
+struct StorageSettings {
+  uint32_t limitGB = 0;          // 0 = no limit; oldest unstarred clips go first
+  uint32_t deleteAfterDays = 0;  // 0 = never
 };
 
 struct Settings {
-  std::wstring hotkey = L"Alt+F10";
+  std::wstring hotkey = L"Alt+F10";   // save clip
+  std::wstring markHotkey = L"F7";    // drop a mark on the timeline
+  std::wstring muteHotkey;            // toggle mic in recordings (not in Discord)
+  std::wstring pttKey;                // push-to-talk key for the recording (keyboard or Mouse4/Mouse5)
   uint32_t bufferSeconds = 60;
   uint32_t clipSeconds = 30;
   uint32_t maxBufferMB = 2048;
   std::wstring outputDir;  // empty = Videos\EZGG Clips
   bool saveSound = true;
-  std::wstring recordMode = L"games";      // games = only while a game runs | always
+  std::wstring recordMode = L"games";      // games = only while a game runs | always | off
   std::wstring captureTarget = L"monitor"; // monitor | game (game window only)
   std::wstring extraGames;                 // comma-separated exe names, e.g. "mygame.exe, other.exe"
   bool detectFullscreen = true;            // treat any fullscreen app as a game
   VideoSettings video;
   AudioSettings audio;
   Cs2Settings cs2;
+  NotifySettings notify;
+  StorageSettings storage;
 };
 
 std::wstring AppDataDir();

@@ -223,6 +223,19 @@ int64_t AudioTrack::AbsPos(int64_t frameOffset) const {
 
 void AudioTrack::Feed(const BYTE* pcm, UINT32 frames) {
   if (frames == 0) return;
+  std::vector<int16_t> monoBuf;
+  if (src_.kind == AudioSource::Mic && pcm) {
+    const bool pttUp = src_.pttVk && !(GetAsyncKeyState((int)src_.pttVk) & 0x8000);
+    if (pttUp || (src_.muted && src_.muted->load())) {
+      pcm = nullptr;  // silence keeps the timeline intact
+    } else if (src_.mono) {
+      auto s = reinterpret_cast<const int16_t*>(pcm);
+      monoBuf.resize(size_t(frames) * 2);
+      for (UINT32 i = 0; i < frames; ++i)
+        monoBuf[i * 2] = monoBuf[i * 2 + 1] = int16_t((int(s[i * 2]) + s[i * 2 + 1]) / 2);
+      pcm = reinterpret_cast<const BYTE*>(monoBuf.data());
+    }
+  }
   if (writeBus_) {  // mic -> bus, nothing else
     writeBus_->Write(AbsPos(recv_), reinterpret_cast<const int16_t*>(pcm), frames, gain_);
     recv_ += frames;

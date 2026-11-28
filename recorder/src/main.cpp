@@ -12,6 +12,7 @@
 #include "AudioTrack.h"
 #include "ClipWriter.h"
 #include "Cs2Gsi.h"
+#include "Extras.h"
 #include "GameDetect.h"
 #include "PipeServer.h"
 #include "ReplayBuffer.h"
@@ -21,14 +22,20 @@
 
 constexpr UINT WM_APP_RELOAD = WM_APP + 1;
 constexpr UINT WM_APP_SAVE = WM_APP + 2;
-constexpr int kHotkeyId = 1;
+constexpr UINT WM_APP_MARK = WM_APP + 3;
+constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3;
+
+static Toast g_toast;
+static MicMeter g_meter;
 
 class Recorder {
  public:
   bool Start();
   void Stop();
   void SaveClip(int seconds, const std::wstring& tag);
-  void OnKill(int newKills, const std::wstring& map);
+  void OnEvent(const std::string& type, int count, const std::wstring& map);
+  void Mark();
+  void ToggleMute();
   void Tick();
   std::string Status();
   std::string Trim(const std::string& args);
@@ -50,7 +57,11 @@ class Recorder {
   AudioTrack discord_;
   Cs2Gsi gsi_;
   bool running_ = false;
-  bool hotkeyOn_ = false;
+  bool hotkeyOn_ = false, markOn_ = false, muteOn_ = false;
+  std::atomic<bool> micMuted_{false};
+  // marks + game events on the QPC clock, written next to each clip
+  std::mutex evMtx_;
+  std::deque<std::pair<int64_t, std::string>> events_;
   std::string error_;
 
   std::mutex clipMtx_;
@@ -62,8 +73,8 @@ class Recorder {
   std::mutex killMtx_;
   bool pending_ = false;
   int64_t firstKill_ = 0, saveAt_ = 0;
-  int kills_ = 0;
-  std::wstring map_;
+  int kills_ = 0, others_ = 0;
+  std::wstring map_, lastTag_;
 
   // game detection
   GameInfo game_;
@@ -76,6 +87,10 @@ bool Recorder::Start() {
   s_ = LoadSettings();
   outDir_ = ResolveOutputDir(s_);
   nextDetect_ = 0;
+  if (s_.recordMode == L"off") {
+    Log("Recording is off");
+    return true;
+  }
   if (s_.recordMode == L"always") {
     if (StartPipeline(nullptr)) return true;
     StopPipeline();  // clean up a half-started pipeline
@@ -94,7 +109,7 @@ void Recorder::Stop() {
 
 // Runs once a second from Tick() in "games" mode.
 void Recorder::WatchGame() {
-  if (s_.recordMode == L"always") return;
+  if (s_.recordMode != L"games") return;
   const int64_t now = QpcNow();
   if (now < nextDetect_) return;
   nextDetect_ = now + 10'000'000;
@@ -181,6 +196,10 @@ bool Recorder::StartPipeline(HWND window) {
     micSrc.kind = AudioSource::Mic;
     micSrc.deviceId = a.inputDevice;
     micSrc.label = "microphone";
+    micSrc.mono = a.micMono;
+    micSrc.muted = &micMuted_;
+    unsigned pm = 0, pvk = 0;
+    if (a.pushToTalk && ParseHotkey(s_.pttKey, pm, pvk)) micSrc.pttVk = pvk;
     micOn_ = micMixed_ ? mic_.Init(micSrc, 2, a.bitrateKbps, micGain, nullptr, &bus_)
                        : mic_.Init(micSrc, 2, a.bitrateKbps, micGain, push);
     if (!micOn_) micMixed_ = false;
@@ -214,10 +233,20 @@ bool Recorder::StartPipeline(HWND window) {
     hotkeyOn_ = RegisterHotKey(nullptr, kHotkeyId, mods, vk) != FALSE;
     if (!hotkeyOn_) error_ = "Hotkey " + Utf8(s_.hotkey) + " is taken by another app";
   }
-  if (s_.cs2.autoClipKills)
-    gsi_.Start((uint16_t)s_.cs2.port, [this](int n, int, const std::wstring& map) { OnKill(n, map); });
+  if (ParseHotkey(s_.markHotkey, mods, vk)) markOn_ = RegisterHotKey(nullptr, kMarkHotkeyId, mods, vk) != FALSE;
+  if (ParseHotkey(s_.muteHotkey, mods, vk)) muteOn_ = RegisterHotKey(nullptr, kMuteHotkeyId, mods, vk) != FALSE;
+  // GSI always listens so clips get event markers; auto-clipping is decided in OnEvent
+  gsi_.Start((uint16_t)s_.cs2.port,
+             [this](const std::string& type, int n, const std::wstring& map) { OnEvent(type, n, map); });
+  {
+    std::lock_guard lk(evMtx_);
+    events_.clear();
+  }
 
   running_ = true;
+  if (s_.notify.recordingStarted)
+    g_toast.Show(game_.exe.empty() ? L"Recording" : L"Recording " + game_.exe.substr(0, game_.exe.size() - 4),
+                 s_.hotkey + L" saves the last " + std::to_wstring(s_.clipSeconds) + L"s", s_.notify.position);
   Log("Recording. Buffer %us, clip %us, hotkey %s", s_.bufferSeconds, s_.clipSeconds, Utf8(s_.hotkey).c_str());
   return true;
 }
@@ -225,7 +254,9 @@ bool Recorder::StartPipeline(HWND window) {
 void Recorder::StopPipeline() {
   gsi_.Stop();
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
-  hotkeyOn_ = false;
+  if (markOn_) UnregisterHotKey(nullptr, kMarkHotkeyId);
+  if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
+  hotkeyOn_ = markOn_ = muteOn_ = false;
   cap_.Stop();
   enc_.Stop();
   if (deskOn_) desk_.Stop();
@@ -262,37 +293,101 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   swprintf_s(name, L"EZClip_%04d-%02d-%02d_%02d-%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
   std::wstring path = outDir_ + L"\\" + name + (tag.empty() ? L"" : L"_" + SafeName(tag)) + L".mp4";
   const int64_t start = snap.start;
+  const int64_t end = tracks[0].packets.empty() ? start : tracks[0].packets.back()->pts + tracks[0].packets.back()->dur;
   const bool beep = s_.saveSound;
+  const bool notify = s_.notify.clipSaved;
+  const std::wstring notifyPos = s_.notify.position;
+  const uint32_t limitGB = s_.storage.limitGB, days = s_.storage.deleteAfterDays;
+
+  // sidecar: game, tag, and every mark / game event inside the clip (for the player timeline)
+  std::ostringstream js;
+  js << "{\n  \"game\": \"" << JsonEscape(game_.exe) << "\",\n  \"tag\": \"" << JsonEscape(tag)
+     << "\",\n  \"duration\": " << double(end - start) / 1e7 << ",\n  \"starred\": false,\n  \"events\": [";
+  {
+    std::lock_guard lk(evMtx_);
+    bool first = true;
+    for (auto& [t, type] : events_) {
+      if (t < start || t > end) continue;
+      js << (first ? "" : ",") << "\n    {\"t\": " << double(t - start) / 1e7 << ", \"type\": \"" << type << "\"}";
+      first = false;
+    }
+  }
+  js << "\n  ]\n}\n";
+  std::string sidecar = js.str();
 
   saving_++;
-  std::thread([this, path, start, beep, tracks = std::move(tracks)]() mutable {
+  std::thread([this, path, start, beep, notify, notifyPos, limitGB, days, sidecar, tag,
+               tracks = std::move(tracks)]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // low priority: muxing must never steal frames from the game
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     bool ok = ClipWriter::Write(path, tracks, start);
     Log("%s %s", ok ? "Saved" : "FAILED to save", Utf8(path).c_str());
     if (ok) {
-      std::lock_guard lk(clipMtx_);
-      lastClip_ = path;
-      saved_++;
+      std::wstring jsPath = path.substr(0, path.size() - 4) + L".json";
+      if (FILE* f = _wfopen(jsPath.c_str(), L"wb")) {
+        fwrite(sidecar.data(), 1, sidecar.size(), f);
+        fclose(f);
+      }
+      {
+        std::lock_guard lk(clipMtx_);
+        lastClip_ = path;
+        saved_++;
+      }
+      EnforceStorage(outDir_, limitGB, days);
     }
+    if (notify)
+      g_toast.Show(ok ? L"Clip saved" : L"Clip failed to save", ok ? (tag.empty() ? L"EZGG Game Clipper" : tag) : L"See logs",
+                   notifyPos);
     if (beep) MessageBeep(ok ? MB_OK : MB_ICONHAND);
     saving_--;
     CoUninitialize();
   }).detach();
 }
 
-void Recorder::OnKill(int newKills, const std::wstring& map) {
-  std::lock_guard lk(killMtx_);
+void Recorder::OnEvent(const std::string& type, int count, const std::wstring& map) {
   const int64_t now = QpcNow();
+  {
+    std::lock_guard lk(evMtx_);
+    for (int i = 0; i < std::max(1, count); ++i) events_.push_back({now, type});
+    while (events_.size() > 2000 || (!events_.empty() && now - events_.front().first > 600LL * 10'000'000))
+      events_.pop_front();
+  }
+  const auto& c = s_.cs2;
+  if (!c.autoClipKills || !running_) return;
+  const bool wanted = (type == "kill" && (c.evKills || c.evMultiOnly)) || (type == "death" && c.evDeaths) ||
+                      (type == "mvp" && c.evMvps) || (type == "plant" && c.evPlants) ||
+                      (type == "defuse" && c.evDefuses) || (type == "roundwin" && c.evRoundWins);
+  if (!wanted) return;
+  std::lock_guard lk(killMtx_);
   if (!pending_) {
     pending_ = true;
     firstKill_ = now;
-    kills_ = 0;
+    kills_ = others_ = 0;
+    lastTag_.clear();
   }
-  kills_ += newKills;
+  if (type == "kill") kills_ += count;
+  else {
+    others_++;
+    lastTag_ = Wide(type);
+  }
   map_ = map;
-  saveAt_ = now + int64_t(s_.cs2.secondsAfterKill) * 10'000'000;  // extends on multi-kills
+  saveAt_ = now + int64_t(c.secondsAfterKill) * 10'000'000;  // nearby events stack into one clip
+}
+
+void Recorder::Mark() {
+  if (!running_) return;
+  {
+    std::lock_guard lk(evMtx_);
+    events_.push_back({QpcNow(), "mark"});
+  }
+  if (s_.notify.marks) g_toast.Show(L"Marked", L"It'll show on the clip timeline", s_.notify.position);
+}
+
+void Recorder::ToggleMute() {
+  micMuted_ = !micMuted_;
+  g_toast.Show(micMuted_ ? L"Mic muted in recordings" : L"Mic recording again", L"Discord is not affected",
+               s_.notify.position);
 }
 
 void Recorder::Tick() {
@@ -303,11 +398,14 @@ void Recorder::Tick() {
     std::lock_guard lk(killMtx_);
     if (!pending_ || QpcNow() < saveAt_) return;
     pending_ = false;
+    // "multi-kills only": a lone kill with nothing else going on isn't clip-worthy
+    if (s_.cs2.evMultiOnly && !s_.cs2.evKills && kills_ < 2 && others_ == 0) return;
+    if (!s_.cs2.evKills && !s_.cs2.evMultiOnly && others_ == 0) return;
     seconds = int((saveAt_ - firstKill_) / 10'000'000) + (int)s_.cs2.preRollSec;
     seconds = std::min<int>({seconds, (int)s_.cs2.maxClipSec, (int)s_.bufferSeconds});
     std::wstring m = map_;
     if (m.rfind(L"de_", 0) == 0) m = m.substr(3);
-    tag = L"CS2_" + (m.empty() ? L"" : m + L"_") + std::to_wstring(kills_) + L"K";
+    tag = L"CS2_" + (m.empty() ? L"" : m + L"_") + (kills_ ? std::to_wstring(kills_) + L"K" : lastTag_);
   }
   SaveClip(seconds, tag);
 }
@@ -326,7 +424,8 @@ std::string Recorder::Status() {
     << ",\"bufferMB\":" << (buf_.Bytes() >> 20) << ",\"bufferSec\":" << int(buf_.Seconds())
     << ",\"dropped\":" << enc_.Dropped() << ",\"clipsSaved\":" << saved_.load() << ",\"outputDir\":\""
     << JsonEscape(outDir_) << "\",\"lastClip\":\"" << JsonEscape(last) << "\",\"hotkey\":\""
-    << JsonEscape(s_.hotkey) << "\"}";
+    << JsonEscape(s_.hotkey) << "\",\"markHotkey\":\"" << JsonEscape(s_.markHotkey)
+    << "\",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << "}";
   return o.str();
 }
 
@@ -350,6 +449,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   MFStartup(MF_VERSION);
   LogInit(AppDataDir() + L"\\recorder.log");
   StartAudioDeviceWatcher();
+  g_toast.Start();
   Log("EZGG Game Clipper recorder starting");
 
   const DWORD mainThread = GetCurrentThreadId();
@@ -360,6 +460,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   pipe.Start([&](const std::string& cmd) -> std::string {
     if (cmd == "status") return rec.Status();
     if (cmd == "devices") return ListAudioDevicesJson();
+    if (cmd == "monitors") return ListMonitorsJson();
+    if (cmd == "storage") return StorageJson(ResolveOutputDir(LoadSettings()));
+    if (cmd.rfind("meter", 0) == 0) return g_meter.Poll(cmd.size() > 6 ? Wide(cmd.substr(6)) : L"");
+    if (cmd == "mark") { PostThreadMessageW(mainThread, WM_APP_MARK, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "save") { PostThreadMessageW(mainThread, WM_APP_SAVE, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "reload") { PostThreadMessageW(mainThread, WM_APP_RELOAD, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "quit") { PostThreadMessageW(mainThread, WM_QUIT, 0, 0); return "{\"ok\":true}"; }
@@ -374,6 +478,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
       if (m.message == WM_QUIT) run = false;
       else if (m.message == WM_HOTKEY && m.wParam == kHotkeyId) rec.SaveClip(rec.ClipSeconds(), L"");
+      else if (m.message == WM_HOTKEY && m.wParam == kMarkHotkeyId) rec.Mark();
+      else if (m.message == WM_HOTKEY && m.wParam == kMuteHotkeyId) rec.ToggleMute();
+      else if (m.message == WM_APP_MARK) rec.Mark();
       else if (m.message == WM_APP_SAVE) rec.SaveClip(rec.ClipSeconds(), L"");
       else if (m.message == WM_APP_RELOAD) {
         Log("Reloading settings");
@@ -386,6 +493,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
   pipe.Stop();
   rec.Stop();
+  g_meter.Stop();
+  g_toast.Stop();
   MFShutdown();
   if (single) CloseHandle(single);
   return 0;

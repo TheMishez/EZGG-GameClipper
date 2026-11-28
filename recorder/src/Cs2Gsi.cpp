@@ -9,7 +9,7 @@
 
 using namespace winrt::Windows::Data::Json;
 
-bool Cs2Gsi::Start(uint16_t port, KillCb cb) {
+bool Cs2Gsi::Start(uint16_t port, EventCb cb) {
   cb_ = std::move(cb);
   WSADATA wsa;
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
@@ -84,19 +84,49 @@ void Cs2Gsi::Handle(const std::string& body) {
       return std::wstring(o.GetNamedString(k));
     return {};
   };
+  auto getNum = [](JsonObject const& o, const wchar_t* k, int d) -> int {
+    if (o && o.HasKey(k) && o.GetNamedValue(k).ValueType() == JsonValueType::Number) return (int)o.GetNamedNumber(k);
+    return d;
+  };
   auto provider = getObj(root, L"provider");
   auto player = getObj(root, L"player");
-  auto state = getObj(player, L"state");
-  if (!provider || !player || !state) return;
-  // only count kills for YOU (not the player you're spectating after death)
-  if (getStr(provider, L"steamid") != getStr(player, L"steamid")) return;
-  if (!state.HasKey(L"round_kills")) return;
-  int rk = (int)state.GetNamedNumber(L"round_kills");
-  if (rk > lastRoundKills_) {
-    std::wstring map = getStr(getObj(root, L"map"), L"name");
-    if (cb_) cb_(rk - lastRoundKills_, rk, map);
+  auto round = getObj(root, L"round");
+  const std::wstring map = getStr(getObj(root, L"map"), L"name");
+  auto fire = [&](const char* type, int n) {
+    if (cb_) cb_(type, n, map);
+  };
+
+  // only YOU count (not the player you spectate after dying)
+  const bool me = provider && player && getStr(provider, L"steamid") == getStr(player, L"steamid");
+  if (me) {
+    if (auto t = getStr(player, L"team"); !t.empty()) myTeam_ = t;
+    if (auto state = getObj(player, L"state")) {
+      int rk = getNum(state, L"round_kills", 0);
+      if (rk > lastRoundKills_) fire("kill", rk - lastRoundKills_);
+      lastRoundKills_ = rk;
+      int hp = getNum(state, L"health", -1);
+      if (lastHealth_ > 0 && hp == 0) fire("death", 1);
+      lastHealth_ = hp;
+    }
+    if (auto ms = getObj(player, L"match_stats")) {
+      int mvps = getNum(ms, L"mvps", -1);
+      if (lastMvps_ >= 0 && mvps > lastMvps_) fire("mvp", 1);
+      lastMvps_ = mvps;
+    }
   }
-  lastRoundKills_ = rk;
+  if (round) {
+    std::wstring bomb = getStr(round, L"bomb");
+    if (bomb != lastBomb_) {
+      if (bomb == L"planted") fire("plant", 1);
+      if (bomb == L"defused") fire("defuse", 1);
+      lastBomb_ = bomb;
+    }
+    std::wstring win = getStr(round, L"win_team");
+    if (win != lastWinTeam_) {
+      if (!win.empty() && win == myTeam_) fire("roundwin", 1);
+      lastWinTeam_ = win;
+    }
+  }
 }
 
 void Cs2Gsi::Stop() {

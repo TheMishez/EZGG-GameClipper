@@ -81,6 +81,9 @@ Settings LoadSettings() {
   }
 
   s.hotkey = Str(root, L"hotkey", s.hotkey);
+  s.markHotkey = Str(root, L"markHotkey", s.markHotkey);
+  s.muteHotkey = Str(root, L"muteHotkey", s.muteHotkey);
+  s.pttKey = Str(root, L"pttKey", s.pttKey);
   s.bufferSeconds = Num(root, L"bufferSeconds", s.bufferSeconds, 5, 600);
   s.clipSeconds = Num(root, L"clipSeconds", s.clipSeconds, 5, 600);
   s.clipSeconds = std::min(s.clipSeconds, s.bufferSeconds);
@@ -116,6 +119,8 @@ Settings LoadSettings() {
     s.audio.micMode = Str(a, L"micMode", s.audio.micMode);
     s.audio.desktopVolume = Num(a, L"desktopVolume", s.audio.desktopVolume, 0, 200);
     s.audio.micVolume = Num(a, L"micVolume", s.audio.micVolume, 0, 200);
+    s.audio.micMono = Bool(a, L"micMono", s.audio.micMono);
+    s.audio.pushToTalk = Bool(a, L"pushToTalk", s.audio.pushToTalk);
     s.audio.gameAudioSource = Str(a, L"gameAudioSource", s.audio.gameAudioSource);
     s.audio.excludeApp = Str(a, L"excludeApp", s.audio.excludeApp);
     s.audio.discord = Bool(a, L"discord", s.audio.discord);
@@ -130,6 +135,25 @@ Settings LoadSettings() {
     s.cs2.secondsAfterKill = Num(c, L"secondsAfterKill", s.cs2.secondsAfterKill, 1, 15);
     s.cs2.preRollSec = Num(c, L"preRollSec", s.cs2.preRollSec, 2, 60);
     s.cs2.maxClipSec = Num(c, L"maxClipSec", s.cs2.maxClipSec, 10, 600);
+    if (auto e = Obj(c, L"events")) {
+      s.cs2.evKills = Bool(e, L"kills", s.cs2.evKills);
+      s.cs2.evMultiOnly = Bool(e, L"multiOnly", s.cs2.evMultiOnly);
+      s.cs2.evDeaths = Bool(e, L"deaths", s.cs2.evDeaths);
+      s.cs2.evMvps = Bool(e, L"mvps", s.cs2.evMvps);
+      s.cs2.evPlants = Bool(e, L"plants", s.cs2.evPlants);
+      s.cs2.evDefuses = Bool(e, L"defuses", s.cs2.evDefuses);
+      s.cs2.evRoundWins = Bool(e, L"roundWins", s.cs2.evRoundWins);
+    }
+  }
+  if (auto n = Obj(root, L"notify")) {
+    s.notify.clipSaved = Bool(n, L"clipSaved", s.notify.clipSaved);
+    s.notify.recordingStarted = Bool(n, L"recordingStarted", s.notify.recordingStarted);
+    s.notify.marks = Bool(n, L"marks", s.notify.marks);
+    s.notify.position = Str(n, L"position", s.notify.position);
+  }
+  if (auto st = Obj(root, L"storage")) {
+    s.storage.limitGB = Num(st, L"limitGB", s.storage.limitGB, 0, 100000);
+    s.storage.deleteAfterDays = Num(st, L"deleteAfterDays", s.storage.deleteAfterDays, 0, 3650);
   }
   return s;
 }
@@ -159,6 +183,13 @@ bool ParseHotkey(const std::wstring& text, unsigned& mods, unsigned& vk) {
     else if (part == L"PAGEDOWN") vk = VK_NEXT;
     else if (part == L"PAUSE") vk = VK_PAUSE;
     else if (part == L"SCROLLLOCK") vk = VK_SCROLL;
+    else if (part == L"MOUSE4") vk = VK_XBUTTON1;  // push-to-talk only (hotkeys can't use mouse)
+    else if (part == L"MOUSE5") vk = VK_XBUTTON2;
+    else if (part == L"SPACE") vk = VK_SPACE;
+    else if (part == L"TAB") vk = VK_TAB;
+    else if (part == L"CAPSLOCK") vk = VK_CAPITAL;
+    else if (part == L"BACKQUOTE") vk = VK_OEM_3;
+    else if (part == L"DELETE") vk = VK_DELETE;
     else if (part.rfind(L"NUM", 0) == 0 && part.size() == 4 && iswdigit(part[3])) vk = VK_NUMPAD0 + (part[3] - L'0');
   }
   return vk != 0;

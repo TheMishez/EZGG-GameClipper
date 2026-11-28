@@ -20,6 +20,7 @@ add_executable(ezgg-recorder WIN32
   src/PipeServer.cpp
   src/Cs2Gsi.cpp
   src/GameDetect.cpp
+  src/Extras.cpp
 )
 
 target_compile_definitions(ezgg-recorder PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -31,6 +32,6 @@ target_link_options(ezgg-recorder PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OP
 target_link_libraries(ezgg-recorder PRIVATE
   d3d11 dxgi mmdevapi
   mfplat mfuuid mfreadwrite mf wmcodecdspuuid
-  ole32 oleaut32 propsys shell32 user32 ws2_32
+  ole32 oleaut32 propsys shell32 user32 gdi32 ws2_32
   windowsapp
 )

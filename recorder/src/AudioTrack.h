@@ -32,6 +32,10 @@ struct AudioSource {
   std::wstring deviceId;  // Device/Mic: endpoint id, empty = Windows default (followed on change)
   DWORD pid = 0;          // Process*: root process id
   const char* label = "audio";
+  // mic extras
+  bool mono = false;                      // average L+R
+  unsigned pttVk = 0;                     // push-to-talk: silent unless this key is held
+  const std::atomic<bool>* muted = nullptr;  // mute toggle (recording only)
 };
 
 // WASAPI capture -> AAC (Windows built-in encoder).
