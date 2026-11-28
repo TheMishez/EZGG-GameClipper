@@ -212,6 +212,21 @@ bool ParseHotkey(const std::wstring& text, unsigned& mods, unsigned& vk) {
     else if (part == L"CAPSLOCK") vk = VK_CAPITAL;
     else if (part == L"BACKQUOTE") vk = VK_OEM_3;
     else if (part == L"DELETE") vk = VK_DELETE;
+    else if (part == L"ARROWLEFT" || part == L"LEFT") vk = VK_LEFT;
+    else if (part == L"ARROWRIGHT" || part == L"RIGHT") vk = VK_RIGHT;
+    else if (part == L"ARROWUP" || part == L"UP") vk = VK_UP;
+    else if (part == L"ARROWDOWN" || part == L"DOWN") vk = VK_DOWN;
+    else if (part == L"ENTER") vk = VK_RETURN;
+    else if (part == L"MINUS") vk = VK_OEM_MINUS;
+    else if (part == L"EQUAL") vk = VK_OEM_PLUS;
+    else if (part == L"BRACKETLEFT") vk = VK_OEM_4;
+    else if (part == L"BRACKETRIGHT") vk = VK_OEM_6;
+    else if (part == L"BACKSLASH") vk = VK_OEM_5;
+    else if (part == L"SEMICOLON") vk = VK_OEM_1;
+    else if (part == L"QUOTE") vk = VK_OEM_7;
+    else if (part == L"COMMA") vk = VK_OEM_COMMA;
+    else if (part == L"PERIOD") vk = VK_OEM_PERIOD;
+    else if (part == L"SLASH") vk = VK_OEM_2;
     else if (part.rfind(L"NUM", 0) == 0 && part.size() == 4 && iswdigit(part[3])) vk = VK_NUMPAD0 + (part[3] - L'0');
   }
   return vk != 0;

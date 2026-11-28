@@ -66,10 +66,11 @@ function renderEditor() {
         h("button", { class: "btn ghost small", title: "Delete", onclick: deleteSeg }, "🗑 Delete part"),
         h("span", { class: "muted small" }, "Speed"),
         h("div", { class: "seg", id: "edSpeed" }, [0.25, 0.5, 1, 2].map((sp) => h("button", { "data-sp": sp, onclick: () => setSpeed(sp) }, sp + "×")))),
+      h("div", { class: "ed-strip", id: "edStrip" }),
       h("div", { class: "ed-timeline", id: "edTimeline" }),
       h("div", { class: "ed-add" },
         h("button", { class: "btn ghost small", onclick: toggleAddList }, "+ Add a clip (montage)"),
-        h("span", { class: "muted small" }, "Drag a part's yellow edges to trim (Shift = fine) · [ ] trim to playhead · , . step a frame · C splits · Delete removes · Space plays"),
+        h("span", { class: "muted small" }, "Trim with the bar above · [ ] trim to playhead · , . step a frame · C splits · Delete removes · Space plays"),
       ),
       h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
     h("div", { class: "ed-side" },
@@ -152,8 +153,6 @@ function drawTimeline() {
       h("span", {}, `${g.name.replace(/^EZClip_/, "")}${g.speed !== 1 ? " · " + g.speed + "×" : ""}`),
       h("small", {}, fmtTime(segOut(g))));
     // drag handles: front (left) and back (right) edge trim this part
-    blk.append(h("div", { class: "ed-handle l", title: "Drag to trim the start" }), h("div", { class: "ed-handle r", title: "Drag to trim the end" }));
-    $$(".ed-handle", blk).forEach((hd) => hd.addEventListener("pointerdown", (e) => startTrimDrag(e, i, hd.classList.contains("l") ? "start" : "end")));
     // game events / marks inside this part
     for (const ev of g.events || []) if (ev.t >= g.start && ev.t <= g.end)
       blk.append(h("i", { class: "ed-ev", style: `left:${((ev.t - g.start) / (g.end - g.start)) * 100}%`, title: ev.type }, EV_ICON[ev.type] || "•"));
@@ -165,6 +164,84 @@ function drawTimeline() {
   updateHead();
   updateMode();
   drawTrimPanel();
+  drawStrip();
+}
+
+// ---------------- trim strip: the whole source clip, with the kept part between two handles ----------------
+function drawStrip() {
+  const strip = $("#edStrip");
+  const g = ed.segs[ed.sel];
+  if (!strip || !g) return;
+  const full = g.full || g.end;
+  strip.innerHTML = "";
+  const track = h("div", { class: "st-track" });
+  const keep = h("div", { class: "st-keep" });
+  const hl = h("div", { class: "st-handle l", title: "Drag to trim the start" }, h("i"));
+  const hr = h("div", { class: "st-handle r", title: "Drag to trim the end" }, h("i"));
+  const lblL = h("span", { class: "st-lbl l" }), lblR = h("span", { class: "st-lbl r" });
+  const head = h("div", { class: "st-head" });
+  // event icons on the full clip
+  for (const ev of g.events || []) track.append(h("i", { class: "st-ev", style: `left:${(ev.t / full) * 100}%`, title: ev.type }, EV_ICON[ev.type] || "•"));
+  track.append(keep, hl, hr, head);
+  strip.append(h("div", { class: "st-title" }, h("b", {}, `Trim part ${ed.sel + 1}`), h("span", { class: "muted small" }, "Drag the handles · hold Shift for fine control · click the bar to look around")), track, h("div", { class: "st-lbls" }, lblL, lblR));
+  const place = () => {
+    const a = g.start / full, b = g.end / full;
+    keep.style.left = a * 100 + "%";
+    keep.style.width = (b - a) * 100 + "%";
+    hl.style.left = a * 100 + "%";
+    hr.style.left = b * 100 + "%";
+    lblL.textContent = "Start " + fmtPrecise(g.start);
+    lblR.textContent = "End " + fmtPrecise(g.end) + ` · ${fmtPrecise(segOut(g))} kept`;
+  };
+  place();
+  strip._place = place;
+  strip._head = head;
+  updateStripHead();
+
+  const drag = (edge) => (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("drag");
+    const r = track.getBoundingClientRect();
+    const x0 = e.clientX, t0 = g[edge];
+    const move = (ev) => {
+      const dx = ev.clientX - x0;
+      const dt = (dx / r.width) * full * (ev.shiftKey ? 0.2 : 1);
+      setEdge(ed.sel, edge, t0 + dt);
+      place();
+      refreshBlocks();
+      const tv = $$("#edTrim .ed-tval")[edge === "start" ? 0 : 1];
+      if (tv) tv.textContent = fmtPrecise(g[edge]);
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.classList.remove("drag");
+      drawTimeline();
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  };
+  hl.addEventListener("pointerdown", drag("start"));
+  hr.addEventListener("pointerdown", drag("end"));
+  // click anywhere on the bar = preview that moment (even in the trimmed-off parts)
+  track.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".st-handle")) return;
+    const r = track.getBoundingClientRect();
+    const t = ((e.clientX - r.left) / r.width) * full;
+    previewAt(ed.sel, Math.max(0, Math.min(full - 0.02, t)));
+  });
+}
+function updateStripHead() {
+  const strip = $("#edStrip"), v = $("#edVideo");
+  const g = ed?.segs[ed.sel];
+  if (!strip?._head || !v || !g) return;
+  const full = g.full || g.end;
+  const on = edPlay.idx === ed.sel;
+  strip._head.style.display = on ? "" : "none";
+  if (on) strip._head.style.left = (v.currentTime / full) * 100 + "%";
 }
 
 // ---------------- precise trimming ----------------
@@ -192,7 +269,7 @@ function drawTrimPanel() {
   const edgeRow = (edge, label) => {
     const val = h("b", { class: "ed-tval" }, fmtPrecise(g[edge]));
     const rng = h("input", { type: "range", min: 0, max: max, step: FRAME, value: g[edge],
-      oninput: (e) => { setEdge(i, edge, Number(e.target.value)); val.textContent = fmtPrecise(g[edge]); e.target.value = g[edge]; refreshBlocks(); },
+      oninput: (e) => { setEdge(i, edge, Number(e.target.value)); val.textContent = fmtPrecise(g[edge]); e.target.value = g[edge]; refreshBlocks(); $("#edStrip")?._place?.(); },
       onchange: () => drawTimeline() });
     const nudge = (d, txt, tip) => h("button", { class: "btn ghost small", title: tip, onclick: () => { setEdge(i, edge, g[edge] + d); drawTimeline(); } }, txt);
     return h("div", { class: "ed-trimrow" },
@@ -208,7 +285,7 @@ function drawTrimPanel() {
         } }, "⌖ Playhead")));
   };
   box.append(
-    h("p", { class: "muted small" }, `Part ${i + 1} of ${ed.segs.length} · ${fmtPrecise(segOut(g))} long. Drag the yellow edges on the timeline, or fine-tune here.`),
+    h("p", { class: "muted small" }, `Part ${i + 1} of ${ed.segs.length} · ${fmtPrecise(segOut(g))} long. Drag the handles on the trim bar, or fine-tune here.`),
     edgeRow("start", "Start (front)"), edgeRow("end", "End (back)"));
 }
 // live-update block sizes without rebuilding (keeps drags smooth)
@@ -255,6 +332,7 @@ function currentOut() {
   return outStartOf(edPlay.idx) + Math.max(0, v.currentTime - g.start) / g.speed;
 }
 function updateHead() {
+  updateStripHead();
   const head = $("#edHead");
   if (!head) return;
   const t = currentOut();
