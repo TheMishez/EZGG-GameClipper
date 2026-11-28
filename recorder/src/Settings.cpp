@@ -91,6 +91,7 @@ Settings LoadSettings() {
   s.maxBufferMB = Num(root, L"maxBufferMB", s.maxBufferMB, 128, 16384);
   s.outputDir = Str(root, L"outputDir", s.outputDir);
   s.saveSound = Bool(root, L"saveSound", s.saveSound);
+  s.recordInputs = Bool(root, L"recordInputs", s.recordInputs);
   s.recordMode = Str(root, L"recordMode", s.recordMode);
   s.captureTarget = Str(root, L"captureTarget", s.captureTarget);
   s.extraGames = Str(root, L"extraGames", s.extraGames);

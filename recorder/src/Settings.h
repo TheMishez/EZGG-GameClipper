@@ -86,6 +86,7 @@ struct Settings {
   uint32_t maxBufferMB = 2048;
   std::wstring outputDir;  // empty = Videos\EZGG Clips
   bool saveSound = true;
+  bool recordInputs = true;  // keys + mouse for the input overlay (game keys only)
   std::wstring recordMode = L"games";      // games = only while a game runs | always | off
   std::wstring captureTarget = L"monitor"; // monitor | game (game window only)
   std::wstring extraGames;                 // comma-separated exe names, e.g. "mygame.exe, other.exe"

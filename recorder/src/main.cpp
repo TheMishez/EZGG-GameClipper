@@ -18,6 +18,7 @@
 #include "Tray.h"
 #include "Extras.h"
 #include "GameDetect.h"
+#include "Inputs.h"
 #include "Match.h"
 #include "PipeServer.h"
 #include "ReplayBuffer.h"
@@ -34,6 +35,7 @@ constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3, kRecordHotkey
 static Toast g_toast;
 static MicMeter g_meter;
 static Exporter g_export;
+static InputRecorder g_inputs;
 
 class Recorder {
  public:
@@ -290,6 +292,7 @@ bool Recorder::StartPipeline(HWND window) {
   if (ParseHotkey(s_.markHotkey, mods, vk)) markOn_ = RegisterHotKey(nullptr, kMarkHotkeyId, mods, vk) != FALSE;
   if (ParseHotkey(s_.muteHotkey, mods, vk)) muteOn_ = RegisterHotKey(nullptr, kMuteHotkeyId, mods, vk) != FALSE;
   // GSI always listens so clips get event markers; auto-clipping is decided in OnEvent
+  if (s_.recordInputs) g_inputs.Start();
   gsi_.SetStateCb([this](const Cs2State& st) { OnCs2State(st); });
   gsi_.Start((uint16_t)s_.cs2.port,
              [this](const std::string& type, int n, const std::wstring& map) { OnEvent(type, n, map); });
@@ -308,8 +311,9 @@ bool Recorder::StartPipeline(HWND window) {
 
 void Recorder::StopPipeline() {
   gsi_.Stop();
-  EndMatch(true);
-  FinishManual();  // finalize a running match recording before the encoder goes away
+  EndMatch(true);   // finalize a running match recording before the encoder goes away
+  FinishManual();
+  g_inputs.Stop();
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
   if (markOn_) UnregisterHotKey(nullptr, kMarkHotkeyId);
   if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
@@ -374,7 +378,9 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
       first = false;
     }
   }
-  js << "\n  ]\n}\n";
+  js << "\n  ]";
+  if (s_.recordInputs) js << ",\n  \"inputs\": " << g_inputs.Json(start, end);
+  js << "\n}\n";
   std::string sidecar = js.str();
 
   saving_++;
@@ -508,7 +514,9 @@ void Recorder::FinishManual() {
         first = false;
       }
     }
-    js << "\n  ]\n}\n";
+    js << "\n  ]";
+    if (s_.recordInputs) js << ",\n  \"inputs\": " << g_inputs.Json(base, end);
+    js << "\n}\n";
     const std::string side = js.str();
     if (FILE* f = _wfopen((path.substr(0, path.size() - 4) + L".json").c_str(), L"wb")) {
       fwrite(side.data(), 1, side.size(), f);
@@ -574,6 +582,11 @@ void Recorder::EndMatch(bool wait) {
       ev.assign(events_.begin(), events_.end());
     }
     json = mt_.Json(base < 0 ? end : base, end, ev);
+    if (s_.recordInputs && json.size() > 3) {
+      json.resize(json.rfind('}'));  // reopen the object to add inputs
+      while (!json.empty() && (json.back() == '\n' || json.back() == ' ')) json.pop_back();
+      json += ",\n  \"inputs\": " + g_inputs.Json(base < 0 ? end : base, end) + "\n}\n";
+    }
     path = mw_.Path();
     mt_.Reset();
   }
