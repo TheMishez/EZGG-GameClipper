@@ -71,7 +71,16 @@
       <section class="card">
         <h2>Audio</h2>
         <div class="row"><label>Record game / desktop audio</label><input type="checkbox" data-k="audio.desktop" /></div>
-        <div class="row"><label>Output device to record</label><select data-k="audio.outputDevice" class="devsel" data-flow="outputs"></select></div>
+        <div class="row"><label>Which sounds to record</label>
+          <select data-k="audio.gameAudioSource" id="gameAudioSource">
+            <option value="all">Everything on my output device</option>
+            <option value="game">Only the game (no music, browser or notifications)</option>
+            <option value="exclude">Everything except one app (e.g. Spotify)</option>
+          </select></div>
+        <div class="row src-exclude"><label>App to leave out</label><input type="text" data-k="audio.excludeApp" placeholder="spotify.exe" /></div>
+        <div class="row src-game"><label>Include Discord voice chat</label><input type="checkbox" data-k="audio.discord" /></div>
+        <div class="row src-game"><label>Discord volume</label><input type="range" min="0" max="200" step="5" data-k="audio.discordVolume" /><output data-for="audio.discordVolume"></output></div>
+        <div class="row src-all"><label>Output device to record</label><select data-k="audio.outputDevice" class="devsel" data-flow="outputs"></select></div>
         <div class="row"><label>Game audio volume</label><input type="range" min="0" max="200" step="5" data-k="audio.desktopVolume" /><output data-for="audio.desktopVolume"></output></div>
         <div class="row"><label>Record microphone</label><input type="checkbox" data-k="audio.mic" /></div>
         <div class="row"><label>Microphone</label><select data-k="audio.inputDevice" class="devsel" data-flow="inputs"></select></div>

@@ -115,6 +115,10 @@ Settings LoadSettings() {
     s.audio.micMode = Str(a, L"micMode", s.audio.micMode);
     s.audio.desktopVolume = Num(a, L"desktopVolume", s.audio.desktopVolume, 0, 200);
     s.audio.micVolume = Num(a, L"micVolume", s.audio.micVolume, 0, 200);
+    s.audio.gameAudioSource = Str(a, L"gameAudioSource", s.audio.gameAudioSource);
+    s.audio.excludeApp = Str(a, L"excludeApp", s.audio.excludeApp);
+    s.audio.discord = Bool(a, L"discord", s.audio.discord);
+    s.audio.discordVolume = Num(a, L"discordVolume", s.audio.discordVolume, 0, 200);
     uint32_t k = Num(a, L"bitrateKbps", s.audio.bitrateKbps, 96, 192);
     // Windows AAC encoder only accepts these
     s.audio.bitrateKbps = k >= 176 ? 192 : k >= 144 ? 160 : k >= 112 ? 128 : 96;

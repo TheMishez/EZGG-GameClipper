@@ -11,3 +11,7 @@ struct GameInfo {
 // games, or (optionally) any fullscreen app that isn't a browser/player/shell?
 // Cheap: one window lookup + one process name query, run once a second.
 bool DetectGame(const std::wstring& extraGames, bool detectFullscreen, GameInfo& out);
+
+// Root process of a running app ("discord.exe" -> the top Discord process whose
+// children make the sound). 0 if not running.
+DWORD FindAppRoot(const std::wstring& exe);

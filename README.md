@@ -60,7 +60,7 @@ Clips: `Videos\EZGG Clips` (changeable in Settings)
 
 **Basic:** quality preset (Performance / High / Max / Custom), hotkey, clip length, replay buffer length, when to record (only while gaming / always), what to capture (game window / whole monitor), save sound, start with Windows, output folder, and CS2 auto-clips.
 
-**Audio:** choose which output device and which mic to record, set the volume of each (0–200%), and choose whether the mic is mixed into the game audio (the default, so it plays in every player and on Discord) or kept as a separate track for editing.
+**Audio:** record everything, only the game (with Discord voice mixed back in), or everything except one app like Spotify. Choose which output device and which mic to record, set the volume of each (0–200%), and choose whether the mic is mixed into the game audio (the default, so it plays in every player and on Discord) or kept as a separate track for editing.
 
 **Advanced:** codec (HEVC/H.264), encoder vendor, rate control (VBR / CBR / constant quality), bitrate and max bitrate, quality, encoder speed/quality preset, FPS (30–240), output resolution, keyframe interval, monitor, cursor capture, audio bitrate, RAM cap, and CS2 port and timing.
 
@@ -73,6 +73,10 @@ Clip quality: the recommended "High" preset is HEVC at 45–60 Mbps VBR, native 
 3. Every kill starts a clip. Multi-kills within a few seconds merge into one clip, named like `EZClip_..._CS2_mirage_3K.mp4`.
 
 This uses Valve's official Game State Integration, which is the same API HUD and stat tools use. Nothing reads game memory.
+
+## Automatic builds
+
+Every push builds on a Windows runner (GitHub Actions → **Build (Windows)**). Download `ezgg-recorder.exe` and the installer from the run's **Artifacts**.
 
 ## Status
 

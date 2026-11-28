@@ -45,8 +45,9 @@ class Recorder {
   VideoCapture cap_;
   VideoEncoder enc_;
   AudioTrack desk_, mic_;
-  bool deskOn_ = false, micOn_ = false, micMixed_ = false;
-  MixBus bus_;
+  bool deskOn_ = false, micOn_ = false, micMixed_ = false, discordOn_ = false;
+  MixBus bus_, discordBus_;
+  AudioTrack discord_;
   Cs2Gsi gsi_;
   bool running_ = false;
   bool hotkeyOn_ = false;
@@ -155,14 +156,57 @@ bool Recorder::StartPipeline(HWND window) {
   // It needs the desktop track to mix into; otherwise the mic gets its own track.
   micMixed_ = a.mic && a.desktop && a.micMode != L"separate";
   bus_.Reset();
-  if (a.mic) {
-    micOn_ = micMixed_ ? mic_.Init(false, a.inputDevice, 2, a.bitrateKbps, micGain, nullptr, &bus_)
-                       : mic_.Init(false, a.inputDevice, 2, a.bitrateKbps, micGain, push);
-    if (!micOn_) micMixed_ = false;
+  discordBus_.Reset();
+  std::vector<MixBus*> mixIns;
+
+  // what the game-audio track listens to
+  AudioSource gameSrc;
+  gameSrc.kind = AudioSource::Device;
+  gameSrc.deviceId = a.outputDevice;
+  gameSrc.label = "game audio";
+  if (a.gameAudioSource == L"game" && game_.pid) {
+    gameSrc.kind = AudioSource::ProcessInclude;  // only the game: no music, no browser, no notifications
+    gameSrc.pid = game_.pid;
+  } else if (a.gameAudioSource == L"exclude") {
+    if (DWORD pid = FindAppRoot(a.excludeApp)) {
+      gameSrc.kind = AudioSource::ProcessExclude;  // everything except e.g. Spotify
+      gameSrc.pid = pid;
+    } else {
+      Log("%s isn't running, recording all audio", Utf8(a.excludeApp).c_str());
+    }
   }
-  if (a.desktop)
-    deskOn_ = desk_.Init(true, a.outputDevice, 1, a.bitrateKbps, deskGain, push, nullptr, micMixed_ ? &bus_ : nullptr);
+
+  if (a.mic) {
+    AudioSource micSrc;
+    micSrc.kind = AudioSource::Mic;
+    micSrc.deviceId = a.inputDevice;
+    micSrc.label = "microphone";
+    micOn_ = micMixed_ ? mic_.Init(micSrc, 2, a.bitrateKbps, micGain, nullptr, &bus_)
+                       : mic_.Init(micSrc, 2, a.bitrateKbps, micGain, push);
+    if (!micOn_) micMixed_ = false;
+    if (micMixed_) mixIns.push_back(&bus_);
+  }
+  // game-only audio drops Discord, so add your friends' voices back in
+  if (a.desktop && a.discord && gameSrc.kind == AudioSource::ProcessInclude) {
+    if (DWORD pid = FindAppRoot(L"discord.exe")) {
+      AudioSource dsrc;
+      dsrc.kind = AudioSource::ProcessInclude;
+      dsrc.pid = pid;
+      dsrc.label = "Discord";
+      discordOn_ = discord_.Init(dsrc, 3, a.bitrateKbps, a.discordVolume / 100.f, nullptr, &discordBus_);
+      if (discordOn_) mixIns.push_back(&discordBus_);
+    }
+  }
+  if (a.desktop) {
+    deskOn_ = desk_.Init(gameSrc, 1, a.bitrateKbps, deskGain, push, nullptr, mixIns);
+    if (!deskOn_ && gameSrc.kind != AudioSource::Device) {
+      Log("Per-app audio unavailable, falling back to the whole output device");
+      gameSrc.kind = AudioSource::Device;
+      deskOn_ = desk_.Init(gameSrc, 1, a.bitrateKbps, deskGain, push, nullptr, mixIns);
+    }
+  }
   if (micOn_) mic_.Start();
+  if (discordOn_) discord_.Start();
   if (deskOn_) desk_.Start();
 
   unsigned mods = 0, vk = 0;
@@ -186,7 +230,8 @@ void Recorder::StopPipeline() {
   enc_.Stop();
   if (deskOn_) desk_.Stop();
   if (micOn_) mic_.Stop();
-  deskOn_ = micOn_ = micMixed_ = false;
+  if (discordOn_) discord_.Stop();
+  deskOn_ = micOn_ = micMixed_ = discordOn_ = false;
   running_ = false;
   // let in-flight saves finish (they hold their own packet refs)
   for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);
@@ -304,6 +349,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   MFStartup(MF_VERSION);
   LogInit(AppDataDir() + L"\\recorder.log");
+  StartAudioDeviceWatcher();
   Log("EZGG Game Clipper recorder starting");
 
   const DWORD mainThread = GetCurrentThreadId();

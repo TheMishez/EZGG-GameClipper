@@ -29,6 +29,11 @@ struct AudioSettings {
   std::wstring micMode = L"mix";  // mix = mic mixed into game audio (plays everywhere) | separate = own track
   uint32_t desktopVolume = 100;   // percent, 0-200
   uint32_t micVolume = 100;
+  // per-app audio (Windows 10 2004+)
+  std::wstring gameAudioSource = L"all";     // all = whole output device | game = only the game | exclude = all but one app
+  std::wstring excludeApp = L"spotify.exe";  // used by "exclude"
+  bool discord = true;                       // with "game": mix Discord voice in too
+  uint32_t discordVolume = 100;
 };
 
 struct Cs2Settings {

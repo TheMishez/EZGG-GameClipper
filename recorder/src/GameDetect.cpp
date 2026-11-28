@@ -1,6 +1,8 @@
 #include "GameDetect.h"
 
+#include <tlhelp32.h>
 #include <algorithm>
+#include <map>
 #include <cwctype>
 #include <set>
 #include <sstream>
@@ -87,4 +89,22 @@ bool DetectGame(const std::wstring& extraGames, bool detectFullscreen, GameInfo&
   out.hwnd = hwnd;
   out.exe = exe;
   return true;
+}
+
+DWORD FindAppRoot(const std::wstring& exeIn) {
+  std::wstring exe = Lower(exeIn);
+  if (exe.size() < 4 || exe.substr(exe.size() - 4) != L".exe") exe += L".exe";
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  std::map<DWORD, std::pair<std::wstring, DWORD>> procs;  // pid -> (name, parent)
+  PROCESSENTRY32W pe{sizeof(pe)};
+  for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+    procs[pe.th32ProcessID] = {Lower(pe.szExeFile), pe.th32ParentProcessID};
+  CloseHandle(snap);
+  for (auto& [pid, info] : procs) {
+    if (info.first != exe) continue;
+    auto parent = procs.find(info.second);
+    if (parent == procs.end() || parent->second.first != exe) return pid;  // top of the tree
+  }
+  return 0;
 }

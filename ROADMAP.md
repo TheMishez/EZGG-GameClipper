@@ -10,8 +10,8 @@ The rule for every feature: **nothing new runs during gameplay unless it is near
 - [ ] **Tray icon** for the recorder: pause, clip now, open UI, quit
 - [ ] **On-screen "Clip saved" toast**: a tiny layered window, no game overlay hook
 - [ ] **Bookmarks hotkey**: mark a moment without saving and pick it later
-- [ ] **Per-app audio** (Windows process loopback: game, Discord and Spotify on separate tracks, and the option to leave Spotify out of clips)
-- [ ] Follow the Windows default device automatically when headphones are swapped mid-game
+- [x] **Per-app audio**: only the game, or everything except one app (Spotify), with Discord voice mixed in
+- [x] Follows the Windows default device when headphones are swapped mid-game; recovers when a device is unplugged
 - [ ] **AV1** on RTX 40/50, RX 7000 and Arc (needs the NVENC/AMF SDKs or a custom MP4 muxer)
 - [ ] **Clip JSON sidecar**: game, map, kills, timestamps; powers search and filters
 - [ ] Mute mic or desktop audio per clip in the player

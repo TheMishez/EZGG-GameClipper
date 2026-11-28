@@ -1,0 +1,40 @@
+name: Build (Windows)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build recorder (C++)
+        run: |
+          cmake -S recorder -B recorder/build -G "Visual Studio 17 2022" -A x64
+          cmake --build recorder/build --config Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ezgg-recorder
+          path: recorder/build/Release/ezgg-recorder.exe
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Build app + installer (Tauri)
+        working-directory: app
+        run: |
+          npm install
+          npx tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ezgg-game-clipper-installer
+          path: app/src-tauri/target/release/bundle/nsis/*.exe

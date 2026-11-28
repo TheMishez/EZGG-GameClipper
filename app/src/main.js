@@ -200,6 +200,14 @@ async function loadDevices() {
 }
 $("#refreshDevices").onclick = loadDevices;
 
+function syncAudioSource() {
+  const v = $("#gameAudioSource").value;
+  $$(".src-exclude").forEach((r) => r.classList.toggle("hidden", v !== "exclude"));
+  $$(".src-game").forEach((r) => r.classList.toggle("hidden", v !== "game"));
+  $$(".src-all").forEach((r) => r.classList.toggle("hidden", v !== "all"));
+}
+$("#gameAudioSource").addEventListener("change", syncAudioSource);
+
 // ---------- settings ----------
 function fillForm() {
   for (const el of $$("[data-k]")) {
@@ -209,6 +217,7 @@ function fillForm() {
   }
   $$("output[data-for]").forEach((o) => (o.textContent = get(settings, o.dataset.for)));
   markPreset(settings.preset || "custom");
+  syncAudioSource();
   updateEstimate();
 }
 function readForm() {

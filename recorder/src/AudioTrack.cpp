@@ -1,6 +1,7 @@
 #include "AudioTrack.h"
 
 #include <wmcodecdsp.h>
+#include <audioclientactivationparams.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <sstream>
 #include <algorithm>
@@ -53,36 +54,96 @@ void MixBus::MixInto(int64_t absStart, int16_t* dst, uint32_t frames) {
   }
 }
 
+// ---------------- default-device watcher ----------------
+static std::atomic<uint32_t> g_defaultGen{0};
+
+struct DeviceNotifier : winrt::implements<DeviceNotifier, IMMNotificationClient> {
+  HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole role, LPCWSTR) override {
+    if (role == eConsole) g_defaultGen++;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
+
+void StartAudioDeviceWatcher() {
+  static com_ptr<IMMDeviceEnumerator> en;
+  static com_ptr<IMMNotificationClient> notifier;
+  if (en) return;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put())))) return;
+  notifier = winrt::make_self<DeviceNotifier>().as<IMMNotificationClient>();
+  en->RegisterEndpointNotificationCallback(notifier.get());
+}
+
+// ---------------- process loopback activation ----------------
+struct ActivateHandler
+    : winrt::implements<ActivateHandler, IActivateAudioInterfaceCompletionHandler, ::IAgileObject> {
+  HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  HRESULT hr = E_FAIL;
+  com_ptr<IAudioClient> client;
+  ~ActivateHandler() { CloseHandle(done); }
+  HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation* op) override {
+    com_ptr<::IUnknown> unk;
+    HRESULT act = E_FAIL;
+    hr = op->GetActivateResult(&act, unk.put());
+    if (SUCCEEDED(hr)) hr = act;
+    if (SUCCEEDED(hr) && unk) client = unk.as<IAudioClient>();
+    SetEvent(done);
+    return S_OK;
+  }
+};
+
+static com_ptr<IAudioClient> ActivateProcessLoopback(DWORD pid, bool include) {
+  AUDIOCLIENT_ACTIVATION_PARAMS p{};
+  p.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+  p.ProcessLoopbackParams.TargetProcessId = pid;
+  p.ProcessLoopbackParams.ProcessLoopbackMode =
+      include ? PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE : PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+  PROPVARIANT pv{};
+  pv.vt = VT_BLOB;
+  pv.blob.cbSize = sizeof(p);
+  pv.blob.pBlobData = reinterpret_cast<BYTE*>(&p);
+
+  auto handler = winrt::make_self<ActivateHandler>();
+  com_ptr<IActivateAudioInterfaceAsyncOperation> op;
+  HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &pv,
+                                           handler.get(), op.put());
+  if (FAILED(hr)) {
+    Log("Process loopback activation failed: 0x%08X (needs Windows 10 2004+)", (unsigned)hr);
+    return nullptr;
+  }
+  WaitForSingleObject(handler->done, 5000);
+  if (FAILED(handler->hr)) Log("Process loopback for pid %lu failed: 0x%08X", pid, (unsigned)handler->hr);
+  return handler->client;
+}
+
 // ---------------- AudioTrack ----------------
-bool AudioTrack::Init(bool loopback, const std::wstring& deviceId, int stream, uint32_t kbps, float gain, PacketCb cb,
-                      MixBus* writeBus, MixBus* readBus) {
+bool AudioTrack::OpenClient() {
   client_ = nullptr;
   capture_ = nullptr;
-  aac_ = nullptr;
-  loopback_ = loopback;
-  stream_ = stream;
-  gain_ = gain;
-  cb_ = std::move(cb);
-  writeBus_ = writeBus;
-  readBus_ = readBus;
-  base_ = -1;
-  recv_ = fed_ = 0;
-  pending_.clear();
+  defaultGen_ = g_defaultGen.load();
 
-  com_ptr<IMMDeviceEnumerator> en;
-  HR_CHECK(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put())),
-           "MMDeviceEnumerator");
-  com_ptr<IMMDevice> dev;
-  if (!deviceId.empty() && FAILED(en->GetDevice(deviceId.c_str(), dev.put()))) {
-    Log("Chosen %s device is unplugged/missing, using Windows default", loopback ? "output" : "mic");
-    dev = nullptr;
+  const bool process = src_.kind == AudioSource::ProcessInclude || src_.kind == AudioSource::ProcessExclude;
+  if (process) {
+    client_ = ActivateProcessLoopback(src_.pid, src_.kind == AudioSource::ProcessInclude);
+    if (!client_) return false;
+  } else {
+    const bool mic = src_.kind == AudioSource::Mic;
+    com_ptr<IMMDeviceEnumerator> en;
+    HR_CHECK(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put())),
+             "MMDeviceEnumerator");
+    com_ptr<IMMDevice> dev;
+    if (!src_.deviceId.empty() && FAILED(en->GetDevice(src_.deviceId.c_str(), dev.put()))) {
+      Log("Chosen %s device is unplugged/missing, using Windows default", src_.label);
+      dev = nullptr;
+    }
+    if (!dev) HR_CHECK(en->GetDefaultAudioEndpoint(mic ? eCapture : eRender, eConsole, dev.put()), src_.label);
+    HR_CHECK(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client_.put_void()), "IAudioClient");
   }
-  if (!dev)
-    HR_CHECK(en->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, dev.put()),
-             loopback ? "default output device" : "default microphone");
-  HR_CHECK(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client_.put_void()), "IAudioClient");
 
-  // Ask Windows to hand us 48 kHz 16-bit stereo no matter what the device runs at.
+  // Ask Windows for 48 kHz 16-bit stereo no matter what the device runs at.
   WAVEFORMATEX wf{};
   wf.wFormatTag = WAVE_FORMAT_PCM;
   wf.nChannels = 2;
@@ -91,12 +152,35 @@ bool AudioTrack::Init(bool loopback, const std::wstring& deviceId, int stream, u
   wf.nBlockAlign = kBlock;
   wf.nAvgBytesPerSec = kRate * kBlock;
   DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-  if (loopback) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+  if (loopback_) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+  if (process) flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
   HR_CHECK(client_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2'000'000, 0, &wf, nullptr), "IAudioClient::Initialize");
+  if (process) {
+    if (!event_) event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    client_->SetEventHandle(event_);
+  }
   HR_CHECK(client_->GetService(IID_PPV_ARGS(capture_.put())), "IAudioCaptureClient");
+  return true;
+}
+
+bool AudioTrack::Init(const AudioSource& src, int stream, uint32_t kbps, float gain, PacketCb cb, MixBus* writeBus,
+                      std::vector<MixBus*> readBuses) {
+  aac_ = nullptr;
+  src_ = src;
+  loopback_ = src.kind != AudioSource::Mic;
+  stream_ = stream;
+  gain_ = gain;
+  cb_ = std::move(cb);
+  writeBus_ = writeBus;
+  readBuses_ = std::move(readBuses);
+  base_ = -1;
+  recv_ = fed_ = 0;
+  pending_.clear();
+
+  if (!OpenClient()) return false;
 
   if (writeBus_) {
-    Log("Mic (%s) mixing into game audio", deviceId.empty() ? "default" : "chosen device");
+    Log("Audio source '%s' mixing into game audio", src_.label);
     return true;  // bus mode: no encoder, no track
   }
 
@@ -121,8 +205,7 @@ bool AudioTrack::Init(bool loopback, const std::wstring& deviceId, int stream, u
   }
   aac_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
   aac_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-  Log("Audio track %d (%s) ready, AAC %u kbps%s", stream, loopback ? "desktop" : "mic", kbps,
-      readBus_ ? " + mic mixed in" : "");
+  Log("Audio track %d (%s) ready, AAC %u kbps, %zu source(s) mixed in", stream, src_.label, kbps, readBuses_.size());
   return true;
 }
 
@@ -165,13 +248,13 @@ void AudioTrack::Feed(const BYTE* pcm, UINT32 frames) {
 void AudioTrack::Flush(bool all) {
   if (!aac_ || pending_.empty()) return;
   int64_t n = int64_t(pending_.size() / 2);
-  if (readBus_ && !all) {
+  if (!readBuses_.empty() && !all) {
     const int64_t nowAbs = (QpcNow() / 10'000'000) * kRate + (QpcNow() % 10'000'000) * kRate / 10'000'000;
     const int64_t cutoff = nowAbs - kRate / 10;
     n = std::min(n, cutoff - AbsPos(fed_));
   }
   if (n <= 0) return;
-  if (readBus_) readBus_->MixInto(AbsPos(fed_), pending_.data(), UINT32(n));
+  for (auto* bus : readBuses_) bus->MixInto(AbsPos(fed_), pending_.data(), UINT32(n));
   Encode(pending_.data(), UINT32(n));
   pending_.erase(pending_.begin(), pending_.begin() + size_t(n) * 2);
 }
@@ -241,15 +324,37 @@ void AudioTrack::Loop() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
   constexpr int64_t kGap = 200'000;  // 20 ms
+  const bool followsDefault =
+      src_.deviceId.empty() && (src_.kind == AudioSource::Device || src_.kind == AudioSource::Mic);
+  int64_t retryAt = 0;
   while (running_) {
-    Sleep(10);
+    if (event_ && capture_) WaitForSingleObject(event_, 10);
+    else Sleep(10);
+
+    // headset swapped / default changed / device unplugged -> reopen, keep the timeline
+    if (capture_ && followsDefault && g_defaultGen.load() != defaultGen_) {
+      Log("Default %s device changed, switching", src_.label);
+      client_->Stop();
+      capture_ = nullptr;
+    }
+    if (!capture_ && QpcNow() >= retryAt) {
+      if (OpenClient() && SUCCEEDED(client_->Start())) Log("Audio source '%s' reopened", src_.label);
+      else { capture_ = nullptr; retryAt = QpcNow() + 20'000'000; }  // try again in 2 s
+    }
+
     UINT32 next = 0;
-    while (SUCCEEDED(capture_->GetNextPacketSize(&next)) && next > 0) {
+    HRESULT hr = capture_ ? capture_->GetNextPacketSize(&next) : E_FAIL;
+    if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+      Log("Audio device for '%s' went away", src_.label);
+      capture_ = nullptr;
+    }
+    while (capture_ && SUCCEEDED(hr) && next > 0) {
       BYTE* data = nullptr;
       UINT32 frames = 0;
       DWORD flags = 0;
       UINT64 devpos = 0, qpc = 0;
       if (FAILED(capture_->GetBuffer(&data, &frames, &flags, &devpos, &qpc))) break;
+      if (qpc == 0) qpc = QpcNow() - int64_t(frames) * 10'000'000 / kRate;  // some virtual devices omit it
       if (base_ < 0) base_ = (int64_t)qpc;
       // keep A/V in sync: fill holes (device hiccups, loopback silence) with zeros
       const int64_t expected = base_ + recv_ * 10'000'000 / kRate;
@@ -257,13 +362,14 @@ void AudioTrack::Loop() {
       if (gap > kGap) Feed(nullptr, UINT32(std::min<int64_t>(gap, 10'000'000) * kRate / 10'000'000));
       Feed((flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : data, frames);
       capture_->ReleaseBuffer(frames);
+      hr = capture_->GetNextPacketSize(&next);
     }
     if (loopback_ && base_ >= 0) {
-      // nothing playing -> loopback delivers nothing; write silence up to "now - 10ms"
+      // nothing playing (or device gone) -> write silence up to "now - 10ms"
       const int64_t behind = QpcNow() - 100'000 - (base_ + recv_ * 10'000'000 / kRate);
       if (behind > 5 * 100'000) Feed(nullptr, UINT32(std::min<int64_t>(behind, 10'000'000) * kRate / 10'000'000));
     }
-    Flush(false);  // releases held-back audio once the mic has caught up
+    Flush(false);  // releases held-back audio once the mixed-in sources have caught up
   }
   CoUninitialize();
 }
@@ -286,6 +392,7 @@ void AudioTrack::Stop() {
   aac_ = nullptr;
   cb_ = nullptr;
   pending_.clear();
+  if (event_) { CloseHandle(event_); event_ = nullptr; }
 }
 
 static void AppendDevices(IMMDeviceEnumerator* en, EDataFlow flow, std::ostringstream& o) {
