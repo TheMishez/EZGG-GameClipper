@@ -1,0 +1,151 @@
+#include "Common.h"
+#include "Settings.h"
+
+#include <shlobj.h>
+#include <algorithm>
+#include <cwctype>
+#include <fstream>
+#include <sstream>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.h>
+
+using namespace winrt::Windows::Data::Json;
+
+static std::wstring KnownFolder(REFKNOWNFOLDERID id) {
+  PWSTR p = nullptr;
+  std::wstring out;
+  if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_CREATE, nullptr, &p))) out = p;
+  CoTaskMemFree(p);
+  return out;
+}
+
+std::wstring AppDataDir() {
+  std::wstring dir = KnownFolder(FOLDERID_RoamingAppData) + L"\\EZGGClipper";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir;
+}
+
+std::wstring SettingsPath() { return AppDataDir() + L"\\settings.json"; }
+
+std::wstring ResolveOutputDir(const Settings& s) {
+  std::wstring dir = s.outputDir.empty() ? KnownFolder(FOLDERID_Videos) + L"\\EZGG Clips" : s.outputDir;
+  SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+  return dir;
+}
+
+static JsonObject Obj(JsonObject const& o, const wchar_t* k) {
+  if (o && o.HasKey(k) && o.GetNamedValue(k).ValueType() == JsonValueType::Object) return o.GetNamedObject(k);
+  return nullptr;
+}
+static uint32_t Num(JsonObject const& o, const wchar_t* k, uint32_t d, uint32_t lo, uint32_t hi) {
+  if (o && o.HasKey(k)) {
+    auto v = o.GetNamedValue(k);
+    if (v.ValueType() == JsonValueType::Number) {
+      double x = v.GetNumber();
+      if (x < lo) x = lo;
+      if (x > hi) x = hi;
+      return static_cast<uint32_t>(x);
+    }
+  }
+  return d;
+}
+static bool Bool(JsonObject const& o, const wchar_t* k, bool d) {
+  if (o && o.HasKey(k)) {
+    auto v = o.GetNamedValue(k);
+    if (v.ValueType() == JsonValueType::Boolean) return v.GetBoolean();
+  }
+  return d;
+}
+static std::wstring Str(JsonObject const& o, const wchar_t* k, const std::wstring& d) {
+  if (o && o.HasKey(k)) {
+    auto v = o.GetNamedValue(k);
+    if (v.ValueType() == JsonValueType::String) return std::wstring(v.GetString());
+  }
+  return d;
+}
+
+Settings LoadSettings() {
+  Settings s;
+  std::ifstream f(SettingsPath(), std::ios::binary);
+  if (!f) return s;
+  std::stringstream ss;
+  ss << f.rdbuf();
+  std::string text = ss.str();
+  if (text.size() >= 3 && (unsigned char)text[0] == 0xEF) text = text.substr(3);  // BOM
+
+  JsonObject root{nullptr};
+  if (!JsonObject::TryParse(winrt::to_hstring(text), root)) {
+    Log("settings.json is invalid, using defaults");
+    return s;
+  }
+
+  s.hotkey = Str(root, L"hotkey", s.hotkey);
+  s.bufferSeconds = Num(root, L"bufferSeconds", s.bufferSeconds, 5, 600);
+  s.clipSeconds = Num(root, L"clipSeconds", s.clipSeconds, 5, 600);
+  s.clipSeconds = std::min(s.clipSeconds, s.bufferSeconds);
+  s.maxBufferMB = Num(root, L"maxBufferMB", s.maxBufferMB, 128, 16384);
+  s.outputDir = Str(root, L"outputDir", s.outputDir);
+  s.saveSound = Bool(root, L"saveSound", s.saveSound);
+
+  if (auto v = Obj(root, L"video")) {
+    auto& o = s.video;
+    o.codec = Str(v, L"codec", o.codec);
+    o.encoder = Str(v, L"encoder", o.encoder);
+    o.rateControl = Str(v, L"rateControl", o.rateControl);
+    o.bitrateKbps = Num(v, L"bitrateKbps", o.bitrateKbps, 1000, 300000);
+    o.maxBitrateKbps = Num(v, L"maxBitrateKbps", o.maxBitrateKbps, 1000, 400000);
+    o.maxBitrateKbps = std::max(o.maxBitrateKbps, o.bitrateKbps);
+    o.quality = Num(v, L"quality", o.quality, 0, 100);
+    o.speedQuality = Num(v, L"speedQuality", o.speedQuality, 0, 100);
+    o.fps = Num(v, L"fps", o.fps, 10, 240);
+    o.outputHeight = Num(v, L"outputHeight", o.outputHeight, 0, 4320);
+    o.keyframeSec = Num(v, L"keyframeSec", o.keyframeSec, 1, 10);
+    o.monitor = Num(v, L"monitor", o.monitor, 0, 16);
+    o.captureCursor = Bool(v, L"captureCursor", o.captureCursor);
+  }
+  if (auto a = Obj(root, L"audio")) {
+    s.audio.desktop = Bool(a, L"desktop", s.audio.desktop);
+    s.audio.mic = Bool(a, L"mic", s.audio.mic);
+    uint32_t k = Num(a, L"bitrateKbps", s.audio.bitrateKbps, 96, 192);
+    // Windows AAC encoder only accepts these
+    s.audio.bitrateKbps = k >= 176 ? 192 : k >= 144 ? 160 : k >= 112 ? 128 : 96;
+  }
+  if (auto c = Obj(root, L"cs2")) {
+    s.cs2.autoClipKills = Bool(c, L"autoClipKills", s.cs2.autoClipKills);
+    s.cs2.port = Num(c, L"port", s.cs2.port, 1024, 65535);
+    s.cs2.secondsAfterKill = Num(c, L"secondsAfterKill", s.cs2.secondsAfterKill, 1, 15);
+    s.cs2.preRollSec = Num(c, L"preRollSec", s.cs2.preRollSec, 2, 60);
+    s.cs2.maxClipSec = Num(c, L"maxClipSec", s.cs2.maxClipSec, 10, 600);
+  }
+  return s;
+}
+
+bool ParseHotkey(const std::wstring& text, unsigned& mods, unsigned& vk) {
+  mods = MOD_NOREPEAT;
+  vk = 0;
+  std::wstringstream ss(text);
+  std::wstring part;
+  while (std::getline(ss, part, L'+')) {
+    part.erase(0, part.find_first_not_of(L' '));
+    part.erase(part.find_last_not_of(L' ') + 1);
+    std::transform(part.begin(), part.end(), part.begin(), ::towupper);
+    if (part == L"CTRL" || part == L"CONTROL") mods |= MOD_CONTROL;
+    else if (part == L"ALT") mods |= MOD_ALT;
+    else if (part == L"SHIFT") mods |= MOD_SHIFT;
+    else if (part == L"WIN" || part == L"META") mods |= MOD_WIN;
+    else if (part.size() >= 2 && part[0] == L'F' && iswdigit(part[1])) {
+      int n = _wtoi(part.c_str() + 1);
+      if (n >= 1 && n <= 24) vk = VK_F1 + n - 1;
+    } else if (part.size() == 1 && (iswalnum(part[0]))) vk = part[0];
+    else if (part == L"PRINTSCREEN" || part == L"PRTSC") vk = VK_SNAPSHOT;
+    else if (part == L"INSERT") vk = VK_INSERT;
+    else if (part == L"HOME") vk = VK_HOME;
+    else if (part == L"END") vk = VK_END;
+    else if (part == L"PAGEUP") vk = VK_PRIOR;
+    else if (part == L"PAGEDOWN") vk = VK_NEXT;
+    else if (part == L"PAUSE") vk = VK_PAUSE;
+    else if (part == L"SCROLLLOCK") vk = VK_SCROLL;
+    else if (part.rfind(L"NUM", 0) == 0 && part.size() == 4 && iswdigit(part[3])) vk = VK_NUMPAD0 + (part[3] - L'0');
+  }
+  return vk != 0;
+}

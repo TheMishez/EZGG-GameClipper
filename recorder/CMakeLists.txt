@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.24)
+project(ezgg_recorder LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT MSVC)
+  message(FATAL_ERROR "EZGG recorder must be built with MSVC (Visual Studio 2022) on Windows.")
+endif()
+
+add_executable(ezgg-recorder WIN32
+  src/main.cpp
+  src/Log.cpp
+  src/Settings.cpp
+  src/ReplayBuffer.cpp
+  src/VideoCapture.cpp
+  src/VideoEncoder.cpp
+  src/AudioTrack.cpp
+  src/ClipWriter.cpp
+  src/PipeServer.cpp
+  src/Cs2Gsi.cpp
+)
+
+target_compile_definitions(ezgg-recorder PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(ezgg-recorder PRIVATE /W3 /EHsc /permissive- /utf-8 /MP)
+# Release: optimize for speed, link-time codegen
+target_compile_options(ezgg-recorder PRIVATE $<$<CONFIG:Release>:/O2 /GL>)
+target_link_options(ezgg-recorder PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)
+
+target_link_libraries(ezgg-recorder PRIVATE
+  d3d11 dxgi
+  mfplat mfuuid mfreadwrite mf wmcodecdspuuid
+  ole32 oleaut32 propsys shell32 user32 ws2_32
+  windowsapp
+)

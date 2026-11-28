@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EZGG Game Clipper</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo">EZ</span><span>GG Game Clipper</span></div>
+    <nav>
+      <button class="tab active" data-tab="clips">Clips</button>
+      <button class="tab" data-tab="settings">Settings</button>
+    </nav>
+    <div class="status" id="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Connecting…</span>
+      <button class="btn small" id="saveNow" title="Save a clip right now">Clip now</button>
+    </div>
+  </header>
+
+  <!-- CLIPS -->
+  <main id="tab-clips" class="page">
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Search clips…" />
+      <select id="filter">
+        <option value="">All clips</option>
+        <option value="CS2">CS2 kills</option>
+        <option value="manual">Hotkey clips</option>
+      </select>
+      <span class="muted" id="clipCount"></span>
+      <button class="btn ghost" id="openFolder">Open folder</button>
+      <button class="btn ghost" id="refresh">Refresh</button>
+    </div>
+    <div id="grid" class="grid"></div>
+    <div id="empty" class="empty hidden">
+      <h2>No clips yet</h2>
+      <p>Press <kbd id="emptyHotkey">Alt+F10</kbd> in game to save the last <span id="emptySecs">30</span> seconds.</p>
+    </div>
+  </main>
+
+  <!-- SETTINGS -->
+  <main id="tab-settings" class="page hidden">
+    <form id="settings" autocomplete="off">
+      <section class="card">
+        <h2>Quality preset</h2>
+        <div class="presets">
+          <button type="button" class="preset" data-preset="low"><b>Performance</b><small>1080p · 60 fps · lightest</small></button>
+          <button type="button" class="preset" data-preset="high"><b>High</b><small>Native · 60 fps · recommended</small></button>
+          <button type="button" class="preset" data-preset="max"><b>Max</b><small>Native · 120 fps · huge bitrate</small></button>
+          <button type="button" class="preset" data-preset="custom"><b>Custom</b><small>Set it yourself below</small></button>
+        </div>
+        <p class="estimate" id="estimate"></p>
+      </section>
+
+      <section class="card">
+        <h2>Basics</h2>
+        <div class="row"><label>Save clip hotkey</label><input id="hotkey" data-k="hotkey" readonly class="hotkey" title="Click, then press your key combo" /></div>
+        <div class="row"><label>Clip length (seconds)</label><input type="number" min="5" max="600" data-k="clipSeconds" /></div>
+        <div class="row"><label>Replay buffer (seconds kept in RAM)</label><input type="number" min="5" max="600" data-k="bufferSeconds" /></div>
+        <div class="row"><label>Record game / desktop audio</label><input type="checkbox" data-k="audio.desktop" /></div>
+        <div class="row"><label>Record microphone (separate track)</label><input type="checkbox" data-k="audio.mic" /></div>
+        <div class="row"><label>Play a sound when a clip saves</label><input type="checkbox" data-k="saveSound" /></div>
+        <div class="row"><label>Start with Windows</label><input type="checkbox" data-k="startWithWindows" /></div>
+        <div class="row"><label>Save clips to</label><input type="text" data-k="outputDir" placeholder="Videos\EZGG Clips (default)" /></div>
+      </section>
+
+      <section class="card">
+        <h2>Counter-Strike 2 auto-clips</h2>
+        <p class="muted">Uses Valve's official Game State Integration. No memory reading, safe with VAC and FACEIT.</p>
+        <div class="row"><label>Automatically clip my kills</label><input type="checkbox" data-k="cs2.autoClipKills" /></div>
+        <div class="row"><label>Seconds before first kill</label><input type="number" min="2" max="60" data-k="cs2.preRollSec" /></div>
+        <div class="row"><label>Seconds after last kill</label><input type="number" min="1" max="15" data-k="cs2.secondsAfterKill" /></div>
+        <div class="row"><label></label><button type="button" class="btn" id="installCs2">Set up CS2 integration</button></div>
+        <p class="muted small" id="cs2Result"></p>
+      </section>
+
+      <details class="card advanced">
+        <summary><h2>Advanced</h2><span class="muted">For people who know encoders. Changing anything here switches to Custom.</span></summary>
+        <div class="row"><label>Codec</label>
+          <select data-k="video.codec"><option value="hevc">HEVC / H.265 (smaller files)</option><option value="h264">H.264 (plays everywhere)</option></select></div>
+        <div class="row"><label>Encoder</label>
+          <select data-k="video.encoder"><option value="auto">Auto (match GPU)</option><option value="nvidia">NVIDIA NVENC</option><option value="amd">AMD AMF</option><option value="intel">Intel QuickSync</option></select></div>
+        <div class="row"><label>Rate control</label>
+          <select data-k="video.rateControl"><option value="vbr">VBR (peak constrained)</option><option value="cbr">CBR</option><option value="quality">Constant quality</option></select></div>
+        <div class="row"><label>Bitrate (kbps)</label><input type="number" min="1000" max="300000" step="1000" data-k="video.bitrateKbps" /></div>
+        <div class="row"><label>Max bitrate (kbps, VBR/quality)</label><input type="number" min="1000" max="400000" step="1000" data-k="video.maxBitrateKbps" /></div>
+        <div class="row"><label>Quality (0–100, quality mode)</label><input type="range" min="0" max="100" data-k="video.quality" /><output data-for="video.quality"></output></div>
+        <div class="row"><label>Encoder preset (speed ⟷ quality)</label><input type="range" min="0" max="100" data-k="video.speedQuality" /><output data-for="video.speedQuality"></output></div>
+        <div class="row"><label>Frame rate</label>
+          <select data-k="video.fps" data-num><option>30</option><option>60</option><option>90</option><option>120</option><option>144</option><option>165</option><option>240</option></select></div>
+        <div class="row"><label>Output resolution</label>
+          <select data-k="video.outputHeight" data-num><option value="0">Native</option><option value="2160">2160p</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option></select></div>
+        <div class="row"><label>Keyframe interval (s)</label><input type="number" min="1" max="10" data-k="video.keyframeSec" /></div>
+        <div class="row"><label>Monitor (0 = primary)</label><input type="number" min="0" max="16" data-k="video.monitor" /></div>
+        <div class="row"><label>Capture mouse cursor</label><input type="checkbox" data-k="video.captureCursor" /></div>
+        <div class="row"><label>Audio bitrate</label>
+          <select data-k="audio.bitrateKbps" data-num><option>96</option><option>128</option><option>160</option><option>192</option></select></div>
+        <div class="row"><label>RAM cap for buffer (MB)</label><input type="number" min="128" max="16384" step="128" data-k="maxBufferMB" /></div>
+        <div class="row"><label>CS2 GSI port</label><input type="number" min="1024" max="65535" data-k="cs2.port" /></div>
+        <div class="row"><label>Longest CS2 clip (s)</label><input type="number" min="10" max="600" data-k="cs2.maxClipSec" /></div>
+      </details>
+
+      <div class="savebar">
+        <span class="muted" id="saveMsg"></span>
+        <button type="submit" class="btn">Save settings</button>
+      </div>
+    </form>
+  </main>
+
+  <!-- PLAYER -->
+  <div id="player" class="modal hidden">
+    <div class="modal-body">
+      <div class="modal-head">
+        <input id="clipName" class="title-input" />
+        <button class="btn ghost" id="closePlayer">✕</button>
+      </div>
+      <video id="video" controls></video>
+      <div class="trim">
+        <div class="trim-bar"><div id="trimSel"></div></div>
+        <div class="trim-controls">
+          <button class="btn ghost" id="setStart">Set start [</button>
+          <span id="trimLabel" class="muted"></span>
+          <button class="btn ghost" id="setEnd">] Set end</button>
+          <button class="btn" id="exportTrim">Save trimmed copy</button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" id="showFile">Show in folder</button>
+        <button class="btn ghost" id="renameClip">Rename</button>
+        <button class="btn danger" id="deleteClip">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="main.js"></script>
+</body>
+</html>
