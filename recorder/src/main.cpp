@@ -716,6 +716,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
     if (cmd == "record") { PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0); return "{\"ok\":true}"; }
+    if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("thumb\t", 0) == 0) {
       std::wstring mp4 = Wide(cmd.substr(6)), jpg = ThumbPath(mp4);
       bool ok = !jpg.empty() && (GetFileAttributesW(jpg.c_str()) != INVALID_FILE_ATTRIBUTES || MakeThumbnail(mp4, jpg));

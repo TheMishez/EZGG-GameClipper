@@ -4,7 +4,11 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <mutex>
+#include <set>
+#include <thread>
 #include <memory>
 #include <tuple>
 #include <cmath>
@@ -51,9 +55,22 @@ struct Title {
   bool box = false;
 };
 
-struct AudioItem {  // music / extra audio, placed on the output timeline
+struct AudioItem {  // music / sound effects, placed on the output timeline
   std::wstring src;
   double at = 0, from = 0, dur = 0, vol = 1, fadeIn = 0, fadeOut = 0;
+  bool sfx = false;  // SFX bus (never ducked) instead of the music bus
+};
+
+struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
+  std::wstring src;
+  bool image = false;
+  double at = 0, from = 0, dur = 0;
+  double x = 0.8, y = 0.2, w = 0.3;  // centre (fraction of canvas) and width (fraction of canvas width)
+  double opacity = 1, radius = 0, borderW = 0;  // radius / border as fraction of the overlay's short side
+  COLORREF border = RGB(255, 255, 255);
+  double vol = 1, fadeIn = 0, fadeOut = 0;
+  bool mute = false;
+  int layer = 2;
 };
 
 struct Spec {
@@ -76,6 +93,11 @@ struct Spec {
   std::vector<AudioItem> audio;
   double fadeStart = 0, fadeEnd = 0;  // whole-video fade from / to black (video + all audio)
   bool fadeMusic = true;
+  std::vector<Overlay> overlays;
+  double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
+  bool duck = false;
+  double duckLevel = 0.3;  // music level while game sound / voice is playing
+  double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
 };
 
 // key/mouse timeline from a clip's sidecar json (same data the app's overlay uses)
@@ -221,8 +243,42 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       a.vol = std::clamp(Num(ao, L"volume", 100), 0.0, 300.0) / 100;
       a.fadeIn = std::clamp(Num(ao, L"fadeIn", 0), 0.0, 30.0);
       a.fadeOut = std::clamp(Num(ao, L"fadeOut", 0), 0.0, 30.0);
+      a.sfx = Str(ao, L"track") == L"sfx";
       if (!a.src.empty() && a.dur > 0.05) s.audio.push_back(a);
     }
+  auto boolOf = [&](JsonObject const& x, const wchar_t* k) {
+    return x.HasKey(k) && x.GetNamedValue(k).ValueType() == JsonValueType::Boolean && x.GetNamedBoolean(k);
+  };
+  if (o.HasKey(L"overlays") && o.GetNamedValue(L"overlays").ValueType() == JsonValueType::Array)
+    for (auto v : o.GetNamedArray(L"overlays")) {
+      if (v.ValueType() != JsonValueType::Object) continue;
+      auto ov = v.as<JsonObject>();
+      Overlay x;
+      x.src = Str(ov, L"src");
+      x.image = boolOf(ov, L"image");
+      x.at = std::max(0.0, Num(ov, L"at", 0));
+      x.from = std::max(0.0, Num(ov, L"from", 0));
+      x.dur = Num(ov, L"dur", 0);
+      x.x = std::clamp(Num(ov, L"x", 0.5), -1.0, 2.0);
+      x.y = std::clamp(Num(ov, L"y", 0.5), -1.0, 2.0);
+      x.w = std::clamp(Num(ov, L"w", 0.3), 0.02, 2.0);
+      x.opacity = std::clamp(Num(ov, L"opacity", 1), 0.0, 1.0);
+      x.radius = std::clamp(Num(ov, L"radius", 0), 0.0, 0.5);
+      x.borderW = std::clamp(Num(ov, L"borderW", 0), 0.0, 0.2);
+      if (Str(ov, L"border").size() == 7) x.border = hexColor(Str(ov, L"border"));
+      x.vol = std::clamp(Num(ov, L"volume", 100), 0.0, 300.0) / 100;
+      x.mute = boolOf(ov, L"mute");
+      x.fadeIn = std::clamp(Num(ov, L"fadeIn", 0), 0.0, 10.0);
+      x.fadeOut = std::clamp(Num(ov, L"fadeOut", 0), 0.0, 10.0);
+      x.layer = (int)Num(ov, L"layer", 2);
+      if (!x.src.empty() && x.dur > 0.05) s.overlays.push_back(x);
+    }
+  std::stable_sort(s.overlays.begin(), s.overlays.end(), [](const Overlay& a, const Overlay& b) { return a.layer < b.layer; });
+  s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
+  s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
+  s.duck = boolOf(o, L"duck");
+  s.duckLevel = std::clamp(Num(o, L"duckLevel", 30), 0.0, 100.0) / 100;
+  s.cutFade = std::clamp(Num(o, L"cutFade", 0), 0.0, 1.0);
   s.fadeStart = std::clamp(Num(o, L"fadeStart", 0), 0.0, 10.0);
   s.fadeEnd = std::clamp(Num(o, L"fadeEnd", 0), 0.0, 10.0);
   s.fadeMusic = !(o.HasKey(L"fadeMusic") && o.GetNamedValue(L"fadeMusic").ValueType() == JsonValueType::Boolean && !o.GetNamedBoolean(L"fadeMusic"));
@@ -235,7 +291,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
-  if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0) return false;
+  if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
+      !s.overlays.empty() || s.cutFade > 0) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -455,6 +512,22 @@ struct TimeMap {
   }
 };
 
+// still image (PNG with transparency, JPG...) as straight-alpha BGRA
+bool LoadImageBGRA(const std::wstring& path, UINT& w, UINT& h, std::vector<uint8_t>& px) {
+  com_ptr<IWICImagingFactory> f;
+  com_ptr<IWICBitmapDecoder> dec;
+  com_ptr<IWICBitmapFrameDecode> fr;
+  com_ptr<IWICFormatConverter> cv;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put())))) return false;
+  if (FAILED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, dec.put()))) return false;
+  if (FAILED(dec->GetFrame(0, fr.put())) || FAILED(f->CreateFormatConverter(cv.put()))) return false;
+  if (FAILED(cv->Initialize(fr.get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
+  cv->GetSize(&w, &h);
+  if (!w || !h || w > 8192 || h > 8192) return false;
+  px.resize(size_t(w) * h * 4);
+  return SUCCEEDED(cv->CopyPixels(nullptr, w * 4, UINT(px.size()), px.data()));
+}
+
 double Ease(double p, const std::string& e) {
   p = std::clamp(p, 0.0, 1.0);
   if (e == "linear") return p;
@@ -515,6 +588,55 @@ struct Painter {
   }
 
   void Clear() { GdiFlush(); memset(bits, 0, size_t(ow) * oh * 4); }
+
+  // layer a picture (video frame or image) onto the current surface: bilinear scale, rounded corners,
+  // border, opacity. src is BGRA; alpha is used when srcAlpha (images), video is opaque.
+  void Overlay(const uint8_t* src, LONG pitch, int sw, int sh, bool srcAlpha, double cx, double cy, double dw, double dh,
+               double opacity, double radius, double bw, COLORREF border) {
+    if (sw < 2 || sh < 2 || dw < 2 || dh < 2 || opacity <= 0) return;
+    GdiFlush();
+    const double x0 = cx - dw / 2, y0 = cy - dh / 2;
+    const int ix0 = std::max(0, int(std::floor(x0))), iy0 = std::max(0, int(std::floor(y0)));
+    const int ix1 = std::min(ow, int(std::ceil(x0 + dw))), iy1 = std::min(oh, int(std::ceil(y0 + dh)));
+    const double r = std::min(radius, std::min(dw, dh) / 2);
+    const int br = GetBValue(border), bg = GetGValue(border), brr = GetRValue(border);
+    auto sample = [&](double u, double v, double out[4]) {  // u,v in source pixels
+      u = std::clamp(u, 0.0, double(sw - 1));
+      v = std::clamp(v, 0.0, double(sh - 1));
+      const int a = int(u), b = int(v), a1 = std::min(sw - 1, a + 1), b1 = std::min(sh - 1, b + 1);
+      const double fu = u - a, fv = v - b;
+      const uint8_t* p00 = src + size_t(b) * pitch + size_t(a) * 4;
+      const uint8_t* p10 = src + size_t(b) * pitch + size_t(a1) * 4;
+      const uint8_t* p01 = src + size_t(b1) * pitch + size_t(a) * 4;
+      const uint8_t* p11 = src + size_t(b1) * pitch + size_t(a1) * 4;
+      for (int c = 0; c < 4; ++c)
+        out[c] = (p00[c] * (1 - fu) + p10[c] * fu) * (1 - fv) + (p01[c] * (1 - fu) + p11[c] * fu) * fv;
+    };
+    for (int y = iy0; y < iy1; ++y) {
+      uint8_t* row = bits + size_t(y) * ow * 4;
+      const double py = y + 0.5 - y0;
+      for (int x = ix0; x < ix1; ++x) {
+        const double px = x + 0.5 - x0;
+        // signed distance to the rounded rectangle edge (negative inside)
+        const double qx = std::max(std::fabs(px - dw / 2) - (dw / 2 - r), 0.0);
+        const double qy = std::max(std::fabs(py - dh / 2) - (dh / 2 - r), 0.0);
+        const double inner = std::min(std::max(std::fabs(px - dw / 2) - (dw / 2 - r), std::fabs(py - dh / 2) - (dh / 2 - r)), 0.0);
+        const double d = std::sqrt(qx * qx + qy * qy) + inner - r;
+        const double cov = std::clamp(0.5 - d, 0.0, 1.0);
+        if (cov <= 0) continue;
+        double c[4];
+        if (bw > 0 && d > -bw) {
+          c[0] = br; c[1] = bg; c[2] = brr; c[3] = 255;
+        } else {
+          sample(px / dw * sw - 0.5, py / dh * sh - 0.5, c);
+          if (!srcAlpha) c[3] = 255;
+        }
+        const double a = c[3] / 255 * cov * opacity;
+        uint8_t* o = row + size_t(x) * 4;
+        for (int k = 0; k < 3; ++k) o[k] = uint8_t(std::clamp(o[k] + (c[k] - o[k]) * a, 0.0, 255.0));
+      }
+    }
+  }
 
   // transition: blend surface 1 (outgoing) and 2 (incoming) into surface 0. p = eased progress 0..1
   void Composite(const std::string& type, double p) {
@@ -1046,6 +1168,78 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     else { Log("Export: can't read audio from %s", Utf8(a.src).c_str()); audioIn.push_back(nullptr); }
   }
 
+  // ---- V2 / V3 overlays ----
+  struct OvState {
+    std::unique_ptr<VSource> v;
+    std::unique_ptr<AudioIn> a;
+    std::vector<uint8_t> img;
+    UINT iw = 0, ih = 0;
+    bool opened = false, closed = false, ok = false;
+  };
+  std::vector<OvState> ovs(s.overlays.size());
+  auto openOv = [&](size_t k) -> bool {
+    auto& o = ovs[k];
+    const auto& x = s.overlays[k];
+    if (o.opened) return o.ok && !o.closed;
+    o.opened = true;
+    if (x.image) o.ok = LoadImageBGRA(x.src, o.iw, o.ih, o.img);
+    else {
+      o.v = std::make_unique<VSource>();
+      o.ok = o.v->Open(x.src, x.from);
+      if (o.ok && !o.v->audio.empty() && !x.mute) {
+        o.a = std::make_unique<AudioIn>();
+        if (!o.a->Open(x.src, x.from, o.v->audio[0])) o.a.reset();
+      }
+    }
+    if (!o.ok) Log("Export: can't open overlay %s", Utf8(x.src).c_str());
+    return o.ok;
+  };
+  auto ovFade = [&](const Overlay& x, double lt) {
+    double g = 1;
+    if (x.fadeIn > 0 && lt < x.fadeIn) g = std::min(g, lt / x.fadeIn);
+    if (x.fadeOut > 0 && x.dur - lt < x.fadeOut) g = std::min(g, std::max(0.0, (x.dur - lt) / x.fadeOut));
+    return std::clamp(g, 0.0, 1.0);
+  };
+  auto drawOverlays = [&](double t) {
+    for (size_t k = 0; k < s.overlays.size(); ++k) {
+      const auto& x = s.overlays[k];
+      auto& o = ovs[k];
+      if (t < x.at || t >= x.at + x.dur) {
+        if (o.opened && !o.closed && t >= x.at + x.dur) { o.v.reset(); o.a.reset(); o.img.clear(); o.closed = true; }
+        continue;
+      }
+      if (!openOv(k)) continue;
+      const double lt = t - x.at, op = x.opacity * ovFade(x, lt);
+      const double dw = x.w * ow;
+      if (x.image) {
+        const double dh = dw * o.ih / o.iw, sh = std::min(dw, dh);
+        painter.Overlay(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, x.x * ow, x.y * oh, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
+        continue;
+      }
+      IMFSample* smp = o.v->At(LONGLONG((x.from + lt) * 1e7));
+      if (!smp) continue;
+      com_ptr<IMFMediaBuffer> buf;
+      if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
+      BYTE* scan0 = nullptr;
+      LONG pitch = 0;
+      auto b2 = buf.try_as<IMF2DBuffer>();
+      BYTE* raw = nullptr;
+      bool l2 = false;
+      if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) l2 = true;
+      else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(o.v->w * 4); }
+      else continue;
+      if (pitch > 0) {
+        const double dh = dw * o.v->h / o.v->w, sh = std::min(dw, dh);
+        painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, x.x * ow, x.y * oh, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
+      }
+      if (l2) b2->Unlock2D(); else buf->Unlock();
+    }
+  };
+  // ducking state (follows the game + voice bus, pulls the music bus down)
+  float duckEnv = 0, duckGain = 1;
+  const float duckAtk = 1 - std::exp(-1.f / (0.005f * kRate)), duckRel = std::exp(-1.f / (0.35f * kRate));
+  const float duckDown = 1 - std::exp(-1.f / (0.08f * kRate)), duckUp = 1 - std::exp(-1.f / (0.45f * kRate));
+
   auto openTrack = [&](Track& t) -> bool {
     if (t.opened) return !t.closed && t.v;
     t.opened = true;
@@ -1079,6 +1273,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (type.rfind("dip", 0) == 0) return incoming ? std::max(0.0, 2 * p - 1) : std::max(0.0, 1 - 2 * p);
       return incoming ? std::sin(p * 1.5707963) : std::cos(p * 1.5707963);  // equal-power crossfade
     };
+    if (s.cutFade > 0) {  // soften plain cuts so they don't pop
+      if (i > 0 && tr[i - 1].trDur <= 0 && lt < s.cutFade) g *= lt / s.cutFade;
+      if (i + 1 < tr.size() && t.trDur <= 0 && t.dur - lt < s.cutFade) g *= std::max(0.0, (t.dur - lt) / s.cutFade);
+    }
     if (i > 0 && tr[i - 1].trDur > 0 && lt < tr[i - 1].trDur) g *= curve(tr[i - 1].g->trType, lt / tr[i - 1].trDur, true);
     if (t.trDur > 0 && lt > t.dur - t.trDur) g *= curve(t.g->trType, (lt - (t.dur - t.trDur)) / t.trDur, false);
     return g;
@@ -1117,8 +1315,25 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         for (auto& in : t.a)
           if (in) in->Drop(int64_t(t.map.Src(std::max(0.0, w1 - t.at)) * in->rate) - 64);
       }
-      // music / extra audio (kept apart so it can skip the whole-video fade)
-      std::vector<float> mus(n * 2, 0.f);
+      // overlay video sound joins the game bus
+      for (size_t k = 0; k < s.overlays.size(); ++k) {
+        const auto& x = s.overlays[k];
+        if (x.image || x.mute || x.at >= w1 || x.at + x.dur <= w0) continue;
+        if (!openOv(k) || !ovs[k].a) continue;
+        auto& in = ovs[k].a;
+        for (size_t i = 0; i < n; ++i) {
+          const double lt = w0 + double(i) / kRate - x.at;
+          if (lt < 0 || lt >= x.dur) continue;
+          float l, r2;
+          in->At(x.from + lt, l, r2);
+          const double g = x.vol * ovFade(x, lt) * s.gameVol;
+          out[i * 2] += float(l * g);
+          out[i * 2 + 1] += float(r2 * g);
+        }
+        in->Drop(int64_t((x.from + std::max(0.0, w1 - x.at)) * in->rate) - 64);
+      }
+      // music and sound effects (kept apart so they can skip the whole-video fade / ducking)
+      std::vector<float> mus(n * 2, 0.f), sfx(n * 2, 0.f);
       for (size_t k = 0; k < s.audio.size(); ++k) {
         auto& a = s.audio[k];
         auto& in = audioIn[k];
@@ -1133,15 +1348,23 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (a.fadeOut > 0 && a.dur - tl < a.fadeOut) gain *= std::max(0.0, (a.dur - tl) / a.fadeOut);
           float l, r2;
           in->At(a.from + tl, l, r2);
-          mus[i * 2] += float(l * gain);
-          mus[i * 2 + 1] += float(r2 * gain);
+          auto& bus = a.sfx ? sfx : mus;
+          gain *= a.sfx ? s.sfxVol : s.musicVol;
+          bus[i * 2] += float(l * gain);
+          bus[i * 2 + 1] += float(r2 * gain);
         }
         in->Drop(int64_t((a.from + (ov1 - a.at)) * in->rate) - 64);
       }
       for (size_t i = 0; i < n; ++i) {
         const float gf = float(1 - globalFade(w0 + double(i) / kRate)), gm = s.fadeMusic ? gf : 1.f;
-        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm;
-        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm;
+        if (s.duck) {
+          const float lvl = std::max(std::fabs(out[i * 2]), std::fabs(out[i * 2 + 1])) / 32768.f;
+          duckEnv = lvl > duckEnv ? duckEnv + (lvl - duckEnv) * duckAtk : duckEnv * duckRel;
+          const float target = duckEnv > 0.02f ? float(s.duckLevel) : 1.f;
+          duckGain += (target - duckGain) * (target < duckGain ? duckDown : duckUp);
+        }
+        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf;
+        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf;
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); ++i) pcm[i] = int16_t(std::clamp(out[i], -32768.f, 32767.f));
@@ -1213,11 +1436,12 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (p > 0.5) { shown = b; shownSrc = srcB; } else shownSrc = srcA;
     }
     painter.Use(0);
-    painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));
+    drawOverlays(t);
     painter.Text(s.text, s.textPos);
     for (auto& tt : s.titles)
       if (t >= tt.start && t < tt.end) painter.DrawTitle(tt);
     if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc);
+    painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything
 
     com_ptr<IMFMediaBuffer> ob;
     com_ptr<IMFSample> os;
@@ -1244,6 +1468,135 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 }
 
 }  // namespace
+
+// ---------------- waveforms ----------------
+// Peaks for the timeline: one byte per 1/50 s (1/10 s for long files) per audio stream, base64 in a JSON
+// cached at %APPDATA%\EZGGClipper\peaks\<name>_<bytes>.json. Built on a background thread.
+namespace {
+std::wstring PeaksPath(const std::wstring& media) {
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!GetFileAttributesExW(media.c_str(), GetFileExInfoStandard, &fa)) return {};
+  const uint64_t size = (uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+  std::wstring stem = media.substr(media.find_last_of(L"\\/") + 1);
+  stem = stem.substr(0, stem.find_last_of(L'.'));
+  std::wstring dir = AppDataDir() + L"\\peaks";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\" + stem + L"_" + std::to_wstring(size) + L".json";
+}
+std::string B64(const std::vector<uint8_t>& d) {
+  static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string o;
+  o.reserve((d.size() + 2) / 3 * 4);
+  for (size_t i = 0; i < d.size(); i += 3) {
+    const uint32_t v = (uint32_t(d[i]) << 16) | (i + 1 < d.size() ? uint32_t(d[i + 1]) << 8 : 0) | (i + 2 < d.size() ? d[i + 2] : 0);
+    o += t[(v >> 18) & 63];
+    o += t[(v >> 12) & 63];
+    o += i + 1 < d.size() ? t[(v >> 6) & 63] : '=';
+    o += i + 2 < d.size() ? t[v & 63] : '=';
+  }
+  return o;
+}
+bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
+  com_ptr<IMFSourceReader> r;
+  if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, r.put()))) return false;
+  std::vector<DWORD> streams;
+  for (DWORD i = 0;; ++i) {
+    com_ptr<IMFMediaType> nt;
+    HRESULT hr = r->GetNativeMediaType(i, 0, nt.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) break;
+    if (FAILED(hr)) continue;
+    GUID major{};
+    nt->GetGUID(MF_MT_MAJOR_TYPE, &major);
+    if (major == MFMediaType_Audio) streams.push_back(i);
+  }
+  PROPVARIANT dv;
+  double dur = 0;
+  if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &dv))) {
+    dur = double(dv.uhVal.QuadPart) / 1e7;
+    PropVariantClear(&dv);
+  }
+  r = nullptr;
+  const int rate = dur > 1200 ? 10 : 50;
+  std::string json = "{\"ok\":true,\"rate\":" + std::to_string(rate) + ",\"dur\":" + std::to_string(dur) + ",\"streams\":[";
+  for (size_t k = 0; k < streams.size(); ++k) {
+    AudioIn in;
+    std::vector<uint8_t> pk;
+    if (in.Open(media, 0, streams[k])) {
+      const int64_t per = std::max<int64_t>(1, in.rate / rate);
+      int64_t done = 0;
+      for (;;) {
+        in.Ensure(done + in.rate);  // ~1 s at a time
+        if (in.base < 0) break;
+        const int64_t have = in.base + int64_t(in.buf.size() / 2);
+        while (done + per <= have || (in.eof && done < have)) {
+          float m = 0;
+          for (int64_t f = done; f < std::min(have, done + per); ++f) {
+            if (f < in.base) continue;
+            const size_t j = size_t(f - in.base) * 2;
+            m = std::max(m, std::max(std::fabs(in.buf[j]), std::fabs(in.buf[j + 1])));
+          }
+          pk.push_back(uint8_t(std::min(255.0, std::sqrt(m / 32768.0) * 255)));
+          done += per;
+        }
+        in.Drop(done);
+        if (in.eof) break;
+      }
+    }
+    json += (k ? ",\"" : "\"") + B64(pk) + "\"";
+  }
+  json += "]}";
+  FILE* f = _wfopen(out.c_str(), L"wb");
+  if (!f) return false;
+  fwrite(json.data(), 1, json.size(), f);
+  fclose(f);
+  return true;
+}
+std::mutex g_peakM;
+std::deque<std::wstring> g_peakQ;
+std::set<std::wstring> g_peakBusy;
+bool g_peakThread = false;
+}  // namespace
+
+std::string PeaksRequest(const std::wstring& media) {
+  const std::wstring path = PeaksPath(media);
+  if (path.empty()) return "{\"ok\":false,\"error\":\"missing\"}";
+  {
+    std::lock_guard lk(g_peakM);
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0)
+      return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";  // the app reads the file itself
+  }
+  std::lock_guard lk(g_peakM);
+  if (!g_peakBusy.count(path)) {
+    g_peakBusy.insert(path);
+    g_peakQ.push_back(media);
+    if (!g_peakThread) {
+      g_peakThread = true;
+      std::thread([] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        for (;;) {
+          std::wstring m;
+          {
+            std::lock_guard lk2(g_peakM);
+            if (g_peakQ.empty()) { g_peakThread = false; break; }
+            m = g_peakQ.front();
+            g_peakQ.pop_front();
+          }
+          const std::wstring out = PeaksPath(m);
+          if (!out.empty() && !BuildPeaks(m, out)) {
+            FILE* f = _wfopen(out.c_str(), L"wb");  // remember "no audio" so we don't retry forever
+            if (f) { fputs("{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
+          }
+          std::lock_guard lk2(g_peakM);
+          g_peakBusy.erase(out);
+        }
+        CoUninitialize();
+      }).detach();
+    }
+  }
+  return "{\"ok\":false,\"pending\":true}";
+}
 
 // ---------------- thumbnails ----------------
 std::wstring ThumbPath(const std::wstring& mp4) {

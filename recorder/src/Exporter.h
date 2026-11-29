@@ -18,6 +18,9 @@
 // Small JPEG preview for the clip library: %APPDATA%\EZGGClipper\thumbs\<name>_<bytes>.jpg
 std::wstring ThumbPath(const std::wstring& mp4);
 bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg);
+// Waveform peaks for the editor timeline. Returns {"ok":true,"file":"...json"}, or {"ok":false,"pending":true}
+// while it's being built in the background (ask again in a moment).
+std::string PeaksRequest(const std::wstring& media);
 
 class Exporter {
  public:
