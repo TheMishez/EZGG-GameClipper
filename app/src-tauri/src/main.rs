@@ -46,7 +46,7 @@ fn default_settings() -> Value {
             "fps": 60, "outputHeight": 0, "keyframeSec": 1, "monitor": 0, "captureCursor": false
         },
         "audio": {
-            "desktop": true, "mic": false, "bitrateKbps": 160,
+            "desktop": true, "mic": true, "bitrateKbps": 160,
             "outputDevice": "", "inputDevice": "", "micMode": "mix",
             "desktopVolume": 100, "micVolume": 100,
             "gameAudioSource": "all", "excludeApp": "spotify.exe",
@@ -778,6 +778,33 @@ fn install_cs2(port: u16) -> Result<String, String> {
 
 fn main() {
     tauri::Builder::default()
+        // only one copy of the app: opening it again just brings the open window to the front
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        // keep the window on one screen: if it's bigger than the monitor it lands on, shrink it to fit
+        .on_window_event(|w, ev| {
+            if let tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. } = ev {
+                if w.is_maximized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false) { return; }
+                if let (Ok(Some(m)), Ok(size)) = (w.current_monitor(), w.outer_size()) {
+                    let area = m.work_area();
+                    let (mw, mh) = (area.size.width, area.size.height);
+                    if size.width > mw + 8 || size.height > mh + 8 {
+                        let nw = size.width.min(mw * 9 / 10);
+                        let nh = size.height.min(mh * 9 / 10);
+                        let _ = w.set_size(tauri::PhysicalSize::new(nw, nh));
+                        let _ = w.set_position(tauri::PhysicalPosition::new(
+                            area.position.x + ((mw - nw) / 2) as i32,
+                            area.position.y + ((mh - nh) / 2) as i32,
+                        ));
+                    }
+                }
+            }
+        })
         .setup(|app| {
             // make sure the recorder is running whenever the UI opens
             if pipe_cmd("status").is_err() {

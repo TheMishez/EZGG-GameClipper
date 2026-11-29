@@ -28,7 +28,7 @@ struct ExtraOutput {
 
 struct AudioSettings {
   bool desktop = true;   // track 1: game / system audio
-  bool mic = false;      // track 2: microphone (separate track)
+  bool mic = true;       // track 2: microphone (separate track)
   uint32_t bitrateKbps = 160;
   std::wstring outputDevice;  // endpoint id to record from; empty = Windows default
   std::wstring inputDevice;   // mic endpoint id; empty = Windows default
