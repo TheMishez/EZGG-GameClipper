@@ -401,6 +401,7 @@ const PAGES = [
           "Connecting to chat… (it works while the recorder runs, live or not)" },
         { k: "streamer.channel", type: "text", label: "Twitch channel", placeholder: "yourname", show: () => get("streamer.enabled"),
           desc: "Just your channel name. Chat is read like a viewer who isn't logged in, so no password or account link is needed." },
+        { type: "custom", render: twoPcInfo },
       ] },
       { title: "Clip while you stream", show: () => get("streamer.enabled"), desc: "Saved like any clip, a few seconds after the moment so the reactions are in it.", rows: [
         { k: "streamer.liveClips", type: "toggle", label: "Live clips" },
@@ -413,7 +414,7 @@ const PAGES = [
         { k: "streamer.words", type: "text", label: "Hype word list", show: () => get("streamer.liveClips") && get("streamer.hypeWords"), desc: "Comma separated. Emotes work too." },
         { k: "streamer.chatSens", type: "seg", label: "Chat sensitivity", show: () => get("streamer.liveClips") && (get("streamer.chatSpikes") || get("streamer.hypeWords")),
           options: [[1, "Low"], [2, "Normal"], [3, "High"]] },
-        { k: "streamer.micSpikes", type: "toggle", label: "You shout or laugh", desc: "Clips when your mic gets much louder than you normally talk.", show: () => get("streamer.liveClips") },
+        { k: "streamer.micSpikes", type: "toggle", label: "You shout or laugh", desc: "Clips when your mic gets much louder than you normally talk. Your mic must be plugged into this PC.", show: () => get("streamer.liveClips") },
         { k: "streamer.micSens", type: "seg", label: "Mic sensitivity", show: () => get("streamer.liveClips") && get("streamer.micSpikes"),
           options: [[1, "Low"], [2, "Normal"], [3, "High"]] },
         { k: "streamer.cooldownSec", type: "select", label: "Time between clips", show: () => get("streamer.liveClips"),
@@ -684,6 +685,23 @@ function monitorPicker() {
   draw();
   rec("monitors").then((m) => { monitors = m; draw(); }).catch(() => {});
   return h("div", { class: "row block", style: "position:relative" }, h("div", { style: "position:relative;width:600px;margin:0 auto" }, box));
+}
+
+// "Two-PC setup?" explainer on the Streaming page
+function twoPcInfo() {
+  const li = (b, t) => h("li", {}, h("b", {}, b), " " + t);
+  return h("details", { class: "row block info-box" },
+    h("summary", {}, h("span", { class: "info-i" }, "i"), h("b", {}, "Using a two-PC setup (gaming PC + streaming PC)?"), h("span", { class: "muted small" }, "How to set it up")),
+    h("div", { class: "info-body" },
+      h("p", {}, "Install the clipper on your ", h("b", {}, "gaming PC"), ". It records the game itself, so clips are full quality and CS2 kills and your hotkeys keep working. Chat is read over the internet, so it doesn't matter which PC sends the stream."),
+      h("ol", {},
+        li("Gaming PC:", "turn on Streamer mode, type your channel, turn on Live clips, and pick “Save moments as they happen” for highlights."),
+        li("Mic:", "“You shout or laugh” only works if your mic is plugged into the gaming PC. If it goes into the streaming PC (or a GoXLR there), leave it off. Chat clips still work."),
+        li("Webcam:", "webcam recording only works if the camera is on the gaming PC. Usually it's on the streaming PC, so leave it off."),
+        li("Want clips that look like your stream?", "Pick “From my Twitch VOD”. Those clips are what viewers saw, cam, alerts and overlays included. This works on either PC, because it doesn't need the game there."),
+      ),
+      h("p", { class: "muted small" }, "Don't turn on “From my Twitch VOD” on both PCs, or every highlight is made twice. On a streaming PC with no game, only “From my Twitch VOD” and “Scan a video” do anything."),
+    ));
 }
 
 // Highlights from a Twitch VOD, on demand (latest past broadcast, or a pasted link)
@@ -1680,6 +1698,7 @@ const WHATS_NEW = [
     "Stream highlights: the best moments of your stream are saved as clips when you close the game. It saves moments as they happen, so it needs very little disk space (or record the whole stream, your choice)",
     "Scan a video: pick any stream or OBS recording and get its best moments as clips",
     "Highlights from your Twitch VOD: chat replay + sound pick the best moments, and only those get downloaded",
+    "Two-PC setup? Settings → Streaming explains what to turn on, and on which PC",
     "New “Stream clips” filter in the library",
   ]],
   ["0.1.90", [
