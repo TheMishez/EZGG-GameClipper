@@ -191,3 +191,9 @@ Every push builds on GitHub Actions. Pushes to `main` publish a release with the
 - **Clips:** `Videos\EZGG Clips` (exports in `Exports` inside it; you can change the folder in Settings)
 
 HEVC clips need the free *HEVC Video Extensions* from the Microsoft Store to play inside the app.
+
+## License
+
+Copyright © 2026 EZGGco. All rights reserved.
+
+You're welcome to read the code and to fork it. If you share a fork, say clearly that it's **a fork of EZGG Game Clipper by EZGGco** and link back here, keep the [LICENSE](LICENSE) file, and don't present it as the official app. See [LICENSE](LICENSE) for the full terms.
