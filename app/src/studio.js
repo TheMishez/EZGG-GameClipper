@@ -18,11 +18,18 @@ const ST_PRESETS = {
 };
 const ST_CANVAS = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1 };
 const ST_TITLES = [
-  { label: "Title", text: "MY TITLE", pos: "center", size: 10, style: "outline", color: "#ffffff" },
-  { label: "Caption", text: "Caption text", pos: "bottom", size: 6, style: "box", color: "#ffffff" },
-  { label: "Top banner", text: "ACE ON MIRAGE", pos: "top", size: 7, style: "outline", color: "#fece12" },
-  { label: "Big hype", text: "NO WAY", pos: "center", size: 16, style: "outline", color: "#ff3b3b" },
+  { label: "Title", text: "MY TITLE", pos: "center", size: 10, style: "outline", color: "#ffffff", animIn: "pop", animOut: "fade" },
+  { label: "Caption", text: "Caption text", pos: "bottom", size: 6, style: "box", color: "#ffffff", animIn: "fade", animOut: "fade" },
+  { label: "Top banner", text: "ACE ON MIRAGE", pos: "top", size: 7, style: "outline", color: "#fece12", font: "Impact", bold: false, animIn: "slide_up", animOut: "fade" },
+  { label: "Big hype", text: "NO WAY", pos: "center", size: 16, style: "outline", color: "#ff3b3b", font: "Impact", bold: false, animIn: "bounce", animOut: "pop" },
+  { label: "Lower third", text: "Mishez · 3K on B site", pos: "custom", x: 0.27, y: 0.84, size: 5, style: "box", color: "#ffffff", boxColor: "#fece12", boxAlpha: 0.85, animIn: "slide_left", animOut: "fade" },
+  { label: "Typewriter", text: "when the AWP hits different…", pos: "bottom", size: 6, style: "shadow", color: "#ffffff", font: "Consolas", animIn: "typewriter", animOut: "fade" },
+  { label: "Kill feed", text: "You  ▸  Enemy", pos: "top", size: 5, style: "killfeed", color: "#ffffff", animIn: "slide_left", animOut: "fade", dur: 4 },
+  { label: "End card", text: "THANKS FOR WATCHING\nSubscribe for more clips", pos: "center", size: 8, style: "card", color: "#ffffff", boxAlpha: 0.75, animIn: "fade", animOut: "none", dur: 4, atEnd: true },
 ];
+const ST_FONTS = ["Segoe UI", "Impact", "Arial Black", "Bahnschrift", "Trebuchet MS", "Verdana", "Georgia", "Consolas", "Comic Sans MS", "Segoe Script"];
+const ST_ANIM_IN = [["none", "None"], ["fade", "Fade"], ["pop", "Pop"], ["slide_up", "Slide up"], ["slide_left", "Slide in"], ["bounce", "Bounce"], ["typewriter", "Typewriter"]];
+const ST_ANIM_OUT = [["none", "None"], ["fade", "Fade"], ["slide_down", "Slide down"], ["pop", "Pop"]];
 
 let st = null; // studio project
 const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "" };
@@ -110,8 +117,9 @@ function stMigrate(p) {
   p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults();
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
   for (const m of p.music) m.track ??= "music";
-  for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; }
-  p.v = 3;
+  for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; stClipDefaults(c); }
+  for (const t of p.titles) { t.font ??= "Segoe UI"; t.bold ??= true; t.animIn ??= "none"; t.animOut ??= "none"; t.outline ??= "#000000"; t.outlineW ??= 1; t.boxColor ??= "#000000"; t.boxAlpha ??= 0.6; t.x ??= 0.5; t.y ??= 0.5; }
+  p.v = 4;
   return p;
 }
 // effective bus level 0..2 (solo / mute aware)
@@ -141,7 +149,8 @@ function probeDur(src, kind = "video") {
   });
 }
 function mkClip(src, name, dur, inT = 0, outT = null) {
-  return { id: uid(), src, name, dur, in: inT, out: outT ?? dur, speed: 1, vol: 100, mute: false, zoom: 1, panX: 0.5, panY: 0.5, bright: 1, contrast: 1, sat: 1, fadeIn: 0, fadeOut: 0, fadeColor: "black", ramp: [], tr: null };
+  return { id: uid(), src, name, dur, in: inT, out: outT ?? dur, speed: 1, vol: 100, mute: false, zoom: 1, panX: 0.5, panY: 0.5, bright: 1, contrast: 1, sat: 1, fadeIn: 0, fadeOut: 0, fadeColor: "black", ramp: [], tr: null,
+    color: { ...ST_GRADE0 }, fx: { ...ST_FX0 }, kills: (clips.find((x) => x.path === src)?.events || []).filter((e) => e.type === "kill").map((e) => e.t) };
 }
 
 // ---------------- tabs (Simple | Studio) ----------------
@@ -213,7 +222,7 @@ function renderStudio(view) {
           h("div", { class: "st-stage", id: "stStage" },
             h("canvas", { id: "stBg", width: 48, height: 48 }),
             ...[0, 1].map((k) => h("div", { class: "st-clipbox hidden", id: "stBox" + k },
-              h("video", { id: "stVid" + k, preload: "auto", playsinline: true }), h("div", { class: "st-fade", id: "stCFade" + k }))),
+              h("video", { id: "stVid" + k, preload: "auto", playsinline: true }), h("div", { class: "st-vig", id: "stVig" + k }), h("div", { class: "st-fade", id: "stFl" + k }), h("div", { class: "st-fade", id: "stCFade" + k }))),
             h("div", { class: "st-fade", id: "stDip" }),
             h("div", { class: "st-ovs", id: "stOvs" }),
             h("div", { class: "st-fade", id: "stGFade" }),
@@ -235,6 +244,14 @@ function renderStudio(view) {
       h("div", { class: "st-insp", id: "stInsp" })),
     h("div", { class: "st-tl", id: "stTl" })));
 
+  if (!$("#stSvgDefs")) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.id = "stSvgDefs";
+    svg.setAttribute("width", "0"); svg.setAttribute("height", "0");
+    svg.style.position = "absolute";
+    svg.innerHTML = `<defs><filter id="stF0" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"></filter><filter id="stF1" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"></filter></defs>`;
+    document.body.append(svg);
+  }
   for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stPaint(); });
   const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
   stUi.ov = ov;
@@ -305,11 +322,18 @@ function stRenderBin() {
     if (used.length) list.append(h("h4", {}, "In this project"));
     for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", {}, "♪ " + m.name), h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t) }, "+")));
   } else {
-    list.append(h("p", { class: "muted small" }, "Adds a text clip at the playhead. Edit it on the right."));
-    for (const p of ST_TITLES)
+    list.append(h("p", { class: "muted small" }, "Adds text at the playhead (the end card goes at the end). Edit it on the right, or drag it around in the preview."));
+    for (const p of ST_TITLES) {
+      const sty = p.style === "box" ? `background:${p.boxColor || "#000"}${p.boxColor ? "" : "99"};padding:2px 8px;color:${p.boxColor ? "#000" : p.color}` :
+        p.style === "killfeed" ? "background:rgba(0,0,0,.6);border:1.5px solid #eb3232;padding:2px 8px;font-size:12px" :
+        p.style === "card" ? "background:#000c;padding:6px 10px;font-size:11px" :
+        p.style === "shadow" ? "text-shadow:2px 2px 0 #000" : "-webkit-text-stroke:1px #000;paint-order:stroke fill";
       list.append(h("div", { class: "st-tpl", onclick: () => stAddTitle(p) },
-        h("span", { style: `color:${p.color};font-size:${Math.min(22, 8 + p.size)}px;` + (p.style === "box" ? "background:rgba(0,0,0,.6);padding:2px 8px" : "-webkit-text-stroke:1px #000;paint-order:stroke fill") }, p.text),
+        h("span", { style: `color:${p.color};font-family:'${p.font || "Segoe UI"}';font-size:${Math.min(20, 8 + p.size)}px;white-space:pre-line;text-align:center;` + sty }, p.text.split("\n")[0]),
         h("small", {}, p.label)));
+    }
+    list.append(h("button", { class: "btn ghost small", onclick: stAutoKillfeed }, "⚡ Kill feed for every kill"),
+      h("p", { class: "muted small" }, "Uses the kills CS2 auto-clipping recorded in your clips."));
   }
 }
 async function stAddClip(src, name, at = null) {
@@ -344,9 +368,33 @@ async function stAddOverlay(src, name, kind, layer, at) {
   stUi.sel = { kind: "ov", id: o.id };
   stChanged(true);
 }
+// one kill-feed line per recorded kill on the timeline
+function stAutoKillfeed() {
+  const L = stTimes();
+  let n = 0;
+  stPush();
+  st.clips.forEach((c, i) => {
+    stClipDefaults(c);
+    const m = cMap(c);
+    for (const k of c.kills) {
+      if (k < c.in || k > c.out) continue;
+      const at = L.start[i] + m.out(k);
+      if (st.titles.some((x) => x.style === "killfeed" && Math.abs(x.at - at) < 0.05)) continue;
+      st.titles.push({ id: uid(), text: "You  ▸  Enemy", at, dur: 4, pos: "top", size: 5, color: "#ffffff", style: "killfeed", font: "Segoe UI", bold: true, x: 0.5, y: 0.5,
+        outline: "#000000", outlineW: 1, boxColor: "#000000", boxAlpha: 0.6, animIn: "slide_left", animOut: "fade" });
+      n++;
+    }
+  });
+  if (!n) { stUi.undo.pop(); return toast("No kills found in these clips (they come from CS2 auto-clipping)", 4000); }
+  stChanged(true);
+  toast(`Added ${n} kill-feed line(s). Click one to change the names.`, 3000);
+}
 function stAddTitle(p) {
   stPush();
-  const t = { id: uid(), text: p.text, at: stUi.t, dur: 3, pos: p.pos, size: p.size, color: p.color, style: p.style };
+  const dur = p.dur || 3, total = stTotal();
+  const t = { id: uid(), text: p.text, at: p.atEnd && total > dur ? total - dur : stUi.t, dur, pos: p.pos, size: p.size, color: p.color, style: p.style,
+    font: p.font || "Segoe UI", bold: p.bold ?? true, x: p.x ?? 0.5, y: p.y ?? 0.5, outline: "#000000", outlineW: 1, boxColor: p.boxColor || "#000000", boxAlpha: p.boxAlpha ?? 0.6,
+    animIn: p.animIn || "none", animOut: p.animOut || "none" };
   st.titles.push(t);
   stUi.sel = { kind: "title", id: t.id };
   stChanged(true);
@@ -467,27 +515,38 @@ function stRenderInspector() {
         stSlider("Left/right", 0, 1, 0.01, () => c.panX, (v) => (c.panX = v), (v) => Math.round(v * 100) + "%"),
         stSlider("Up/down", 0, 1, 0.01, () => c.panY, (v) => (c.panY = v), (v) => Math.round(v * 100) + "%"),
         h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
-      panel("Color",
-        stSlider("Bright", 0.5, 1.5, 0.01, () => c.bright, (v) => (c.bright = v), (v) => Math.round(v * 100) + "%"),
-        stSlider("Contrast", 0.5, 1.5, 0.01, () => c.contrast, (v) => (c.contrast = v), (v) => Math.round(v * 100) + "%"),
-        stSlider("Saturation", 0, 2, 0.01, () => c.sat, (v) => (c.sat = v), (v) => Math.round(v * 100) + "%"),
-        h("div", { class: "st-row" },
-          h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(c, { bright: 1.05, contrast: 1.15, sat: 1.35 }); stChanged(true); } }, "Vivid"),
-          h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(c, { bright: 1, contrast: 1.2, sat: 0 }); stChanged(true); } }, "B&W"),
-          h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(c, { bright: 1, contrast: 1, sat: 1 }); stChanged(true); } }, "Reset"))));
+      stColorPanel(c),
+      stFxPanel(c));
   } else if (kind === "title") {
     const t = it;
+    const colorRow = (label, get, put) => h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, label),
+      ...["#ffffff", "#fece12", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
+        h("button", { class: "st-swatch" + (get() === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); put(col); stChanged(true); } })),
+      h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
+    const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
     box.append(panel("Text",
       h("textarea", { rows: 3, onfocus: stPush, oninput: (e) => { t.text = e.target.value; stDrawTimeline(); stPaint(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } }, t.text),
-      stSegBtns([["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"]], t.pos, (v) => (t.pos = v)),
-      stSegBtns([["outline", "Outline"], ["box", "Box"]], t.style, (v) => (t.style = v)),
-      stSlider("Size", 3, 22, 0.5, () => t.size, (v) => (t.size = v), (v) => v + "%"),
-      h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Color"),
-        ...["#ffffff", "#fece12", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
-          h("button", { class: "st-swatch" + (t.color === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); t.color = col; stChanged(true); } })),
-        h("input", { type: "color", value: t.color, onchange: (e) => { stPush(); t.color = e.target.value; stChanged(true); } })),
-      h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(t.at)), h("span", {}, "Length"), h("b", {}, fmtT(t.dur))),
-      h("p", { class: "muted small" }, "Drag the text block on the timeline to move it; drag its edges to change how long it shows.")));
+      t.style === "killfeed" ? h("p", { class: "muted small" }, "Tip: write it like  Mishez  ▸  AK-47  ▸  enemy. Several kill-feed lines on screen stack up like in game.") : null,
+      h("span", { class: "muted small" }, "Style"),
+      stSegBtns([["outline", "Outline"], ["shadow", "Shadow"], ["box", "Box"], ["plain", "Plain"]], t.style, (v) => (t.style = v)),
+      stSegBtns([["killfeed", "Kill feed"], ["card", "End card"]], t.style, (v) => (t.style = v)),
+      h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "Font"),
+        sel(ST_FONTS.map((f) => [f, f]), t.font, (v) => (t.font = v)),
+        h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: t.bold, onchange: (e) => { stPush(); t.bold = e.target.checked; stChanged(true); } }), h("span", {}, "Bold"))),
+      stSlider("Size", 2, 25, 0.5, () => t.size, (v) => (t.size = v), (v) => v + "%"),
+      colorRow("Text", () => t.color, (v) => (t.color = v)),
+      t.style === "outline" || t.style === "card" ? colorRow("Outline", () => t.outline, (v) => (t.outline = v)) : null,
+      t.style === "outline" || t.style === "card" ? stSlider("Thickness", 0, 4, 0.1, () => t.outlineW, (v) => (t.outlineW = v), (v) => v.toFixed(1) + "×") : null,
+      t.style === "box" || t.style === "card" ? colorRow(t.style === "card" ? "Backdrop" : "Box", () => t.boxColor, (v) => (t.boxColor = v)) : null,
+      t.style === "box" || t.style === "card" ? stSlider("Opacity", 0, 1, 0.01, () => t.boxAlpha, (v) => (t.boxAlpha = v), (v) => Math.round(v * 100) + "%") : null),
+      panel("Position & motion",
+        t.style === "killfeed" || t.style === "card" ? h("p", { class: "muted small" }, t.style === "card" ? "End cards are centred and darken the whole picture." : "Kill-feed lines sit top-right like in CS2.") :
+          stSegBtns([["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"], ["custom", "Free"]], t.pos, (v) => (t.pos = v)),
+        t.pos === "custom" && t.style !== "killfeed" && t.style !== "card" ? h("p", { class: "muted small" }, "Drag the text in the preview to place it.") : null,
+        h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "In"), sel(ST_ANIM_IN, t.animIn, (v) => (t.animIn = v)),
+          h("span", { class: "muted small" }, "Out"), sel(ST_ANIM_OUT, t.animOut, (v) => (t.animOut = v))),
+        h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(t.at)), h("span", {}, "Length"), h("b", {}, fmtT(t.dur))),
+        h("p", { class: "muted small" }, "Drag the text block on the timeline to move it; drag its edges to change how long it shows.")));
   } else {
     const m = it;
     box.append(panel((m.track === "sfx" ? "Sound effect · " : "Music · ") + m.name,
@@ -517,20 +576,26 @@ function stLayout() {
   stPlace(stUi.t);
 }
 // position a slot's <video> so the visible part matches what the export renders
-function stFrame(slot, c) {
+function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   const stage = $("#stStage"), v = slot.v, box = slot.box;
   const W = v.videoWidth || 1920, H = v.videoHeight || 1080, ar = stCanvasAr();
   let cw = W, ch = H;
   if (st.fill === "crop") { if (W / H > ar) cw = H * ar; else ch = W / ar; }
   cw /= c.zoom; ch /= c.zoom;
-  const cx = (W - cw) * c.panX, cy = (H - ch) * c.panY;
+  let cx = (W - cw) * c.panX, cy = (H - ch) * c.panY;
+  if (mo.z > 1.0001 || mo.ox || mo.oy) {  // shake / punch-in, like the export
+    const nw = cw / mo.z, nh = ch / mo.z;
+    cx = clamp(cx + (cw - nw) / 2 + mo.ox * cw, 0, W - nw); cy = clamp(cy + (ch - nh) / 2 + mo.oy * ch, 0, H - nh);
+    cw = nw; ch = nh;
+  }
   const SW = stage.clientWidth, SH = stage.clientHeight;
   let dx = 0, dy = 0, dw = SW, dh = SH;
   if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
-  Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px",
-    filter: `brightness(${c.bright}) contrast(${c.contrast}) saturate(${c.sat})` });
+  Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
+  const vig = $("#stVig" + slot.k), va = c.fx?.vignette || 0;
+  vig.style.background = va > 0 ? `radial-gradient(ellipse at center, transparent ${Math.round(45 - va * 10)}%, rgba(0,0,0,${(va * 0.9).toFixed(2)}) 105%)` : "none";
 }
 function stClipFade(c, lt, d) {
   let fa = 0;
@@ -600,7 +665,9 @@ function stPlace(t) {
     const m = cMap(c), src = m.src(lt), speed = m.v(src);
     slot.box.classList.remove("hidden");
     stLoadSlot(slot, c, src, false);
-    stFrame(slot, c);
+    const mo = stMotion(stClipDefaults(c), t, src);
+    stFrame(slot, c, mo);
+    $("#stFl" + slot.k).style.cssText = `background:#fff;opacity:${mo.flash}`;
     slot.fade.style.background = c.fadeColor === "white" ? "#fff" : "#000";
     slot.fade.style.opacity = stClipFade(c, lt, L.dur[i]);
     const fwd = stUi.playing && stUi.rate > 0;
@@ -658,11 +725,15 @@ function stPaint() {
   $("#stEmpty").classList.toggle("hidden", st.clips.length > 0);
   const tl = $("#stTitles"), SH = $("#stStage").clientHeight;
   tl.innerHTML = "";
+  let kf = 0;
+  const kfBox = h("div", { class: "st-kfeed" });
   for (const ti of st.titles) {
     if (t < ti.at || t >= ti.at + ti.dur || !ti.text.trim()) continue;
-    tl.append(h("div", { class: `st-title ${ti.pos} ${ti.style}` + (stUi.sel?.id === ti.id ? " sel" : ""),
-      style: `font-size:${SH * ti.size / 100}px;color:${ti.color};--o:${Math.max(1, SH * ti.size / 100 / 14)}px` }, h("span", {}, ti.text)));
+    const el = stTitleEl(ti, t, SH, $("#stStage").clientWidth);
+    if (!el) continue;
+    if (ti.style === "killfeed") { kfBox.append(el); kf++; } else tl.append(el);
   }
+  if (kf) tl.append(kfBox);
   const stage = $("#stStage");
   stage.classList.toggle("blur", st.fill === "blur");
   const v = stUi.ovSlot?.v;
@@ -796,7 +867,23 @@ function stDrawTimeline() {
       h("div", { class: "st-h l", "data-edge": "l" }), body, h("div", { class: "st-h r", "data-edge": "r" }));
 
   // T: text
-  inner.append(track("title", "T  Text", st.titles.map((t) => block("title", t, t.at, t.dur, h("div", { class: "st-bbody" }, h("span", {}, t.text || "(empty)"))))));
+  // overlapping texts get their own lane so every block stays clickable
+  const lanesEnd = [], laneOf = new Map();
+  for (const t of [...st.titles].sort((x, y) => x.at - y.at)) {
+    let ln = lanesEnd.findIndex((e) => e <= t.at + 0.001);
+    if (ln < 0) { ln = lanesEnd.length; lanesEnd.push(0); }
+    lanesEnd[ln] = t.at + t.dur;
+    laneOf.set(t.id, ln);
+  }
+  const tRow = track("title", "T  Text", st.titles.map((t) => {
+    const b = block("title", t, t.at, t.dur, h("div", { class: "st-bbody" }, h("span", {}, (t.style === "killfeed" ? "☠ " : t.style === "card" ? "▣ " : "") + (t.text.split("\n")[0] || "(empty)"))));
+    b.style.top = 3 + laneOf.get(t.id) * 26 + "px";
+    b.style.bottom = "auto";
+    b.style.height = "23px";
+    return b;
+  }));
+  tRow.style.height = Math.max(36, 6 + Math.max(1, lanesEnd.length) * 26) + "px";
+  inner.append(tRow);
   // V3 / V2: overlays
   for (const layer of [3, 2]) {
     const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer).map((o) => {
@@ -1330,6 +1417,9 @@ async function stDoExport(fileName, [w, hgt], fps, p) {
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
       zoom: c.zoom, panX: c.panX, panY: c.panY, brightness: c.bright, contrast: c.contrast, saturation: c.sat,
       ramp: c.ramp?.length ? c.ramp : undefined,
+      color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,
+        splitShadows: c.color.splitSh, splitHighlights: c.color.splitHi, splitAmount: c.color.splitAmt },
+      fx: c.fx, kills: (c.fx.flash || c.fx.punch) ? c.kills : undefined,
       transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
@@ -1337,7 +1427,8 @@ async function stDoExport(fileName, [w, hgt], fps, p) {
     overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer })),
     width: w, height: hgt, fill: st.fill, aspect: st.canvas,
-    titles: st.titles.filter((t) => t.text.trim() && t.at < total).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style })),
+    titles: st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
+      font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut })),
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
     inputs: !!st.burnInputs, exact: true,
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
@@ -1604,3 +1695,204 @@ function stWave(src, stream, widthPx, heightPx, srcAt, color) {
   }
   return cv;
 }
+
+// ---------------- colour page + effects ----------------
+const ST_LOOKS = [
+  ["none", "None", {}],
+  ["cinematic", "Cinematic", { contrast: 1.1, sat: 0.9, hi: -0.2, sh: 0.1, splitSh: "#1f6f8b", splitHi: "#ffa54a", splitAmt: 0.55 }],
+  ["vibrant", "Vibrant", { sat: 1.25, vib: 0.35, contrast: 1.08, exposure: 0.1 }],
+  ["cs2pop", "CS2 Pop", { contrast: 1.15, sat: 1.2, vib: 0.3, hi: -0.25, sh: 0.25 }],
+  ["warm", "Warm", { temp: 0.45, tint: 0.05, sat: 1.05 }],
+  ["cool", "Cool", { temp: -0.45, contrast: 1.05 }],
+  ["faded", "Faded film", { contrast: 0.82, sh: 0.35, sat: 0.8, splitSh: "#3a4a6b", splitHi: "#ffe2b0", splitAmt: 0.3 }],
+  ["noir", "Noir", { sat: 0, contrast: 1.35, sh: -0.2 }],
+  ["night", "Night", { temp: -0.6, exposure: -0.35, sat: 0.7, splitSh: "#102050", splitHi: "#9fb8ff", splitAmt: 0.5 }],
+];
+const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
+const ST_FX0 = { blur: 0, sharpen: 0, vignette: 0, shake: 0, glow: 0, chroma: 0, flash: false, punch: false };
+function stClipDefaults(c) {
+  c.color = { ...ST_GRADE0, ...(c.color || {}) };
+  c.fx = { ...ST_FX0, ...(c.fx || {}) };
+  if (!c.kills) c.kills = (clips.find((x) => x.path === c.src)?.events || []).filter((e) => e.type === "kill").map((e) => e.t);
+  return c;
+}
+function stApplyLook(c, key) {
+  const look = ST_LOOKS.find((l) => l[0] === key);
+  Object.assign(c.color, ST_GRADE0, look ? look[2] : {});
+  c.bright = 1;
+  c.contrast = look?.[2].contrast ?? 1;
+  c.sat = look?.[2].sat ?? 1;
+  delete c.color.contrast; delete c.color.sat;
+  c.color.look = key;
+}
+const hexOff = (hx) => {  // colour -> offset from its own grey, [r, g, b]
+  const v = parseInt((hx || "#808080").slice(1), 16), r = ((v >> 16) & 255) / 255, g = ((v >> 8) & 255) / 255, b = (v & 255) / 255, m = (r + g + b) / 3;
+  return [r - m, g - m, b - m];
+};
+// per-channel curve, identical to the exporter (x 0..1, ch 0=R 1=G 2=B)
+function stCurve(c, ch, x) {
+  const k = c.color, gain = [1 + 0.12 * k.temp + 0.04 * k.tint, 1 - 0.08 * k.tint, 1 - 0.12 * k.temp + 0.04 * k.tint][ch];
+  const sm = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  x = x * c.bright * 2 ** k.exposure * gain;
+  x += k.hi * 0.25 * sm(0.5, 1, x);
+  x += k.sh * 0.25 * (1 - sm(0, 0.5, x));
+  x = (x - 0.5) * c.contrast + 0.5;
+  x += k.splitAmt * 0.6 * (hexOff(k.splitSh)[ch] * (1 - x) * (1 - x) + hexOff(k.splitHi)[ch] * x * x);
+  return clamp(x, 0, 1);
+}
+const stGradeIdentity = (c) => c.bright === 1 && c.contrast === 1 && c.sat === 1 && !c.color.vib && !c.color.exposure && !c.color.temp && !c.color.tint && !c.color.hi && !c.color.sh && !c.color.splitAmt;
+// SVG filter for one preview player (grade + blur / sharpen / glow / chromatic aberration)
+function stFilterFor(k, c) {
+  stClipDefaults(c);
+  if (stUi.bypass) return "none";
+  const fx = c.fx;
+  const key = JSON.stringify([c.bright, c.contrast, c.sat, c.color, fx.blur, fx.sharpen, fx.glow, fx.chroma]);
+  const f = $("#stF" + k);
+  if (!f) return "none";
+  if (stGradeIdentity(c) && !fx.blur && !fx.sharpen && !fx.glow && !fx.chroma) return "none";
+  if (f.dataset.key !== key) {
+    f.dataset.key = key;
+    const tbl = (ch) => Array.from({ length: 33 }, (_, i) => stCurve(c, ch, i / 32).toFixed(4)).join(" ");
+    const sat = c.sat * (1 + (c.color.vib || 0) * 0.5);
+    let x = `<feComponentTransfer in="SourceGraphic" result="g"><feFuncR type="table" tableValues="${tbl(0)}"/><feFuncG type="table" tableValues="${tbl(1)}"/><feFuncB type="table" tableValues="${tbl(2)}"/></feComponentTransfer>`;
+    x += `<feColorMatrix in="g" type="saturate" values="${Math.max(0, sat)}" result="c0"/>`;
+    let last = "c0";
+    if (fx.sharpen > 0) { const s = (fx.sharpen * 0.9).toFixed(3); x += `<feConvolveMatrix in="${last}" order="3" preserveAlpha="true" kernelMatrix="0 -${s} 0 -${s} ${(1 + 4 * fx.sharpen * 0.9).toFixed(3)} -${s} 0 -${s} 0" result="sh"/>`; last = "sh"; }
+    if (fx.glow > 0) {
+      x += `<feComponentTransfer in="${last}" result="bp"><feFuncR type="table" tableValues="0 0 0 0 0.2 0.6 1"/><feFuncG type="table" tableValues="0 0 0 0 0.2 0.6 1"/><feFuncB type="table" tableValues="0 0 0 0 0.2 0.6 1"/></feComponentTransfer>`;
+      x += `<feGaussianBlur in="bp" stdDeviation="10" result="bl"/><feComposite in="${last}" in2="bl" operator="arithmetic" k1="0" k2="1" k3="${(fx.glow * 1.6).toFixed(2)}" k4="0" result="gw"/>`;
+      last = "gw";
+    }
+    if (fx.chroma > 0) {
+      const d = (fx.chroma * 5).toFixed(2);
+      x += `<feColorMatrix in="${last}" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="r"/><feOffset in="r" dx="-${d}" result="ro"/>`;
+      x += `<feColorMatrix in="${last}" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="gg"/>`;
+      x += `<feColorMatrix in="${last}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="b"/><feOffset in="b" dx="${d}" result="bo"/>`;
+      x += `<feComposite in="ro" in2="gg" operator="arithmetic" k2="1" k3="1" result="rg"/><feComposite in="rg" in2="bo" operator="arithmetic" k2="1" k3="1" result="ca"/>`;
+      last = "ca";
+    }
+    if (fx.blur > 0) { x += `<feGaussianBlur in="${last}" stdDeviation="${(fx.blur * 8).toFixed(2)}" result="bb"/>`; last = "bb"; }
+    f.innerHTML = x;
+  }
+  return `url(#stF${k})`;
+}
+// shake / punch-in / kill flash for a clip at output time t and source time src (same formulas as the export)
+function stMotion(c, t, src) {
+  const fx = c.fx || ST_FX0;
+  let z = 1, ox = 0, oy = 0, flash = 0;
+  if (fx.shake > 0) {
+    const A = fx.shake * 0.025;
+    ox = A * (Math.sin(t * 13.1) + 0.5 * Math.sin(t * 29.7 + 1.3) + 0.25 * Math.sin(t * 51.3 + 2.1)) / 1.75;
+    oy = A * (Math.sin(t * 11.3 + 0.7) + 0.5 * Math.sin(t * 23.9 + 2.4) + 0.25 * Math.sin(t * 47.1)) / 1.75;
+    z *= 1 + 2.2 * A;
+  }
+  for (const k of c.kills || []) {
+    const dk = src - k;
+    if (dk < 0 || dk > 0.4) continue;
+    if (fx.punch) { const p = 1 - dk / 0.4; z *= 1 + 0.12 * p * p; }
+    if (fx.flash && dk < 0.25) flash = Math.max(flash, 0.65 * (1 - dk / 0.25) ** 2);
+  }
+  return { z, ox, oy, flash };
+}
+function stColorPanel(c) {
+  stClipDefaults(c);
+  const k = c.color;
+  return panel("Color",
+    h("div", { class: "st-looks" }, ST_LOOKS.map(([key, label]) => h("button", { class: k.look === key ? "on" : "", onclick: () => { stPush(); stApplyLook(c, key); stChanged(true); } }, label))),
+    stSlider("Exposure", -2, 2, 0.05, () => k.exposure, (v) => (k.exposure = v), (v) => (v > 0 ? "+" : "") + v.toFixed(2)),
+    stSlider("Contrast", 0.5, 1.6, 0.01, () => c.contrast, (v) => (c.contrast = v), (v) => Math.round(v * 100) + "%"),
+    stSlider("Highlights", -1, 1, 0.02, () => k.hi, (v) => (k.hi = v), (v) => Math.round(v * 100)),
+    stSlider("Shadows", -1, 1, 0.02, () => k.sh, (v) => (k.sh = v), (v) => Math.round(v * 100)),
+    stSlider("Temp", -1, 1, 0.02, () => k.temp, (v) => (k.temp = v), (v) => (v > 0 ? "warm " : v < 0 ? "cool " : "") + Math.round(Math.abs(v) * 100)),
+    stSlider("Tint", -1, 1, 0.02, () => k.tint, (v) => (k.tint = v), (v) => (v > 0 ? "pink " : v < 0 ? "green " : "") + Math.round(Math.abs(v) * 100)),
+    stSlider("Saturation", 0, 2, 0.01, () => c.sat, (v) => (c.sat = v), (v) => Math.round(v * 100) + "%"),
+    stSlider("Vibrance", -1, 1, 0.02, () => k.vib, (v) => (k.vib = v), (v) => Math.round(v * 100)),
+    h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Split tone"),
+      h("label", { class: "st-colpick", title: "Shadows colour" }, "Shadows", h("input", { type: "color", value: k.splitSh, onchange: (e) => { stPush(); k.splitSh = e.target.value; if (!k.splitAmt) k.splitAmt = 0.4; stChanged(true); } })),
+      h("label", { class: "st-colpick", title: "Highlights colour" }, "Highlights", h("input", { type: "color", value: k.splitHi, onchange: (e) => { stPush(); k.splitHi = e.target.value; if (!k.splitAmt) k.splitAmt = 0.4; stChanged(true); } }))),
+    stSlider("Split amount", 0, 1, 0.02, () => k.splitAmt, (v) => (k.splitAmt = v), (v) => Math.round(v * 100) + "%"),
+    h("div", { class: "st-row" },
+      h("button", { class: "btn ghost small", onpointerdown: () => { stUi.bypass = true; stPlace(stUi.t); }, onpointerup: () => { stUi.bypass = false; stPlace(stUi.t); }, onpointerleave: () => { if (stUi.bypass) { stUi.bypass = false; stPlace(stUi.t); } } }, "Hold to compare"),
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.color = { ...k }; x.bright = c.bright; x.contrast = c.contrast; x.sat = c.sat; } stChanged(true); toast("Grade copied to every clip"); } }, "Copy to all clips"),
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); stApplyLook(c, "none"); stChanged(true); } }, "Reset")));
+}
+function stFxPanel(c) {
+  stClipDefaults(c);
+  const f = c.fx, hasKills = c.kills.some((k) => k >= c.in && k <= c.out);
+  return panel("Effects",
+    stSlider("Blur", 0, 1, 0.02, () => f.blur, (v) => (f.blur = v), (v) => Math.round(v * 100)),
+    stSlider("Sharpen", 0, 1, 0.02, () => f.sharpen, (v) => (f.sharpen = v), (v) => Math.round(v * 100)),
+    stSlider("Glow", 0, 1, 0.02, () => f.glow, (v) => (f.glow = v), (v) => Math.round(v * 100)),
+    stSlider("Vignette", 0, 1, 0.02, () => f.vignette, (v) => (f.vignette = v), (v) => Math.round(v * 100)),
+    stSlider("Shake", 0, 1, 0.02, () => f.shake, (v) => (f.shake = v), (v) => Math.round(v * 100)),
+    stSlider("RGB split", 0, 1, 0.02, () => f.chroma, (v) => (f.chroma = v), (v) => Math.round(v * 100)),
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.flash, onchange: (e) => { stPush(); f.flash = e.target.checked; stChanged(true); } }), h("span", {}, "White flash on every kill")),
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.punch, onchange: (e) => { stPush(); f.punch = e.target.checked; stChanged(true); } }), h("span", {}, "Punch-in zoom on every kill")),
+    h("p", { class: "muted small" }, hasKills ? `${c.kills.filter((k) => k >= c.in && k <= c.out).length} kill(s) in this clip (from CS2 auto-clipping).` : "Kill effects need a clip with kills recorded by CS2 auto-clipping."),
+    h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.fx = { ...f }; } stChanged(true); toast("Effects copied to every clip"); } }, "Copy to all clips"));
+}
+
+// ---------------- text in the preview (mirrors the exporter's DrawTitle) ----------------
+function stTitleAnim(ti, t) {
+  const lt = t - ti.at, d = ti.dur;
+  const ease3 = (p) => 1 - (1 - clamp(p, 0, 1)) ** 3;
+  let a = 1, sc = 1, dx = 0, dy = 0, n = ti.text.length;
+  const ein = clamp(lt / 0.35, 0, 1);
+  switch (ti.animIn) {
+    case "fade": a = ein; break;
+    case "pop": { const c1 = 1.70158, c3 = c1 + 1; sc = 0.4 + 0.6 * (1 + c3 * (ein - 1) ** 3 + c1 * (ein - 1) ** 2); a = Math.min(1, ein * 2.5); break; }
+    case "slide_up": dy = (1 - ease3(ein)) * 0.08; a = ein; break;
+    case "slide_left": dx = (1 - ease3(ein)) * 0.25; a = ein; break;
+    case "bounce": { const p = Math.min(1, lt / 0.7); dy = -Math.sin(p * Math.PI * 3) * (1 - p) * 0.06; a = Math.min(1, lt / 0.12); break; }
+    case "typewriter": n = Math.floor(ti.text.length * clamp(lt / Math.max(0.3, ti.text.length * 0.035), 0, 1)); break;
+  }
+  const eo = clamp((d - lt) / 0.3, 0, 1);
+  if (ti.animOut === "fade") a *= eo;
+  else if (ti.animOut === "slide_down") { dy += (1 - eo) * 0.08; a *= eo; }
+  else if (ti.animOut === "pop") { sc *= 0.5 + 0.5 * eo; a *= eo; }
+  return { a, sc, dx, dy, n };
+}
+function stTitleEl(ti, t, SH, SW) {
+  const an = stTitleAnim(ti, t);
+  if (an.a <= 0.004 || an.n === 0) return null;
+  const kfs = ti.style === "killfeed";
+  const px = SH * (kfs ? ti.size * 0.55 : ti.size) / 100 * an.sc;
+  const rgba = (hx, al) => { const v = parseInt((hx || "#000000").slice(1), 16); return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${al})`; };
+  const span = h("span", {}, ti.text.slice(0, an.n), an.n < ti.text.length ? h("i", { class: "st-tw" }, ti.text.slice(an.n)) : null);
+  const o = Math.max(1, (px / 14) * (ti.outlineW ?? 1));
+  let css = `font-size:${px}px;color:${ti.color};font-family:'${ti.font || "Segoe UI"}';font-weight:${ti.bold === false ? 400 : 900};opacity:${an.a};`;
+  if (ti.style === "outline" || ti.style === "card") css += `--o:${o}px;--oc:${ti.outline || "#000"};`;
+  if (ti.style === "box") span.style.background = rgba(ti.boxColor, ti.boxAlpha ?? 0.6);
+  const move = `translate(${an.dx * SW}px,${an.dy * SH}px)`;
+  const cls = `st-title ${ti.style}${stUi.sel?.id === ti.id ? " sel" : ""}`;
+  if (kfs) return h("div", { class: cls, style: css + `transform:${move};` }, span);
+  if (ti.style === "card") return h("div", { class: cls, style: css + `background:${rgba(ti.boxColor, ti.boxAlpha ?? 0.75)};` }, h("div", { style: `transform:${move}` }, span));
+  if (ti.pos === "custom") {
+    const el = h("div", { class: cls + " custom", "data-title": ti.id, style: css + `left:${ti.x * 100}%;top:${ti.y * 100}%;transform:translate(-50%,-50%) ${move};` }, span);
+    return el;
+  }
+  return h("div", { class: cls + " " + ti.pos, "data-title": ti.id, style: css + `transform:${ti.pos === "center" ? "translateY(-50%) " : ""}${move};` }, span);
+}
+// drag the selected text around the preview (switches it to free position)
+document.addEventListener("pointerdown", (e) => {
+  const el = e.target.closest?.(".st-title.sel[data-title]");
+  if (!el || e.button !== 0) return;
+  const ti = st.titles.find((x) => x.id === el.dataset.title);
+  if (!ti || ti.style === "killfeed" || ti.style === "card") return;
+  e.preventDefault(); e.stopPropagation();
+  stPush();
+  const stage = $("#stStage").getBoundingClientRect();
+  if (ti.pos !== "custom") {
+    const r = el.getBoundingClientRect();
+    ti.x = (r.left + r.width / 2 - stage.left) / stage.width; ti.y = (r.top + r.height / 2 - stage.top) / stage.height; ti.pos = "custom";
+  }
+  const p0 = { x: e.clientX, y: e.clientY, tx: ti.x, ty: ti.y };
+  const mv = (ev) => {
+    ti.x = clamp(p0.tx + (ev.clientX - p0.x) / stage.width, 0, 1);
+    ti.y = clamp(p0.ty + (ev.clientY - p0.y) / stage.height, 0, 1);
+    if (Math.abs(ti.x - 0.5) < 0.012) ti.x = 0.5;
+    stPaint();
+  };
+  window.addEventListener("pointermove", mv);
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+}, true);
