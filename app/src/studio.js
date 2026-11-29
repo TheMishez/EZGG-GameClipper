@@ -272,7 +272,7 @@ function renderStudio(view) {
     stUi.noise = nc.toDataURL();
     document.documentElement.style.setProperty("--st-noise", `url(${stUi.noise})`);
   }
-  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stPaint(); });
+  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); });
   const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
   stUi.ov = ov;
   $("#stInputsBtn").append(inputsToggle(ov));
@@ -437,6 +437,13 @@ function stSelItem() {
   const arr = s.kind === "clip" || s.kind === "trans" ? st.clips : s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music;
   return arr.find((x) => x.id === s.id) || null;
 }
+// redraw the preview after a setting changed: the whole frame (effects included) when paused, at most once per frame
+function stRefreshFrame() {
+  if (stUi.playing) return stPaint();
+  if (stUi.refreshPending) return;
+  stUi.refreshPending = true;
+  requestAnimationFrame(() => { stUi.refreshPending = false; stPlace(stUi.t); });
+}
 // a slider plus a value you can click and type into (e.g. "35", "-20", "1.5")
 function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
   const num = (t) => { const m = String(t).match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : NaN; };
@@ -446,7 +453,7 @@ function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
   const neg = /^(cool|green|left|up)\b/i;
   const range = h("input", { type: "range", min, max, step, value: get(),
     onpointerdown: stPush, onkeydown: stPush,
-    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stDrawTimeline(); stPaint(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } });
+    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stDrawTimeline(); stRefreshFrame(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } });
   const commit = () => {
     let n = num(out.value);
     if (isNaN(n)) { out.value = fmt(get()); return; }
