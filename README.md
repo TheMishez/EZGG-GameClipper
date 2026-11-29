@@ -1,8 +1,38 @@
-# EZGG Game Clipper
+<p align="center">
+  <img src="app/src/assets/ezgg-logo.png" alt="EZGG" height="70">
+</p>
 
-A lightweight game clipper for Windows from EZGGco. Press a hotkey to save the last 30 seconds as a lossless MP4. CS2 kills are clipped automatically.
+<h1 align="center">EZGG Game Clipper</h1>
 
-**Built to cost you no FPS:**
+<p align="center">
+  A lightweight game clipper and video editor for Windows from <a href="https://ezggco.com">EZGGco</a>.<br>
+  Press a key to save the last 30 seconds. CS2 kills and whole matches are saved automatically.<br>
+  Then cut a montage in the built-in Studio and export it for YouTube, Shorts, TikTok or Discord.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>⬇ Download the latest version</b></a>
+</p>
+
+![Studio editor](docs/screenshots/studio.jpg)
+
+---
+
+## Contents
+- [Why it's light](#why-its-light)
+- [Clip library](#clip-library)
+- [Studio editor](#studio-editor)
+- [Projects and exports](#projects-and-exports)
+- [CS2 matches and auto-clips](#cs2-matches-and-auto-clips)
+- [Setup and settings](#setup-and-settings)
+- [How it's built](#how-its-built)
+- [Build from source](#build-from-source)
+
+---
+
+## Why it's light
+
+The clipper is built to cost you no FPS.
 
 | | EZGG Game Clipper | Typical Electron / OBS-based clipper |
 |---|---|---|
@@ -13,31 +43,133 @@ A lightweight game clipper for Windows from EZGGco. Press a hotkey to save the l
 | Background process | ~1% CPU, RAM ≈ buffer size, no window | 150–400 MB of Chromium running all the time |
 | UI | Tauri (WebView2), only open when you want it | Always-on Electron |
 
+---
+
+## Clip library
+
+![Clip library](docs/screenshots/library.jpg)
+
+- Every clip shows its game, map and kill count (**1K–5K**, ace, MVP).
+- **Search, filter and sort** by newest, oldest, biggest, most kills or name.
+- **Move the mouse across a thumbnail** to skim through the clip.
+- **Select** mode to star, edit or delete many clips at once.
+- A **storage bar** shows how much space your clips use.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/library-menu.jpg" alt="Right-click menu"><br><b>Right-click any clip</b> to play, edit, add to Studio, star, rename, copy for Discord, send to Discord, show in folder or delete.</td>
+<td width="50%"><img src="docs/screenshots/player.jpg" alt="Player with input overlay"><br><b>Player</b> with quick trim and the <b>input overlay</b> (keys, mouse and spray trail). Use Shift+← / → to jump to the previous or next clip.</td>
+</tr>
+</table>
+
+---
+
+## Studio editor
+
+A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gaming clips.
+
+- **Tracks:** main video, two overlay tracks (picture-in-picture or facecam), two FX tracks, text, subtitles, game, mic, music and sound effects.
+- **Pro edit tools:** split, ripple trim, roll, slip, slide and blade, with snapping and undo / redo.
+- **Transitions:** cross dissolve, dip to black, flash white, zoom punch, whip pans, pushes, slides and wipes, with easing.
+- **Speed:** constant speed, speed ramps, slow motion for just a section, freeze frames and reverse. Slow-mo keeps its sound.
+- **Color:** exposure, contrast, temperature, highlights, shadows, split toning and ready-made looks.
+- **Effects in four groups:**
+  - Look: blur, sharpen, glow, vignette, color pop.
+  - Motion: shake, motion blur, zoom blur, mirror.
+  - Stylize: RGB split, glitch, pixelate, posterize.
+  - Retro: film grain, VHS / CRT, cinema bars.
+- **Kill effects:** a white flash and punch-in zoom on every kill. CS2 kills are found automatically; in Valorant, Siege or any other game, press your Mark key.
+- **Text and graphics:** animated titles, kill-feed style text, end cards and a karaoke highlight.
+- **AI subtitles:** run on your PC (whisper.cpp) and show what you said, word by word.
+- **Music:** beat detection, snap cuts to the beat, a zoom pulse on every beat, auto-ducking under your voice, and a volume line you drag right on the timeline.
+- **Auto-edit:** builds a highlight reel from your kills.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/studio-fx.jpg" alt="FX blocks"><br><b>Effects on part of the video:</b> drag an effect from the Effects tab onto the FX track, then drag its ends. Click it any time to change it.</td>
+<td width="50%"><img src="docs/screenshots/studio-vertical.jpg" alt="Vertical edit"><br><b>9:16 for Shorts and TikTok</b> with smart vertical layouts: crop, blurred background or split screen.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/studio-export.jpg" alt="Export presets"><br><b>Export presets</b> for YouTube (1080p / 1440p / 4K), Shorts, TikTok, Reels, X and Discord (under 10 MB / 50 MB), plus a <b>render queue</b> to export them all at once.</td>
+<td width="50%"><img src="docs/screenshots/shortcuts.jpg" alt="Keyboard shortcuts"><br><b>Keyboard shortcuts</b>: press <kbd>?</kbd> in Studio. Right-click any block for split, duplicate, copy / paste effects and more.</td>
+</tr>
+</table>
+
+---
+
+## Projects and exports
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/projects.jpg" alt="Projects"><br><b>Projects</b> save on their own while you edit. Open, rename, duplicate or delete them.</td>
+<td width="50%"><img src="docs/screenshots/exports.jpg" alt="Exports"><br><b>Exports</b> get their own page and folder, so they don't mix with your raw clips.</td>
+</tr>
+</table>
+
+---
+
+## CS2 matches and auto-clips
+
+![Matches](docs/screenshots/matches.jpg)
+
+- **One-click setup.** **Set up match recording** installs the CS2 integration and turns on whole-match saving. A live check shows when CS2 is connected.
+- **Auto-clips.** Every kill starts a clip. Multi-kills a few seconds apart merge into one clip, named like `EZClip_..._CS2_mirage_3K.mp4`.
+- **Whole matches.** Recorded from warmup to the final scoreboard, with a round-by-round timeline, your score and the result.
+
+This uses Valve's official **Game State Integration**, the same feature HUD and stats tools use. Nothing reads game memory and nothing is injected, so it's anti-cheat safe.
+
+---
+
+## Setup and settings
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/setup.jpg" alt="First-run setup"><br><b>First-run setup:</b> pick your screen, test your mic, set the clip key, then make a 4-second test clip.</td>
+<td width="50%"><img src="docs/screenshots/settings.jpg" alt="Settings"><br><b>Settings</b> with search, plain-English explanations and recommended defaults.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/delete.jpg" alt="Delete dialog"><br>Confirm dialogs show the clip first, so you know what you're deleting.</td>
+<td width="50%">
+
+**Recording:** "ready while I'm playing" or always ready, replay length, game window or whole monitor, quality presets (Performance / High / Max / Custom), HEVC or H.264, up to 240 fps.
+
+**Audio:** game, Discord and mic on their own tracks or mixed, record only the game, or leave out one app like Spotify. Push-to-talk and a mute key.
+
+**Game detection:** a built-in game list, any full-screen game, your own list and a "Never a game" list.
+
+**Also:** in-game notifications, Discord webhook sharing, storage limits with auto-cleanup, a "What's new" popup after each update, and **Send logs** for bug reports.
+
+</td>
+</tr>
+</table>
+
+---
+
 ## How it's built
 
 ```
 recorder/   C++20 background recorder (ezgg-recorder.exe)
-  VideoCapture   WGC monitor capture -> GPU BGRA->NV12 convert/scale
-  VideoEncoder   Media Foundation hardware H.264/HEVC encoder (async)
-  AudioTrack     WASAPI desktop loopback + mic -> AAC, separate tracks
+  VideoCapture   WGC monitor / window capture -> GPU BGRA->NV12 convert / scale
+  VideoEncoder   Media Foundation hardware H.264 / HEVC encoder (async)
+  AudioTrack     WASAPI desktop loopback, per-app capture and mic -> AAC tracks
   ReplayBuffer   RAM ring of encoded packets, trimmed by GOP
   ClipWriter     Passthrough MP4 mux + lossless trim
-  Cs2Gsi         CS2 Game State Integration listener (auto kill clips)
+  Exporter       Timeline renderer for the editors: transitions, speed ramps,
+                 color, effects, titles, input overlay, audio mix -> GPU encode
+  Cs2Gsi         CS2 Game State Integration listener (auto-clips, matches)
   PipeServer     \\.\pipe\ezgg-clipper control channel for the UI
-app/        Tauri v2 UI: clip library, player, trimmer, settings
+app/        Tauri v2 UI: library, player, Simple editor, Studio, matches, settings
 ```
 
-The UI and the recorder talk through a named pipe and share `%APPDATA%\EZGGClipper\settings.json`. You can close the UI while you play. The recorder keeps running and starts with Windows.
+The UI and the recorder talk through a named pipe and share `%APPDATA%\EZGGClipper\settings.json`. You can close the UI while you play. The recorder keeps running and starts with Windows. AI subtitles use a bundled `whisper-cli.exe`; you download the speech model you want in Settings.
 
-### Pipe commands
-`status` · `devices` · `save` · `reload` · `quit` · `trim\t<in>\t<out>\t<startSec>\t<endSec>`
+## Build from source
 
-## Build (Windows 10 2004+ / Windows 11)
-
-Prerequisites:
-- Visual Studio 2022 or newer with **Desktop development with C++** and a **Windows 11 SDK (10.0.22621+)**
-- CMake 3.24+
-- Rust (stable) and Node.js 18+
+Requirements:
+- Windows 10 2004+ or Windows 11.
+- Visual Studio 2022+ with **Desktop development with C++** and a Windows 11 SDK (10.0.22621+).
+- CMake 3.24+.
+- Rust (stable) and Node.js 18+.
 
 ```powershell
 # 1) Recorder
@@ -53,40 +185,9 @@ npm run dev        # dev window; starts the recorder automatically
 npm run build      # NSIS installer, bundles ezgg-recorder.exe
 ```
 
-Logs: `%APPDATA%\EZGGClipper\recorder.log`
-Clips: `Videos\EZGG Clips` (changeable in Settings)
+Every push builds on GitHub Actions. Pushes to `main` publish a release with the installer and auto-update.
 
-## Settings
+- **Logs:** `%APPDATA%\EZGGClipper\recorder.log`
+- **Clips:** `Videos\EZGG Clips` (exports in `Exports` inside it; you can change the folder in Settings)
 
-**Basic:** quality preset (Performance / High / Max / Custom), hotkey, clip length, replay buffer length, when to record (only while gaming / always), what to capture (game window / whole monitor), save sound, start with Windows, output folder, and CS2 auto-clips.
-
-**Audio:** record everything, only the game (with Discord voice mixed back in), or everything except one app like Spotify. Choose which output device and which mic to record, set the volume of each (0–200%), and choose whether the mic is mixed into the game audio (the default, so it plays in every player and on Discord) or kept as a separate track for editing.
-
-**Advanced:** codec (HEVC/H.264), encoder vendor, rate control (VBR / CBR / constant quality), bitrate and max bitrate, quality, encoder speed/quality preset, FPS (30–240), output resolution, keyframe interval, monitor, cursor capture, audio bitrate, RAM cap, and CS2 port and timing.
-
-Clip quality: the recommended "High" preset is HEVC at 45–60 Mbps VBR, native resolution, 60 fps, and a keyframe every 1 s, so cuts are frame-accurate within a second.
-
-## Clip editor
-
-Open any clip → **Open in editor** (or **Editor** in the sidebar).
-- Split (C) and delete parts, change the speed of each part (0.25×–2×), and add more clips to make a montage
-- Crop to 9:16, 1:1 or 16:9 (drag the box), add a title, and change game and mic volume
-- Export presets: Original quality, Discord under 10 MB, Discord Nitro under 50 MB, YouTube, and TikTok/Shorts
-- If you only cut one clip, export is **lossless and instant**. Anything else is re-encoded to H.264 on the GPU, only when you export.
-- HEVC clips need the free *HEVC Video Extensions* (Microsoft Store) to play in the app and to re-encode.
-
-## CS2 auto-clips
-
-1. Settings → **Set up CS2 integration**. This writes `gamestate_integration_ezgg.cfg` into your CS2 `cfg` folder.
-2. Restart CS2.
-3. Every kill starts a clip. Multi-kills within a few seconds merge into one clip, named like `EZClip_..._CS2_mirage_3K.mp4`.
-
-This uses Valve's official Game State Integration, which is the same API HUD and stat tools use. Nothing reads game memory.
-
-## Automatic builds
-
-Every push builds on a Windows runner (GitHub Actions → **Build (Windows)**). Download `ezgg-recorder.exe` and the installer from the run's **Artifacts**.
-
-## Status
-
-This is v0.1, the core pipeline. It has not been compiled or tested on Windows yet, so expect a first round of fixes on the first real build. See [ROADMAP.md](ROADMAP.md) for what comes next.
+HEVC clips need the free *HEVC Video Extensions* from the Microsoft Store to play inside the app.
