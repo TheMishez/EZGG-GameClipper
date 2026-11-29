@@ -118,7 +118,7 @@ function stMigrate(p) {
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
   for (const m of p.music) m.track ??= "music";
-  for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; stClipDefaults(c); }
+  for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; c.slowAudio ??= "tape"; stClipDefaults(c); }
   for (const t of p.titles) { t.font ??= "Segoe UI"; t.bold ??= true; t.animIn ??= "none"; t.animOut ??= "none"; t.outline ??= "#000000"; t.outlineW ??= 1; t.boxColor ??= "#000000"; t.boxAlpha ??= 0.6; t.x ??= 0.5; t.y ??= 0.5; }
   p.v = 4;
   return p;
@@ -150,7 +150,7 @@ function probeDur(src, kind = "video") {
   });
 }
 function mkClip(src, name, dur, inT = 0, outT = null) {
-  return { id: uid(), src, name, dur, in: inT, out: outT ?? dur, speed: 1, vol: 100, mute: false, zoom: 1, panX: 0.5, panY: 0.5, bright: 1, contrast: 1, sat: 1, fadeIn: 0, fadeOut: 0, fadeColor: "black", ramp: [], tr: null,
+  return { id: uid(), src, name, dur, in: inT, out: outT ?? dur, speed: 1, vol: 100, mute: false, zoom: 1, panX: 0.5, panY: 0.5, bright: 1, contrast: 1, sat: 1, fadeIn: 0, fadeOut: 0, fadeColor: "black", ramp: [], tr: null, slowAudio: "tape",
     color: { ...ST_GRADE0 }, fx: { ...ST_FX0 }, kills: (clips.find((x) => x.path === src)?.events || []).filter((e) => e.type === "kill").map((e) => e.t) };
 }
 
@@ -584,7 +584,10 @@ function stRenderInspectorInner() {
         ramped ? h("div", { class: "st-row" },
           h("button", { class: "btn ghost small", onclick: () => { stPush(); stRampPreset(c, "slowmo", true); stChanged(true); } }, "Slow-mo at playhead"),
           h("button", { class: "btn ghost small", onclick: () => { stPush(); stRampPreset(c, "fast", true); stChanged(true); } }, "Speed up the middle")) : null,
-        h("p", { class: "muted small" }, ramped ? "Drag the dots. Double-click to add or remove one. Up = faster, down = slower. Slowed or sped-up moments export without sound." : "Slow-mo and fast parts are exported without sound.")),
+        h("p", { class: "muted small" }, ramped ? "Drag the dots. Double-click to add or remove one. Up = faster, down = slower." : "Pick a speed for the whole clip, or switch to a speed ramp."),
+        h("span", { class: "muted small" }, "Sound when slowed / sped up"),
+        stSegBtns([["tape", "Slow-mo sound"], ["stretch", "Keep pitch"], ["mute", "Mute"]], c.slowAudio || "tape", (v) => (c.slowAudio = v)),
+        h("p", { class: "muted small" }, (c.slowAudio || "tape") === "tape" ? "Slower and deeper, like movie slow-mo." : c.slowAudio === "stretch" ? "Same voices and pitch, just stretched." : "Silent while the speed is changed.")),
       panel("Fades",
         stSlider("Fade in", 0, 3, 0.05, () => c.fadeIn, (v) => (c.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => c.fadeOut, (v) => (c.fadeOut = v), (v) => v.toFixed(2) + "s"),
@@ -792,7 +795,9 @@ function stPlace(t) {
     slot.fade.style.opacity = stClipFade(c, lt, L.dur[i]);
     const fwd = stUi.playing && stUi.rate > 0;
     slot.v.playbackRate = clamp(speed * (fwd ? stUi.rate : 1), 0.0625, 16);
-    slot.v.muted = Math.abs(speed - 1) > 0.02 || stUi.rate !== 1;
+    const sa = c.slowAudio || "tape";
+    slot.v.preservesPitch = sa === "stretch";
+    slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1;
     slot.v.volume = clamp(stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0, 1);
     if (fwd && slot.v.paused && slot.v.readyState >= 2) slot.v.play().catch(() => {});
     if (!fwd && !slot.v.paused) slot.v.pause();
@@ -1544,7 +1549,7 @@ function stBuildSpec(fileName, presetKey) {
   const dir = (outDir || st.clips[0].src.replace(/[^\\/]+$/, "")).replace(/[\\/]?$/, "\\");
   return {
     out: dir + name + ".mp4",
-    segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
+    segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, slowAudio: c.slowAudio || "tape", volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
       zoom: c.zoom, panX: c.panX, panY: c.panY, brightness: c.bright, contrast: c.contrast, saturation: c.sat,
       ramp: c.ramp?.length ? c.ramp : undefined,
       color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,

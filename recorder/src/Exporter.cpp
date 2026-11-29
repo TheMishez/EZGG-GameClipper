@@ -66,6 +66,7 @@ struct Segment {
            pixelate == 0 && posterize == 0 && !flash && !punch;
   }
   std::vector<std::pair<double, double>> ramp;  // speed keyframes: (source seconds, speed)
+  std::string slowAudio = "tape";  // sound where speed != 1: tape (slowed, deeper) | stretch (keeps pitch) | mute
   std::string trType;                           // transition into the NEXT segment ("" = cut)
   double trDur = 0;
   std::string trEase = "inout";
@@ -214,6 +215,10 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.start = std::max(0.0, Num(so, L"start", 0));
       g.end = Num(so, L"end", 0);
       g.speed = std::clamp(Num(so, L"speed", 1), 0.25, 4.0);
+      {
+        const std::string sa = Utf8(Str(so, L"slowAudio"));
+        if (sa == "mute" || sa == "stretch" || sa == "tape") g.slowAudio = sa;
+      }
       g.vol = std::clamp(Num(so, L"volume", 100), 0.0, 300.0) / 100;
       g.mute = so.HasKey(L"mute") && so.GetNamedValue(L"mute").ValueType() == JsonValueType::Boolean && so.GetNamedBoolean(L"mute");
       g.fadeIn = std::clamp(Num(so, L"fadeIn", 0), 0.0, 10.0);
@@ -1739,20 +1744,37 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           const double lt = (w0 + double(i) / kRate) - t.at;
           if (lt < 0 || lt >= t.dur) continue;
           const double src = t.map.Src(lt);
-          if (std::fabs(t.map.V(src) - 1) > 0.02) continue;  // slow-mo / fast parts are silent
+          const bool changed = std::fabs(t.map.V(src) - 1) > 0.02;  // slow-mo / sped-up moment
+          if (changed && t.g->slowAudio == "mute") continue;
           const double g = trackGain(k, lt);
           if (g <= 0) continue;
+          // where to read the source: "tape" just follows the speed (slower = deeper, like a slowed record);
+          // "stretch" plays overlapping 60 ms grains at normal speed so voices keep their pitch
+          constexpr double hop = 0.03;
+          struct Tap { double pos, w; } taps[2] = {{src, 1}, {0, 0}};
+          int nt = 1;
+          if (changed && t.g->slowAudio == "stretch") {
+            const int gi = int(std::floor(lt / hop));
+            nt = 0;
+            for (int j = gi; j >= gi - 1 && j >= 0; --j) {
+              const double d = lt - j * hop;
+              const double w = std::sin(3.14159265358979 * d / (2 * hop));
+              taps[nt++] = {std::min(t.g->end, t.map.Src(j * hop) + d), w * w};
+            }
+          }
           for (size_t si = 0; si < t.a.size(); ++si) {
             if (!t.a[si]) continue;
-            float l, r2;
-            t.a[si]->At(src, l, r2);
             const double v = g * (si == 0 ? s.gameVol : s.micVol);
-            out[i * 2] += float(l * v);
-            out[i * 2 + 1] += float(r2 * v);
+            for (int q = 0; q < nt; ++q) {
+              float l, r2;
+              t.a[si]->At(taps[q].pos, l, r2);
+              out[i * 2] += float(l * v * taps[q].w);
+              out[i * 2 + 1] += float(r2 * v * taps[q].w);
+            }
           }
         }
         for (auto& in : t.a)
-          if (in) in->Drop(int64_t(t.map.Src(std::max(0.0, w1 - t.at)) * in->rate) - 64);
+          if (in) in->Drop(int64_t(t.map.Src(std::max(0.0, w1 - t.at - 0.15)) * in->rate) - 64);  // grains look back a little
       }
       // overlay video sound joins the game bus
       for (size_t k = 0; k < s.overlays.size(); ++k) {

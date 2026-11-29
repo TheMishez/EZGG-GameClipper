@@ -88,7 +88,10 @@ function renderEditor() {
       panel("Audio",
         sliderRow("Game", 0, 200, 5, ed.gameVolume, (v) => { ed.gameVolume = v; video.volume = Math.min(1, v / 100); updateMode(); }, (v) => v + "%"),
         sliderRow("Mic track", 0, 200, 5, ed.micVolume, (v) => { ed.micVolume = v; updateMode(); }, (v) => v + "%"),
-        h("p", { class: "muted small" }, "Mic track only applies to clips recorded with a separate mic track. Sped-up or slowed parts are silent.")),
+        h("span", { class: "muted small" }, "Sound in slowed / sped-up parts"),
+        h("div", { class: "seg wide", id: "edSlowAudio" }, [["tape", "Slow-mo sound"], ["stretch", "Keep pitch"], ["mute", "Mute"]].map(([v, l]) =>
+          h("button", { class: (ed.slowAudio || "tape") === v ? "on" : "", "data-v": v, onclick: () => { ed.slowAudio = v; markSeg("#edSlowAudio", v); } }, l))),
+        h("p", { class: "muted small" }, "Slow-mo sound gets slower and deeper like a movie slow-mo; Keep pitch stretches it without changing voices. Mic track only applies to clips recorded with a separate mic track.")),
       panel("Export",
         h("select", { id: "edPreset", onchange: (e) => { ed.preset = e.target.value; const p = ED_PRESETS[ed.preset]; if (p.aspect) { ed.aspect = p.aspect; markSeg("#edAspect", p.aspect); drawOverlay(); } $("#edPresetNote").textContent = p.note; updateMode(); } },
           Object.entries(ED_PRESETS).map(([k, p]) => h("option", { value: k, selected: k === ed.preset }, p.label))),
@@ -356,7 +359,7 @@ function loadSeg(i, srcTime) {
   const g = ed.segs[i];
   edPlay.idx = i;
   const url = convertFileSrc(g.src);
-  const apply = () => { v.currentTime = srcTime; v.playbackRate = g.speed; v.muted = g.speed !== 1; v.volume = Math.min(1, ed.gameVolume / 100); };
+  const apply = () => { v.currentTime = srcTime; v.playbackRate = g.speed; v.preservesPitch = ed.slowAudio === "stretch"; v.muted = g.speed !== 1 && ed.slowAudio === "mute"; v.volume = Math.min(1, ed.gameVolume / 100); };
   if (v.dataset.src !== g.src) {
     v.dataset.src = g.src; v.src = url; v.addEventListener("loadedmetadata", apply, { once: true });
     if (ed._ov) { ed._ov.setData(null); loadInputs(g.src).then((inp) => { if (v.dataset.src === g.src) ed._ov.setData(inp); }); }
@@ -494,7 +497,7 @@ async function doExport() {
   const name = (ed.name || "clip_edit").replace(/[\\/:*?"<>|]/g, "_");
   const spec = {
     out: dir + name + ".mp4",
-    segments: ed.segs.map((g) => ({ src: g.src, start: g.start, end: g.end, speed: g.speed })),
+    segments: ed.segs.map((g) => ({ src: g.src, start: g.start, end: g.end, speed: g.speed, slowAudio: ed.slowAudio || "tape" })),
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
