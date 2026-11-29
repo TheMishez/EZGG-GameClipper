@@ -75,6 +75,50 @@ function exportsDir(src) {
   base = base.replace(/[\\/]+$/, "").replace(/[\\/]Exports$/i, "");
   return base + "\\Exports\\";
 }
+// right-click menu. items: [label, onClick, { danger, disabled, hint }] or "-" for a divider
+function ctxMenu(e, items) {
+  e.preventDefault(); e.stopPropagation();
+  $("#ctxMenu")?.remove();
+  const m = h("div", { class: "ctx", id: "ctxMenu" }, items.filter(Boolean).map((it) => it === "-" ? h("div", { class: "ctx-sep" }) :
+    h("button", { class: (it[2]?.danger ? "danger" : ""), disabled: !!it[2]?.disabled, onclick: () => { m.remove(); it[1](); } },
+      h("span", {}, it[0]), it[2]?.hint ? h("kbd", {}, it[2].hint) : null)));
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + "px";
+  m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + "px";
+  const close = (ev) => { if (!m.contains(ev.target)) { m.remove(); off(); } };
+  const esc = (ev) => { if (ev.key === "Escape") { m.remove(); off(); } };
+  const off = () => { document.removeEventListener("pointerdown", close, true); document.removeEventListener("keydown", esc, true); window.removeEventListener("blur", blurOff); };
+  const blurOff = () => { m.remove(); off(); };
+  setTimeout(() => { document.addEventListener("pointerdown", close, true); document.addEventListener("keydown", esc, true); window.addEventListener("blur", blurOff); }, 0);
+}
+// a richer message with buttons, bottom-right (export done, clip saved...)
+function actionToast(title, sub, actions = [], { ms = 8000, image = null } = {}) {
+  let box = $("#actToasts");
+  if (!box) { box = h("div", { id: "actToasts" }); document.body.append(box); }
+  const close = () => { el.classList.add("out"); setTimeout(() => el.remove(), 200); };
+  const el = h("div", { class: "act-toast" },
+    image ? h("img", { src: image, alt: "" }) : h("div", { class: "act-ic" }, "✓"),
+    h("div", { class: "act-main" }, h("b", {}, title), sub ? h("small", { class: "muted" }, sub) : null,
+      h("div", { class: "act-btns" }, actions.map(([l, fn], i) => h("button", { class: "btn small" + (i ? " ghost" : ""), onclick: () => { close(); fn(); } }, l)))),
+    h("button", { class: "act-x", title: "Close", onclick: close }, "✕"));
+  box.append(el);
+  while (box.children.length > 3) box.firstChild.remove();
+  let t = setTimeout(close, ms);
+  el.onmouseenter = () => clearTimeout(t);
+  el.onmouseleave = () => { t = setTimeout(close, 3000); };
+}
+// after an export: play it, find it, or share it
+async function exportDoneToast(outPath, label = "Export done") {
+  await loadClips().catch(() => {});
+  const c = clips.find((x) => x.path.toLowerCase() === String(outPath || "").toLowerCase());
+  const name = String(outPath || "").split("\\").pop();
+  actionToast(label, name, [
+    ["▶ Play", () => c ? openPlayer(c) : invoke("open_path", { path: outPath })],
+    ["Show in Exports", () => go("exports")],
+    ["📋 Copy for Discord", () => c ? copyClip(c) : toast("Open the Exports page to copy it")],
+  ], { ms: 12000, image: c?.thumb ? convertFileSrc(c.thumb) : null });
+}
 function toast(msg, ms = 2500) {
   const t = $("#toast");
   t.textContent = msg;
@@ -403,7 +447,8 @@ const PAGES = [
         return h("div", { class: "row block" }, h("p", {}, "Version ", v, " · Lightweight game clipper: GPU encoding, RAM replay buffer, nothing injected into games."),
           h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log"),
           h("div", { class: "st-row" }, h("button", { class: "btn ghost small", onclick: sendLogs }, "📦 Send logs (for bug reports)"),
-            h("button", { class: "btn ghost small", onclick: showWelcome }, "Run the setup again")));
+            h("button", { class: "btn ghost small", onclick: showWelcome }, "Run the setup again"),
+            h("button", { class: "btn ghost small", onclick: () => showWhatsNew(true) }, "What's new")));
       } }] },
       { title: "Updates", rows: [
         { k: "ui.autoUpdate", type: "toggle", label: "Check for updates when the app opens" },
@@ -915,7 +960,15 @@ async function pollStatus() {
       pollStatus.lastM = status.matchesSaved;
     }
     if (status.clipsSaved !== pollStatus.last) {
-      if (pollStatus.last !== undefined && (page === "library" || page === "exports")) loadClips();
+      if (pollStatus.last !== undefined && status.clipsSaved > pollStatus.last) {
+        // a new clip: say so in the app, with quick actions
+        setTimeout(async () => {
+          await loadClips().catch(() => {});
+          const c = clips.filter((x) => !x.exported).sort((a, b) => b.modified - a.modified)[0];
+          if (c && Date.now() / 1000 - c.modified < 60)
+            actionToast("Clip saved", c.name, [["▶ Play", () => openPlayer(c)], ["✂ Edit", () => openEditor([c])], ["📋 Copy", () => copyClip(c)]], { ms: 7000 });
+        }, 1200);
+      }
       pollStatus.last = status.clipsSaved;
     }
   } catch {
@@ -1002,6 +1055,38 @@ function libSelUpdate() {
   const n = libSel.size, bytes = clips.filter((c) => libSel.has(c.path)).reduce((a, c) => a + (c.size || 0), 0);
   $("#libSelCount").textContent = n ? `${n} selected · ${fmtSize(bytes)}` : "Click clips to select them";
 }
+async function deleteClipFlow(c, beforeDelete) {
+  if (S.ui?.confirmDelete !== false && !(await askConfirm({ title: "Delete this clip?", body: `${c.name} · ${fmtSize(c.size)}. It's deleted from your PC and can't be undone.`, ok: "Delete", image: c.thumb ? convertFileSrc(c.thumb) : null, dontAsk: "ui.confirmDelete" }))) return false;
+  beforeDelete?.();
+  document.querySelectorAll("#grid video").forEach((v) => { if (v.src.includes(encodeURIComponent(c.name))) { v.pause(); v.removeAttribute("src"); v.load(); } });
+  try {
+    await invoke("delete_clip", { path: c.path });
+    clips = clips.filter((x) => x.path !== c.path);
+    renderGrid();
+    toast("Deleted");
+    return true;
+  } catch (err) { toast("Couldn't delete: " + err, 4000); return false; }
+}
+// rename right on the card
+function renameInline(c, nameEl) {
+  const inp = h("input", { class: "clip-rename", value: c.name });
+  let finished = false;
+  const done = async (ok) => {
+    if (finished) return;
+    finished = true;
+    const v = inp.value.trim();
+    if (!ok || !v || v === c.name) { inp.replaceWith(nameEl); return; }
+    try {
+      const np = await invoke("rename_clip", { path: c.path, name: v });
+      c.path = np; c.name = np.split("\\").pop().replace(/\.mp4$/i, ""); c.thumb = "";
+      nameEl.textContent = c.name; inp.replaceWith(nameEl); toast("Renamed");
+    } catch (err) { toast("Couldn't rename: " + err, 4000); inp.replaceWith(nameEl); }
+  };
+  inp.onclick = (e) => e.stopPropagation();
+  inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+  inp.onblur = () => done(true);
+  nameEl.replaceWith(inp); inp.focus(); inp.select();
+}
 async function libDeleteSelected() {
   const pick = clips.filter((c) => libSel?.has(c.path));
   if (!pick.length) return toast("Select some clips first");
@@ -1074,9 +1159,11 @@ function renderGrid() {
     // a still image per card (fast); the video only loads while you hover
     const img = h("img", { class: "thumb" + (c.thumb ? "" : " ph"), loading: "lazy", src: c.thumb ? convertFileSrc(c.thumb) : "assets/app-icon.png", alt: "" });
     if (!c.thumb) queueThumb(c, img);
-    const media = h("div", { class: "media" }, img);
+    const scrub = h("i", { class: "scrubbar" });
+    const media = h("div", { class: "media" }, img, scrub);
     let vid = null;
     const picked = libSel?.has(c.path);
+    const nameEl = h("div", { class: "name", title: "Double-click to rename", ondblclick: (e) => { e.stopPropagation(); renameInline(c, nameEl); } }, c.name);
     const el = h("div", { class: "clip" + (libSel ? " selecting" : "") + (picked ? " picked" : ""), onclick: () => {
         if (!libSel) return openPlayer(c);
         if (libSel.has(c.path)) libSel.delete(c.path); else libSel.add(c.path);
@@ -1084,26 +1171,44 @@ function renderGrid() {
         libSelUpdate();
       },
       onmouseenter: () => { vid = h("video", { muted: true, autoplay: true, loop: true, src: convertFileSrc(c.path) + "#t=0.5" }); media.append(vid); vid.play().catch(() => {}); },
-      onmouseleave: () => { if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; } } },
+      // move the mouse across the picture to skim through the clip
+      onmousemove: (e) => {
+        if (!vid || !vid.duration) return;
+        const r = media.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+        if (e.clientY > r.bottom) return;
+        vid.pause();
+        vid.currentTime = f * vid.duration;
+        scrub.style.width = f * 100 + "%";
+        scrub.style.opacity = 1;
+      },
+      oncontextmenu: (e) => {
+        if (libSel) return;
+        ctxMenu(e, [
+          ["▶  Play", () => openPlayer(c), { hint: "Click" }],
+          ["✂  Edit", () => openEditor([c])],
+          ["🎬  Add to Studio", () => { if (typeof stAddClip === "function") { edTab = "studio"; go("editor"); setTimeout(() => stAddClip(c.path, c.name), 300); } }],
+          "-",
+          [c.starred ? "☆  Unstar" : "★  Star", async () => { c.starred = !c.starred; try { await invoke("star_clip", { path: c.path, starred: c.starred }); } catch {} renderGrid(); }],
+          ["✎  Rename", () => renameInline(c, nameEl)],
+          ["📋  Copy (paste in Discord)", () => copyClip(c)],
+          ["➤  Send to Discord", () => sendToDiscord(c)],
+          ["📂  Show in folder", () => invoke("show_in_folder", { path: c.path })],
+          "-",
+          ["🗑  Delete", () => deleteClipFlow(c, () => { if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; } }), { danger: true }],
+        ]);
+      },
+      onmouseleave: () => { scrub.style.opacity = 0; if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; } } },
       media, libSel ? h("span", { class: "pickbox" }, "✓") : null, c.starred ? h("span", { class: "starred" }, "★") : null,
       c.name.startsWith("EZRec_") ? h("span", { class: "rectag" }, "REC") : null,
       h("div", { class: "qa" },
         h("button", { title: "Copy (then Ctrl+V in Discord)", onclick: (e) => { e.stopPropagation(); copyClip(c); } }, "📋"),
         h("button", { title: "Send to Discord", onclick: (e) => { e.stopPropagation(); sendToDiscord(c); } }, "➤"),
         h("button", { title: "Open in editor", onclick: (e) => { e.stopPropagation(); openEditor([c]); } }, "✂")),
-      h("button", { class: "qdel", title: "Delete clip", onclick: async (e) => {
+      h("button", { class: "qdel", title: "Delete clip", onclick: (e) => {
         e.stopPropagation();
-        if (S.ui?.confirmDelete !== false && !(await askConfirm({ title: "Delete this clip?", body: `${c.name} · ${fmtSize(c.size)}. It's deleted from your PC and can't be undone.`, ok: "Delete", image: c.thumb ? convertFileSrc(c.thumb) : null, dontAsk: "ui.confirmDelete" }))) return;
-        if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; }  // release the file first
-        try {
-          await invoke("delete_clip", { path: c.path });
-          clips = clips.filter((x) => x.path !== c.path);
-          el.remove();
-          $("#clipCount").textContent = `${clips.length} clip${clips.length === 1 ? "" : "s"}`;
-          toast("Deleted");
-        } catch (err) { toast("Couldn't delete: " + err, 4000); }
+        deleteClipFlow(c, () => { if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; } });
       } }, "🗑"),
-      h("div", { class: "meta" }, h("div", { class: "name" }, c.name),
+      h("div", { class: "meta" }, nameEl,
         h("div", { class: "subl" }, h("span", {}, fmtDate(c.modified)),
           h("span", {}, kills ? h("span", { class: "tag acc" }, kills[1]) : null, " ", c.events?.length ? `${c.events.length} events · ` : "", fmtSize(c.size)))));
     grid.append(el);
@@ -1265,8 +1370,8 @@ document.addEventListener("keydown", (e) => {
   const k = e.key;
   if (k === "Escape") closePlayer();
   else if (k === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
-  else if (k === "ArrowLeft") video.currentTime -= seek;
-  else if (k === "ArrowRight") video.currentTime += seek;
+  else if (k === "ArrowLeft" && !e.shiftKey) video.currentTime -= seek;
+  else if (k === "ArrowRight" && !e.shiftKey) video.currentTime += seek;
   else if (k === ",") { video.pause(); video.currentTime -= frame; }
   else if (k === ".") { video.pause(); video.currentTime += frame; }
   else if (k === "ArrowUp") { e.preventDefault(); video.playbackRate = Math.min(4, video.playbackRate + 0.25); }
@@ -1275,6 +1380,15 @@ document.addEventListener("keydown", (e) => {
   else if (k === "[") $("#setStart").click();
   else if (k === "]") $("#setEnd").click();
   else if (k === "s" || k === "S") $("#starBtn").click();
+  else if (k === "Delete") $("#deleteClip").click();
+  else if (k === "PageDown" || k === "PageUp" || (e.shiftKey && (k === "ArrowRight" || k === "ArrowLeft"))) {
+    // next / previous clip in the order the library shows them
+    e.preventDefault();
+    const list = libShown(), i = list.findIndex((x) => x.path === current?.path);
+    const n = list[i + (k === "PageDown" || k === "ArrowRight" ? 1 : -1)];
+    if (n) { closePlayer(); openPlayer(n); } else toast(k === "PageDown" || k === "ArrowRight" ? "That's the last clip" : "That's the first clip", 1200);
+    return;
+  }
   else return;
   $("#speedLabel").textContent = video.playbackRate + "×";
 });
@@ -1288,6 +1402,7 @@ document.addEventListener("keydown", (e) => {
   renderPage();
   await pollStatus();
   setInterval(pollStatus, 2000);
+  showWhatsNew();
   if (!S.ui?.welcomed) {
     if (document.readyState === "complete") showWelcome();
     else window.addEventListener("load", () => showWelcome(), { once: true });
@@ -1332,4 +1447,43 @@ function subtitleSettings() {
   };
   draw();
   return box;
+}
+
+// ---------------- what's new (shown once after an update) ----------------
+const WHATS_NEW = [
+  ["0.1.75", [
+    "Right-click clips in the library: play, edit, star, rename, copy, show in folder, delete",
+    "Double-click a clip's name to rename it · move the mouse across a thumbnail to skim the clip",
+    "Player: Delete key, and Shift+← / → (or Page Up/Down) for the previous / next clip",
+    "Studio: right-click any block on the timeline (split, duplicate, copy / paste effects, freeze, reverse…)",
+    "Studio: copy and paste effects between clips and FX blocks (Ctrl+Shift+C / V)",
+    "Studio: new Effects tab: drag an effect straight onto the FX track",
+    "Studio: ⤢ Fit (Shift+Z), 🧲 snapping on/off, ⚡ smooth preview for heavy edits",
+    "“Export done” and “Clip saved” messages with Play / Edit / Copy buttons",
+  ]],
+  ["0.1.70", [
+    "Exports page: exported videos have their own place (and an Exports folder)",
+    "One-click match recording setup on the Matches page",
+    "Kill effects for any game: your Mark key (F7) works as a kill",
+    "Nicer delete / confirm dialogs · FX blocks show what's in them",
+    "First-run setup, “Not a game?” button, Send logs",
+  ]],
+];
+const verNum = (v) => String(v).split(".").reduce((a, x) => a * 1000 + (parseInt(x) || 0), 0);
+async function showWhatsNew(force) {
+  let v = "";
+  try { v = await invoke("app_version"); } catch { return; }
+  const last = S.ui?.lastVersion;
+  const remember = () => { set("ui.lastVersion", v); changed("ui.lastVersion"); };
+  if (!force && last === v) return;
+  if (!force && !S.ui?.welcomed && !last) return remember();  // brand-new install: the setup is enough
+  const items = WHATS_NEW.filter(([ver]) => force ? true : verNum(ver) > verNum(last || "0.1.69") && verNum(ver) <= verNum(v));
+  if (!items.length) return remember();
+  const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) close(); } },
+    h("div", { class: "cf-box wn-box" },
+      h("div", { class: "wn-top" }, h("img", { src: "assets/ezgg-logo.png", alt: "EZGG", height: 22 }), h("span", { class: "wl-tag" }, "WHAT'S NEW · v" + v)),
+      items.map(([ver, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))),
+      h("div", { class: "cf-btns" }, h("button", { class: "btn", onclick: () => close() }, "Nice!"))));
+  const close = () => { bg.remove(); remember(); };
+  document.body.append(bg);
 }

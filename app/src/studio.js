@@ -248,7 +248,10 @@ function renderStudio(view) {
           h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉ Duplicate"),
           h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: stDelete }, "🗑 Delete"),
           h("span", { class: "muted small" }, "Zoom"),
-          h("input", { type: "range", min: 4, max: 300, value: stUi.pps, style: "width:110px", oninput: (e) => { stUi.pps = Number(e.target.value); stDrawTimeline(); } }))),
+          h("input", { type: "range", id: "stZoom", min: 4, max: 300, value: stUi.pps, style: "width:110px", oninput: (e) => { stUi.pps = Number(e.target.value); stDrawTimeline(); } }),
+          h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", onclick: stZoomFit }, "⤢ Fit"),
+          h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"),
+          h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview: effects only show while paused, so long or effect-heavy edits play smoothly. Exports always have everything.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "⚡"))),
       h("div", { class: "st-insp", id: "stInsp" })),
     h("div", { class: "st-tl", id: "stTl" })));
 
@@ -292,7 +295,7 @@ function stRenderBin() {
   if (!bin) return;
   bin.innerHTML = "";
   const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
-  bin.append(h("div", { class: "seg wide" }, tab("clips", "Clips"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
+  bin.append(h("div", { class: "seg wide" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
   const list = h("div", { class: "st-binlist" });
   bin.append(list);
   if (stUi.binTab === "clips") {
@@ -311,6 +314,14 @@ function stRenderBin() {
         h("button", { class: "st-add ghost", title: "Picture-in-picture on V2 at the playhead", onclick: () => stAddOverlay(c.path, c.name, "video", 2, stUi.t) }, "⧉"),
         h("button", { class: "st-add", title: "Add to the end", onclick: () => stAddClip(c.path, c.name) }, "+")));
     }
+  } else if (stUi.binTab === "fx") {
+    list.append(h("p", { class: "muted small" }, "Drag an effect onto the FX 1 or FX 2 track where you want it, or click to add it at the playhead. Drag its ends to change how long it lasts."));
+    const grid = h("div", { class: "st-trgrid" });
+    for (const [l, v] of ST_FXR_PRESETS)
+      grid.append(h("div", { class: "st-tritem st-fxitem", draggable: true, title: l,
+        ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
+        onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
+    list.append(grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"));
   } else if (stUi.binTab === "trans") {
     list.append(h("p", { class: "muted small" }, "Drag one onto a cut between two clips, or click to add it to the cut nearest the playhead. You can also click the ◆ on any cut."));
     const grid = h("div", { class: "st-trgrid" });
@@ -754,6 +765,7 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
 // effects the browser can't do with CSS: drawn on a small canvas over the video (same looks as the export)
 function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
   const f = c.fx || {}, v = slot.v, cv = $("#stFxc" + slot.k);
+  if (stUi.fast && stUi.playing) { cv.classList.add("hidden"); slot.trail = null; return; }
   const mir = f.mirror && f.mirror !== "none" ? f.mirror : "";
   const on = mir || f.motionBlur > 0 || f.zoomBlur > 0 || f.glitch > 0 || f.vhs > 0 || f.colorPop > 0;
   if (!on || stUi.bypass) { cv.classList.add("hidden"); slot.trail = null; return; }
@@ -1267,7 +1279,16 @@ function stEditPoints(ignoreId) {
   for (const m of st.markers) pts.push(m.t);
   return pts;
 }
+function stZoomFit() {
+  const tl = $("#stTl");
+  if (!tl) return;
+  stUi.pps = clamp((tl.clientWidth - ST_HEAD - 40) / Math.max(1, stTotal()), 4, 300);
+  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stDrawTimeline();
+  tl.scrollLeft = 0;
+}
 function stSnap(t, ignoreId) {
+  if (stUi.snap === false) return t;
   const pts = [...stEditPoints(ignoreId), stUi.t];
   const tol = 8 / stUi.pps;
   let best = t, bd = tol;
@@ -1365,6 +1386,62 @@ function stSpeedSection(c, speed, len, smooth) {
   stChanged(true);
   toast(`${speed}× section added (${(b - a).toFixed(1)}s of footage). Click it on the timeline to change it.`, 4000);
 }
+// ---- copy / paste effects between clips and FX blocks ----
+const ST_COLORKEYS = ["exposure", "temp", "tint", "hi", "sh", "vib", "splitSh", "splitHi", "splitAmt"];
+function stFxOf(it, kind) {  // a common shape: fx amounts + colour + contrast / saturation
+  if (kind === "clip") { stClipDefaults(it); return { fx: { ...it.fx }, color: { ...it.color }, contrast: it.contrast, sat: it.sat, bright: it.bright }; }
+  const fx = {}, color = {};
+  for (const k of [...ST_FXKEYS, "popHue"]) fx[k] = it[k] || 0;
+  for (const k of ST_COLORKEYS) color[k] = it[k];
+  return { fx, color, contrast: it.contrast ?? 1, sat: it.sat ?? 1, zoom: it.zoom, panX: it.panX, panY: it.panY };
+}
+function stCopyFx(sel = stUi.sel) {
+  const it = stSelItem(sel);
+  if (!it || !["clip", "fxr"].includes(sel?.kind)) return toast("Select a clip or an FX block first");
+  stUi.fxClip = stFxOf(it, sel.kind);
+  toast("Effects copied. Select another clip or FX block and paste (Ctrl+Shift+V).", 2500);
+}
+function stPasteFx(sel = stUi.sel) {
+  const it = stSelItem(sel), src = stUi.fxClip;
+  if (!src) return toast("Copy some effects first (right-click → Copy effects)");
+  if (!it || !["clip", "fxr"].includes(sel?.kind)) return toast("Select a clip or an FX block to paste onto");
+  stPush();
+  if (sel.kind === "clip") {
+    stClipDefaults(it);
+    for (const k of [...ST_FXKEYS, "popHue"]) it.fx[k] = src.fx[k] ?? 0;
+    for (const k of ["mirror", "flash", "punch", "marksAsKills"]) if (src.fx[k] !== undefined) it.fx[k] = src.fx[k];
+    for (const k of ST_COLORKEYS) if (src.color[k] !== undefined) it.color[k] = src.color[k];
+    it.contrast = src.contrast ?? 1; it.sat = src.sat ?? 1; if (src.bright !== undefined) it.bright = src.bright;
+  } else {
+    for (const k of [...ST_FXKEYS, "popHue"]) it[k] = src.fx[k] ?? 0;
+    for (const k of ST_COLORKEYS) if (src.color[k] !== undefined) it[k] = src.color[k];
+    it.contrast = src.contrast ?? 1; it.sat = src.sat ?? 1;
+    if (src.zoom) { it.zoom = src.zoom; it.panX = src.panX || 0; it.panY = src.panY || 0; }
+  }
+  stChanged(true);
+  toast("Effects pasted");
+}
+function stBlockMenu(e, kind, id) {
+  stUi.sel = { kind, id };
+  stRenderInspector(); stDrawTimeline();
+  const it = stSelItem(), t = stUi.t;
+  const inside = it && (kind === "clip" ? (() => { const L = stTimes(), i = st.clips.indexOf(it); return t > L.start[i] && t < L.start[i] + L.dur[i]; })() : t > it.at && t < it.at + it.dur);
+  const fxable = kind === "clip" || kind === "fxr";
+  ctxMenu(e, [
+    ["✂  Split at playhead", () => (kind === "clip" ? stSplit() : stSplitAt(kind, id, t)), { hint: "S", disabled: !inside }],
+    ["⧉  Duplicate", stDuplicate, { hint: "Ctrl+D" }],
+    fxable ? "-" : null,
+    fxable ? ["⎘  Copy effects", () => stCopyFx(), { hint: "Ctrl+Shift+C" }] : null,
+    fxable ? ["📋  Paste effects", () => stPasteFx(), { hint: "Ctrl+Shift+V", disabled: !stUi.fxClip }] : null,
+    kind === "clip" ? "-" : null,
+    kind === "clip" ? ["❄  Freeze frame at playhead", () => stFreezeAt(it), { disabled: !inside || it.freeze > 0 }] : null,
+    kind === "clip" ? [it.reverse ? "▶  Play forwards" : "⏪  Play backwards", () => { stPush(); it.reverse = !it.reverse; stChanged(true); }, { disabled: it.freeze > 0 }] : null,
+    kind === "clip" ? ["✦  Effect on this clip only (FX block)", () => { stUi.markA = (() => { const L = stTimes(), i = st.clips.indexOf(it); return L.start[i]; })(); stUi.markB = stUi.markA + cOut(it); stAddFxRegion(); }] : null,
+    kind === "fxr" ? [`↕  Move to FX ${(it.layer || 1) === 1 ? 2 : 1}`, () => { stPush(); it.layer = (it.layer || 1) === 1 ? 2 : 1; stChanged(true); }] : null,
+    "-",
+    ["🗑  Delete", stDelete, { hint: "Del", danger: true }],
+  ]);
+}
 // freeze frame: cut the clip at the playhead and hold that moment (white flash + a slight zoom)
 function stFreezeAt(c) {
   const L = stTimes(), i = st.clips.indexOf(c);
@@ -1444,11 +1521,17 @@ function stSetupTimelineInput() {
     try { d = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
     const t = stTimeAt(e.clientX);
     if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
+    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(stRowAt(e.clientY)?.dataset.layer) || null);
     const row = stRowAt(e.clientY);
     const kind = row?.dataset.kind;
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
     else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), row.classList.contains("t-sfx") ? "sfx" : "music");
     else stAddClip(d.src, d.name, t);
+  });
+  tl.addEventListener("contextmenu", (e) => {
+    const b = e.target.closest(".st-block");
+    if (b) return stBlockMenu(e, b.dataset.kind, b.dataset.id);
+    e.preventDefault();
   });
   tl.addEventListener("dblclick", (e) => {
     const mk = e.target.closest(".st-marker");
@@ -1698,9 +1781,9 @@ document.addEventListener("pointerdown", (e) => { stUi.active = !!e.target.close
 window.addEventListener("blur", () => { stUi.active = false; });
 const ST_KEYS = [
   ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Home  End", "Go to the start / end"]]],
-  ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete the selected item"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"]]],
+  ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete the selected item"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"], ["Ctrl + Shift + C", "Copy the selected item's effects"], ["Ctrl + Shift + V", "Paste effects onto the selected item"]]],
   ["Tools", [["A", "Select tool"], ["B", "Blade (click to cut)"], ["Y", "Slip (move what's inside a clip)"], ["U", "Slide (move a clip between its neighbours)"], ["Esc", "Deselect / back to the select tool"]]],
-  ["Timeline", [["+  -", "Zoom in / out"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["?", "Show / hide this list"]]],
+  ["Timeline", [["+  -", "Zoom in / out"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
 ];
 function stShortcuts() {
   const old = $("#stKeys");
@@ -1721,6 +1804,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "?") { e.preventDefault(); stShortcuts(); return; }
   if (!stUi.active || document.querySelector(".st-modalbg")) return;
   const k = e.key.toLowerCase();
+  if (e.ctrlKey && e.shiftKey && k === "c") { e.preventDefault(); stCopyFx(); return; }
+  if (e.ctrlKey && e.shiftKey && k === "v") { e.preventDefault(); stPasteFx(); return; }
+  if (e.shiftKey && k === "z" && !e.ctrlKey) { stZoomFit(); return; }
   if (e.ctrlKey && k === "z") { e.preventDefault(); stUndo(e.shiftKey); }
   else if (e.ctrlKey && k === "y") { e.preventDefault(); stUndo(true); }
   else if (e.ctrlKey && k === "d") { e.preventDefault(); stDuplicate(); }
@@ -1827,7 +1913,10 @@ async function renderProjects() {
           h("button", { class: "btn small", onclick: () => stOpenProject(p.name) }, "Open"),
           h("button", { class: "btn ghost small", onclick: () => {
             const inp = h("input", { class: "proj-rename", value: p.name });
+            let finished = false;
             const done = async (ok) => {
+              if (finished) return;
+              finished = true;
               if (ok && (await stRenameProject(p, inp.value, list))) { list = await invoke("studio_list").catch(() => []); draw(); }
               else inp.replaceWith(nameEl);
             };
@@ -1952,7 +2041,10 @@ async function stQueueRun() {
   }
   stQueueRunning = false;
   const done = stQueue.filter((j) => j.status === "done").length;
-  if (done) { toast(`Queue finished: ${done} video(s) exported`, 4000); loadClips(); }
+  if (done) {
+    const last = [...stQueue].reverse().find((j) => j.status === "done");
+    exportDoneToast(last?.out, done > 1 ? `${done} videos exported` : "Export done");
+  }
   stDrawQueue();
 }
 function stDrawQueue() {
@@ -2924,6 +3016,18 @@ function stSetFlag(which) {
 }
 // fromClip: the clip whose panel the button was pressed in. Its zoom / colour / effects move into the region
 // (that's what "only for part of the video" means), and the rest of the clip goes back to normal.
+// an FX block from a preset, dropped at time t (2 s long, or until the end of the video)
+function stDropPreset(name, t, layer) {
+  if (!st.clips.length) return toast("Add a clip first");
+  const v = name ? ST_FXR_PRESETS.find(([l]) => l === name)?.[1] : null;
+  const total = stTotal(), a = clamp(t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 2);
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  stPush();
+  const r = { id: uid(), at: a, dur: b - a, layer: layer || (!busy(1) ? 1 : !busy(2) ? 2 : 1), ...ST_FXR0, ...(v || {}) };
+  st.fxr.push(r);
+  stUi.sel = { kind: "fxr", id: r.id };
+  stChanged(true);
+}
 function stAddFxRegion(preset, fromClip) {
   let a = stUi.markA, b = stUi.markB;
   if (a == null || b == null || b - a < 0.1) {

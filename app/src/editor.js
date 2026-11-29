@@ -528,8 +528,7 @@ async function doExport() {
     msg.style.color = "";
     msg.append("✓ Saved ", h("b", {}, name + ".mp4"), " ",
       h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: s.out }) }, "Show in folder"));
-    toast("Export done");
-    loadClips();
+    exportDoneToast(s.out);
   }, 300);
 }
 
