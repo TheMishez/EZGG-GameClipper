@@ -395,7 +395,7 @@ function stAutoKillfeed() {
   st.clips.forEach((c, i) => {
     stClipDefaults(c);
     const m = cMap(c);
-    for (const k of c.kills) {
+    for (const k of stKills(c)) {
       if (k < c.in || k > c.out) continue;
       const at = L.start[i] + m.out(k);
       if (st.titles.some((x) => x.style === "killfeed" && Math.abs(x.at - at) < 0.05)) continue;
@@ -1892,7 +1892,7 @@ function stBuildSpec(fileName, presetKey) {
       color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,
         splitShadows: c.color.splitSh, splitHighlights: c.color.splitHi, splitAmount: c.color.splitAmt },
       freeze: c.freeze > 0 ? c.freeze : undefined, reverse: c.reverse ? true : undefined,
-      fx: c.fx, kills: (c.fx.flash || c.fx.punch) ? c.kills : undefined,
+      fx: c.fx, kills: (c.fx.flash || c.fx.punch) ? stKills(c) : undefined,
       transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
@@ -2284,7 +2284,9 @@ function stClipDefaults(c) {
   for (const [k, v] of Object.entries(ST_GRADE0)) if (c.color[k] === undefined) c.color[k] = v;
   c.fx ??= {};
   for (const [k, v] of Object.entries(ST_FX0)) if (c.fx[k] === undefined) c.fx[k] = v;
-  if (!c.kills) c.kills = (clips.find((x) => x.path === c.src)?.events || []).filter((e) => e.type === "kill").map((e) => e.t);
+  const evs = () => clips.find((x) => x.path === c.src)?.events || [];
+  if (!c.kills) c.kills = evs().filter((e) => e.type === "kill").map((e) => e.t);
+  if (!c.marks) c.marks = evs().filter((e) => e.type === "mark").map((e) => e.t);
   return c;
 }
 function stApplyLook(c, key) {
@@ -2362,7 +2364,7 @@ function stMotion(c, t, src) {
     oy = A * (Math.sin(t * 11.3 + 0.7) + 0.5 * Math.sin(t * 23.9 + 2.4) + 0.25 * Math.sin(t * 47.1)) / 1.75;
     z *= 1 + 2.2 * A;
   }
-  for (const k of c.kills || []) {
+  for (const k of stKills(c)) {
     const dk = src - k;
     if (dk < 0 || dk > 0.4) continue;
     if (fx.punch) { const p = 1 - dk / 0.4; z *= 1 + 0.12 * p * p; }
@@ -2448,9 +2450,19 @@ function stClipTabs(box) {
   panels[0].after(bar);
   apply();
 }
+// kill moments for the flash / punch-in: CS2 kills, plus your marks (F7) when that's on.
+// "auto" (the default) uses marks only for clips with no CS2 kills: Valorant, Siege, any other game.
+function stUseMarks(c) {
+  const v = c.fx?.marksAsKills ?? "auto";
+  return v === "auto" ? !(c.kills || []).length : !!v;
+}
+function stKills(c) {
+  return stUseMarks(c) ? [...(c.kills || []), ...(c.marks || [])].sort((a, b) => a - b) : c.kills || [];
+}
 function stFxPanel(c) {
   stClipDefaults(c);
-  const f = c.fx, nk = c.kills.filter((k) => k >= c.in && k <= c.out).length;
+  const f = c.fx, inClip = (arr) => (arr || []).filter((k) => k >= c.in && k <= c.out).length;
+  const nk = inClip(c.kills), nm = inClip(c.marks), useMarks = stUseMarks(c);
   const sl = ([label, key]) => stSlider(label, 0, 1, 0.02, () => f[key], (v) => (f[key] = v), (v) => Math.round(v * 100));
   const chk = (key, label) => h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f[key], onchange: (e) => { stPush(); f[key] = e.target.checked; stChanged(true); } }), h("span", {}, label));
   return [
@@ -2468,7 +2480,13 @@ function stFxPanel(c) {
     panel("Stylize", ...ST_FX_GROUPS.Stylize.map(sl)),
     panel("Retro", ...ST_FX_GROUPS.Retro.map(sl)),
     panel("Kill effects", chk("flash", "White flash on every kill"), chk("punch", "Punch-in zoom on every kill"),
-      h("p", { class: "muted small" }, nk ? `${nk} kill(s) in this clip (from CS2 auto-clipping).` : "Needs a clip with kills recorded by CS2 auto-clipping.")),
+      h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: useMarks, onchange: (e) => { stPush(); f.marksAsKills = e.target.checked; stChanged(true); } }),
+        h("span", {}, "Use my marks (F7) as kills")),
+      h("p", { class: "muted small" },
+        nk || (useMarks && nm)
+          ? [nk ? `${nk} CS2 kill${nk === 1 ? "" : "s"}` : "", useMarks && nm ? `${nm} mark${nm === 1 ? "" : "s"}` : ""].filter(Boolean).join(" + ") + " in this clip."
+          : useMarks ? `No marks in this clip. Press your Mark key (${S.markHotkey || "F7"}) the moment you get a kill in Valorant, Siege or any game.` : "No kills recorded in this clip."),
+      h("p", { class: "muted small" }, "CS2 kills are found automatically. In other games, tap your Mark key right after each kill.")),
     h("div", { class: "st-row st-fxfoot" },
       h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.fx = { ...f }; } stChanged(true); toast("Effects copied to every clip"); } }, "Copy effects to all clips"),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); c.fx = { ...ST_FX0 }; stChanged(true); } }, "Reset effects")),
