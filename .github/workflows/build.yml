@@ -2,6 +2,7 @@ name: Build (Windows)
 
 on:
   push:
+    paths-ignore: ['docs/**', 'README.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
