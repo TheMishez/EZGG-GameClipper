@@ -857,13 +857,89 @@ function renderLibrary() {
       h("input", { type: "text", placeholder: "Search clips", value: filterText, oninput: (e) => { filterText = e.target.value; renderGrid(); } }),
       h("select", { onchange: (e) => { filterKind = e.target.value; renderGrid(); } },
         [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["manual", "Hotkey clips"], ["recordings", "Recordings"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
+      h("select", { title: "Sort", onchange: (e) => { libSort = e.target.value; renderGrid(); } },
+        [["new", "Newest first"], ["old", "Oldest first"], ["big", "Biggest first"], ["kills", "Most kills"], ["name", "Name A–Z"]].map(([v, l]) => h("option", { value: v, selected: v === libSort }, l))),
       h("span", { class: "muted spacer", id: "clipCount" }),
+      h("button", { class: "btn ghost small", id: "libSelBtn", onclick: () => libSelectMode(!libSel) }, "Select"),
       h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir }) }, "Open folder"),
       h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
+    h("div", { class: "libsel hidden", id: "libSelBar" },
+      h("b", { id: "libSelCount" }, "0 selected"),
+      h("button", { class: "btn ghost small", onclick: () => { libShown().forEach((c) => libSel.add(c.path)); renderGrid(); } }, "Select all"),
+      h("button", { class: "btn ghost small", onclick: () => { libSel.clear(); renderGrid(); } }, "Select none"),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn ghost small", onclick: () => libStarSelected() }, "★ Star"),
+      h("button", { class: "btn ghost small", onclick: () => { const pick = clips.filter((c) => libSel.has(c.path)); if (pick.length) { libSelectMode(false); openEditor(pick); } } }, "✂ Edit together"),
+      h("button", { class: "btn small danger", onclick: libDeleteSelected }, "🗑 Delete"),
+      h("button", { class: "btn ghost small", onclick: () => libSelectMode(false) }, "Done")),
+    h("div", { class: "libstore", id: "libStore" }),
     h("div", { class: "grid", id: "grid" }),
     h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No clips yet"),
       h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
   loadClips();
+  libStorageBar();
+}
+// ---- library: sorting, multi-select, storage bar ----
+let libSort = "new", libSel = null;
+const killsOf = (c) => +(c.name.match(/_CS2_.*?(\d+)K$/)?.[1] || 0);
+function libShown() {
+  const q = filterText.toLowerCase();
+  const shown = clips.filter((c) => (!q || c.name.toLowerCase().includes(q)) &&
+    (filterKind !== "starred" || c.starred) && (filterKind !== "auto" || c.name.includes("_CS2_")) &&
+    (filterKind !== "manual" || (!c.name.includes("_CS2_") && !c.name.startsWith("EZRec_"))) && (filterKind !== "recordings" || c.name.startsWith("EZRec_")));
+  const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, big: (a, b) => b.size - a.size,
+    kills: (a, b) => killsOf(b) - killsOf(a) || b.modified - a.modified, name: (a, b) => a.name.localeCompare(b.name) }[libSort];
+  return shown.sort(by);
+}
+function libSelectMode(on) {
+  libSel = on ? new Set() : null;
+  $("#libSelBar")?.classList.toggle("hidden", !on);
+  $("#libSelBtn")?.classList.toggle("hidden", !!on);
+  renderGrid();
+}
+function libSelUpdate() {
+  if (!libSel) return;
+  const n = libSel.size, bytes = clips.filter((c) => libSel.has(c.path)).reduce((a, c) => a + (c.size || 0), 0);
+  $("#libSelCount").textContent = n ? `${n} selected · ${fmtSize(bytes)}` : "Click clips to select them";
+}
+async function libDeleteSelected() {
+  const pick = clips.filter((c) => libSel?.has(c.path));
+  if (!pick.length) return toast("Select some clips first");
+  const starred = pick.filter((c) => c.starred).length;
+  if (!confirm(`Delete ${pick.length} clip${pick.length === 1 ? "" : "s"}?` + (starred ? ` ${starred} of them ${starred === 1 ? "is" : "are"} starred.` : "") + " This can't be undone.")) return;
+  document.querySelectorAll("#grid video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); });
+  let ok = 0, fail = 0;
+  for (const c of pick) {
+    try { await invoke("delete_clip", { path: c.path }); clips = clips.filter((x) => x.path !== c.path); libSel.delete(c.path); ok++; }
+    catch { fail++; }
+  }
+  renderGrid();
+  libStorageBar();
+  toast(`Deleted ${ok} clip${ok === 1 ? "" : "s"}` + (fail ? ` · ${fail} couldn't be deleted (open somewhere else?)` : ""), 3500);
+}
+async function libStarSelected() {
+  const pick = clips.filter((c) => libSel?.has(c.path));
+  if (!pick.length) return toast("Select some clips first");
+  const on = pick.some((c) => !c.starred);
+  for (const c of pick) if (!!c.starred !== on) { try { await invoke("star_clip", { path: c.path, starred: on }); c.starred = on; } catch {} }
+  renderGrid();
+}
+async function libStorageBar() {
+  const el = $("#libStore");
+  if (!el) return;
+  let s;
+  try { s = await rec("storage"); } catch { return; }
+  if (!s || s.usedBytes == null) return;
+  const limit = (S.storage?.limitGB || 0) * 1024 ** 3, cap = limit || s.usedBytes + s.freeBytes;
+  const pct = Math.min(100, (s.usedBytes / Math.max(1, cap)) * 100);
+  el.innerHTML = "";
+  el.append(
+    h("div", { class: "libstore-text" },
+      h("b", {}, fmtSize(s.usedBytes)), h("span", { class: "muted" }, limit ? ` of your ${S.storage.limitGB} GB limit` : " used"),
+      h("span", { class: "muted" }, ` · ${s.clips} clips · ${fmtSize(s.freeBytes)} free on this drive`),
+      h("span", { class: "spacer" }),
+      h("button", { class: "linkbtn small", onclick: () => go("storage") }, "Storage settings")),
+    h("div", { class: "libstore-bar" }, h("i", { class: pct > 90 ? "full" : pct > 75 ? "warn" : "", style: `width:${pct.toFixed(1)}%` })));
 }
 let gridShown = 60;
 const thumbQueue = [];
@@ -887,10 +963,8 @@ function renderGrid() {
   const grid = $("#grid");
   if (!grid) return;
   thumbQueue.length = 0;
-  const q = filterText.toLowerCase();
-  const shown = clips.filter((c) => (!q || c.name.toLowerCase().includes(q)) &&
-    (filterKind !== "starred" || c.starred) && (filterKind !== "auto" || c.name.includes("_CS2_")) &&
-    (filterKind !== "manual" || (!c.name.includes("_CS2_") && !c.name.startsWith("EZRec_"))) && (filterKind !== "recordings" || c.name.startsWith("EZRec_")));
+  const shown = libShown();
+  libSelUpdate();
   $("#clipCount").textContent = `${shown.length} clip${shown.length === 1 ? "" : "s"}`;
   $("#empty").classList.toggle("hidden", clips.length > 0);
   grid.innerHTML = "";
@@ -901,10 +975,16 @@ function renderGrid() {
     if (!c.thumb) queueThumb(c, img);
     const media = h("div", { class: "media" }, img);
     let vid = null;
-    const el = h("div", { class: "clip", onclick: () => openPlayer(c),
+    const picked = libSel?.has(c.path);
+    const el = h("div", { class: "clip" + (libSel ? " selecting" : "") + (picked ? " picked" : ""), onclick: () => {
+        if (!libSel) return openPlayer(c);
+        if (libSel.has(c.path)) libSel.delete(c.path); else libSel.add(c.path);
+        el.classList.toggle("picked", libSel.has(c.path));
+        libSelUpdate();
+      },
       onmouseenter: () => { vid = h("video", { muted: true, autoplay: true, loop: true, src: convertFileSrc(c.path) + "#t=0.5" }); media.append(vid); vid.play().catch(() => {}); },
       onmouseleave: () => { if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; } } },
-      media, c.starred ? h("span", { class: "starred" }, "★") : null,
+      media, libSel ? h("span", { class: "pickbox" }, "✓") : null, c.starred ? h("span", { class: "starred" }, "★") : null,
       c.name.startsWith("EZRec_") ? h("span", { class: "rectag" }, "REC") : null,
       h("div", { class: "qa" },
         h("button", { title: "Copy (then Ctrl+V in Discord)", onclick: (e) => { e.stopPropagation(); copyClip(c); } }, "📋"),

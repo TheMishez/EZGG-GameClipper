@@ -212,6 +212,7 @@ function renderStudio(view) {
       h("button", { class: "btn ghost small", onclick: stProjectsMenu }, "📁 Projects"),
       h("button", { class: "btn ghost small", title: "Undo (Ctrl+Z)", onclick: () => stUndo() }, "↶"),
       h("button", { class: "btn ghost small", title: "Redo (Ctrl+Y)", onclick: () => stUndo(true) }, "↷"),
+      h("button", { class: "btn ghost small", title: "Keyboard shortcuts (?)", onclick: stShortcuts }, "⌨ Shortcuts"),
       h("span", { class: "muted small", id: "stSaved" }),
       h("span", { class: "spacer" }),
       h("div", { class: "seg", id: "stCanvas" }, Object.keys(ST_CANVAS).map((k) => h("button", { "data-v": k, class: st.canvas === k ? "on" : "", onclick: () => { stPush(); st.canvas = k; stMark(); stLayout(); stChanged(); } }, k))),
@@ -457,6 +458,9 @@ function stPanelActive(title, it, kind) {
     case "Zoom & position": return kind === "fxr" ? c.zoom > 1 || c.panX || c.panY : c.zoom > 1 || c.panX !== 0.5 || c.panY !== 0.5;
     case "Color": return kind === "fxr" ? !!(c.exposure || c.temp || c.tint || c.hi || c.sh || c.vib || c.splitAmt || c.contrast !== 1 || c.sat !== 1) : !stGradeIdentity(c);
     case "Effects": return anyFx || !!(fx.flash || fx.punch) || (!!fx.mirror && fx.mirror !== "none");
+    case "Look": case "Motion": case "Stylize": case "Retro":
+      return ST_FX_GROUPS[title].some(([, k]) => fx[k] > 0) || (title === "Motion" && !!fx.mirror && fx.mirror !== "none");
+    case "Kill effects": return !!(fx.flash || fx.punch);
     case "Look": return c.opacity < 1 || c.radius > 0 || c.borderW > 0;
   }
   return false;
@@ -612,7 +616,8 @@ function stRenderInspectorInner() {
         stSlider("Up/down", 0, 1, 0.01, () => c.panY, (v) => (c.panY = v), (v) => Math.round(v * 100) + "%"),
         h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
       stColorPanel(c),
-      stFxPanel(c));
+      ...stFxPanel(c));
+    stClipTabs(box);
   } else if (kind === "title") {
     const t = it;
     const colorRow = (label, get, put) => h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, label),
@@ -1592,10 +1597,34 @@ function stDuplicate() {
   stChanged(true);
 }
 
+// shortcuts only while you're working in the Studio: after clicking into it, not while typing or with a dialog open
+stUi.active = false;
+document.addEventListener("pointerdown", (e) => { stUi.active = !!e.target.closest?.(".studio"); }, true);
+window.addEventListener("blur", () => { stUi.active = false; });
+const ST_KEYS = [
+  ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Home  End", "Go to the start / end"]]],
+  ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete the selected item"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"]]],
+  ["Tools", [["A", "Select tool"], ["B", "Blade (click to cut)"], ["Y", "Slip (move what's inside a clip)"], ["U", "Slide (move a clip between its neighbours)"], ["Esc", "Deselect / back to the select tool"]]],
+  ["Timeline", [["+  -", "Zoom in / out"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["?", "Show / hide this list"]]],
+];
+function stShortcuts() {
+  const old = $("#stKeys");
+  if (old) return old.remove();
+  const dlg = h("div", { class: "st-modalbg", id: "stKeys", onclick: (e) => { if (e.target === dlg) dlg.remove(); } },
+    h("div", { class: "st-modal st-keys" },
+      h("div", { class: "st-row" }, h("h2", {}, "Keyboard shortcuts"), h("span", { class: "spacer" }), h("button", { class: "btn ghost small", onclick: () => dlg.remove() }, "Close")),
+      h("p", { class: "muted small" }, "These work while you're editing in the Studio (click the timeline or preview first). They're off while you type in a box."),
+      h("div", { class: "st-keygrid" }, ST_KEYS.map(([g, rows]) => h("div", {}, h("h3", {}, g),
+        rows.map(([k, d]) => h("div", { class: "st-keyrow" }, h("span", { class: "st-kbds" }, k.split(/\s{2}/).map((x) => h("kbd", {}, x))), h("span", {}, d))))))));
+  document.body.append(dlg);
+}
 document.addEventListener("keydown", (e) => {
   if (page !== "editor" || edTab !== "studio" || !$("#stStage")) return;
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT" && document.activeElement.type !== "range" && document.activeElement.type !== "checkbox" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (e.key === "Escape" && $("#stKeys")) { $("#stKeys").remove(); return; }
+  if (e.key === "?") { e.preventDefault(); stShortcuts(); return; }
+  if (!stUi.active || document.querySelector(".st-modalbg")) return;
   const k = e.key.toLowerCase();
   if (e.ctrlKey && k === "z") { e.preventDefault(); stUndo(e.shiftKey); }
   else if (e.ctrlKey && k === "y") { e.preventDefault(); stUndo(true); }
@@ -2300,32 +2329,48 @@ function stColorPanel(c) {
       h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.color = { ...k }; x.bright = c.bright; x.contrast = c.contrast; x.sat = c.sat; } stChanged(true); toast("Grade copied to every clip"); } }, "Copy to all clips"),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); stApplyLook(c, "none"); stChanged(true); } }, "Reset")));
 }
+// effects come in four groups so the list stays short
+const ST_FX_GROUPS = {
+  Look: [["Blur", "blur"], ["Sharpen", "sharpen"], ["Glow", "glow"], ["Vignette", "vignette"], ["Color pop", "colorPop"]],
+  Motion: [["Shake", "shake"], ["Motion blur", "motionBlur"], ["Zoom blur", "zoomBlur"]],
+  Stylize: [["RGB split", "chroma"], ["Glitch", "glitch"], ["Pixelate", "pixelate"], ["Posterize", "posterize"]],
+  Retro: [["Film grain", "grain"], ["VHS / CRT", "vhs"], ["Cinema bars", "letterbox"]],
+};
+// the clip inspector is split into tabs; each panel belongs to one
+const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
+const ST_TAB_OF = { Speed: "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+function stClipTabs(box) {
+  stUi.clipTab ??= "clip";
+  const panels = [...box.children];
+  const tabOf = (el) => el.classList.contains("st-fxfoot") ? "fx" : ST_TAB_OF[el.querySelector(":scope > h3")?.textContent] || null;
+  const apply = () => {
+    for (const el of panels) { const t = tabOf(el); if (t) el.classList.toggle("hidden", t !== stUi.clipTab); }
+    bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.t === stUi.clipTab));
+  };
+  const it = stSelItem();
+  const dot = (t) => panels.some((el) => tabOf(el) === t && el.querySelector(":scope > h3") && stPanelActive(el.querySelector(":scope > h3").textContent, it, "clip"));
+  const bar = h("div", { class: "st-tabs" }, ST_CLIP_TABS.map(([t, l]) => h("button", { "data-t": t, onclick: () => { stUi.clipTab = t; apply(); } }, l, dot(t) ? h("i", { class: "st-tabdot" }) : null)));
+  panels[0].after(bar);
+  apply();
+}
 function stFxPanel(c) {
   stClipDefaults(c);
-  const f = c.fx, hasKills = c.kills.some((k) => k >= c.in && k <= c.out);
-  return panel("Effects",
-    stSlider("Blur", 0, 1, 0.02, () => f.blur, (v) => (f.blur = v), (v) => Math.round(v * 100)),
-    stSlider("Sharpen", 0, 1, 0.02, () => f.sharpen, (v) => (f.sharpen = v), (v) => Math.round(v * 100)),
-    stSlider("Glow", 0, 1, 0.02, () => f.glow, (v) => (f.glow = v), (v) => Math.round(v * 100)),
-    stSlider("Vignette", 0, 1, 0.02, () => f.vignette, (v) => (f.vignette = v), (v) => Math.round(v * 100)),
-    stSlider("Shake", 0, 1, 0.02, () => f.shake, (v) => (f.shake = v), (v) => Math.round(v * 100)),
-    stSlider("RGB split", 0, 1, 0.02, () => f.chroma, (v) => (f.chroma = v), (v) => Math.round(v * 100)),
-    stSlider("Film grain", 0, 1, 0.02, () => f.grain, (v) => (f.grain = v), (v) => Math.round(v * 100)),
-    stSlider("Cinema bars", 0, 1, 0.02, () => f.letterbox, (v) => (f.letterbox = v), (v) => Math.round(v * 100)),
-    stSlider("Pixelate", 0, 1, 0.02, () => f.pixelate, (v) => (f.pixelate = v), (v) => Math.round(v * 100)),
-    stSlider("Posterize", 0, 1, 0.02, () => f.posterize, (v) => (f.posterize = v), (v) => Math.round(v * 100)),
-    stSlider("Motion blur", 0, 1, 0.02, () => f.motionBlur, (v) => (f.motionBlur = v), (v) => Math.round(v * 100)),
-    stSlider("Zoom blur", 0, 1, 0.02, () => f.zoomBlur, (v) => (f.zoomBlur = v), (v) => Math.round(v * 100)),
-    stSlider("Glitch", 0, 1, 0.02, () => f.glitch, (v) => (f.glitch = v), (v) => Math.round(v * 100)),
-    stSlider("VHS / CRT", 0, 1, 0.02, () => f.vhs, (v) => (f.vhs = v), (v) => Math.round(v * 100)),
-    stSlider("Color pop", 0, 1, 0.02, () => f.colorPop, (v) => (f.colorPop = v), (v) => Math.round(v * 100)),
-    stPopHue(f),
-    h("span", { class: "muted small" }, "Mirror / flip"),
-    stSegBtns([["none", "Off"], ["h", "Flip ↔"], ["v", "Flip ↕"], ["sym", "Mirror"]], f.mirror || "none", (v) => (f.mirror = v)),
-    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.flash, onchange: (e) => { stPush(); f.flash = e.target.checked; stChanged(true); } }), h("span", {}, "White flash on every kill")),
-    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.punch, onchange: (e) => { stPush(); f.punch = e.target.checked; stChanged(true); } }), h("span", {}, "Punch-in zoom on every kill")),
-    h("p", { class: "muted small" }, hasKills ? `${c.kills.filter((k) => k >= c.in && k <= c.out).length} kill(s) in this clip (from CS2 auto-clipping).` : "Kill effects need a clip with kills recorded by CS2 auto-clipping."),
-    h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.fx = { ...f }; } stChanged(true); toast("Effects copied to every clip"); } }, "Copy to all clips"));
+  const f = c.fx, nk = c.kills.filter((k) => k >= c.in && k <= c.out).length;
+  const sl = ([label, key]) => stSlider(label, 0, 1, 0.02, () => f[key], (v) => (f[key] = v), (v) => Math.round(v * 100));
+  const chk = (key, label) => h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f[key], onchange: (e) => { stPush(); f[key] = e.target.checked; stChanged(true); } }), h("span", {}, label));
+  return [
+    panel("Look", ...ST_FX_GROUPS.Look.map(sl), stPopHue(f)),
+    panel("Motion", ...ST_FX_GROUPS.Motion.map(sl),
+      h("span", { class: "muted small" }, "Mirror / flip"),
+      stSegBtns([["none", "Off"], ["h", "Flip ↔"], ["v", "Flip ↕"], ["sym", "Mirror"]], f.mirror || "none", (v) => (f.mirror = v))),
+    panel("Stylize", ...ST_FX_GROUPS.Stylize.map(sl)),
+    panel("Retro", ...ST_FX_GROUPS.Retro.map(sl)),
+    panel("Kill effects", chk("flash", "White flash on every kill"), chk("punch", "Punch-in zoom on every kill"),
+      h("p", { class: "muted small" }, nk ? `${nk} kill(s) in this clip (from CS2 auto-clipping).` : "Needs a clip with kills recorded by CS2 auto-clipping.")),
+    h("div", { class: "st-row st-fxfoot" },
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.fx = { ...f }; } stChanged(true); toast("Effects copied to every clip"); } }, "Copy effects to all clips"),
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); c.fx = { ...ST_FX0 }; stChanged(true); } }, "Reset effects")),
+  ];
 }
 // colour pop: which colour stays in colour (the rest goes black and white)
 const ST_POP_HUES = [[0, "#ff3030", "Red"], [30, "#ff9a1f", "Orange"], [55, "#ffe11f", "Yellow"], [120, "#2fdc4a", "Green"], [190, "#25c8ff", "Cyan"], [225, "#3a6cff", "Blue"], [285, "#b04cff", "Purple"], [320, "#ff4cc4", "Pink"]];
@@ -2830,12 +2875,10 @@ function stFxrPanel(r) {
       S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
       S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
-    panel("Effects",
-      S2("Blur", 0, 1, 0.02, "blur"), S2("Sharpen", 0, 1, 0.02, "sharpen"), S2("Glow", 0, 1, 0.02, "glow"),
-      S2("Vignette", 0, 1, 0.02, "vignette"), S2("Shake", 0, 1, 0.02, "shake"), S2("RGB split", 0, 1, 0.02, "chroma"),
-      S2("Film grain", 0, 1, 0.02, "grain"), S2("Cinema bars", 0, 1, 0.02, "letterbox"), S2("Pixelate", 0, 1, 0.02, "pixelate"), S2("Posterize", 0, 1, 0.02, "posterize"),
-      S2("Motion blur", 0, 1, 0.02, "motionBlur"), S2("Zoom blur", 0, 1, 0.02, "zoomBlur"), S2("Glitch", 0, 1, 0.02, "glitch"), S2("VHS / CRT", 0, 1, 0.02, "vhs"),
-      S2("Color pop", 0, 1, 0.02, "colorPop"), stPopHue(r)),
+    panel("Look", ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r)),
+    panel("Motion", ...ST_FX_GROUPS.Motion.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
+    panel("Stylize", ...ST_FX_GROUPS.Stylize.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
+    panel("Retro", ...ST_FX_GROUPS.Retro.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Color",
       h("div", { class: "st-looks" }, ST_LOOKS.map(([key, label, v]) => h("button", { class: (r.look || "none") === key ? "on" : "", onclick: () => {
         stPush();
