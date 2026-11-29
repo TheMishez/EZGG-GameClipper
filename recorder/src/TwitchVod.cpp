@@ -13,6 +13,8 @@
 
 #include "Exporter.h"  // MakeThumbnail, ThumbPath
 #include "JsonUtil.h"
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include "Settings.h"  // AppDataDir
 #include "Streamer.h"  // AudioLoudnessPerSecond, PickPeaks
 
