@@ -1500,7 +1500,7 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
-  ["0.1.83", [
+  ["0.1.82", [
     "Replay on an SSD: Recording → “Keep the replay in” → SSD frees the replay's RAM (RAM stays the default)",
     "New “Balanced” quality preset: native resolution at 60 fps with about 40% less RAM than High",
     "When the clipper window is minimized it now lets go of its memory, so your game gets it",
