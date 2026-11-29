@@ -355,7 +355,8 @@ const PAGES = [
         invoke("app_version").then((x) => (v.textContent = "v" + x));
         return h("div", { class: "row block" }, h("p", {}, "Version ", v, " · Lightweight game clipper: GPU encoding, RAM replay buffer, nothing injected into games."),
           h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log"),
-          h("button", { class: "btn ghost small", onclick: sendLogs }, "📦 Send logs (for bug reports)"));
+          h("div", { class: "st-row" }, h("button", { class: "btn ghost small", onclick: sendLogs }, "📦 Send logs (for bug reports)"),
+            h("button", { class: "btn ghost small", onclick: showWelcome }, "Run the setup again")));
       } }] },
       { title: "Updates", rows: [
         { k: "ui.autoUpdate", type: "toggle", label: "Check for updates when the app opens" },
@@ -1232,6 +1233,10 @@ document.addEventListener("keydown", (e) => {
   renderPage();
   await pollStatus();
   setInterval(pollStatus, 2000);
+  if (!S.ui?.welcomed) {
+    if (document.readyState === "complete") showWelcome();
+    else window.addEventListener("load", () => showWelcome(), { once: true });
+  }
   if (S.ui?.autoUpdate !== false) setTimeout(() => checkUpdate(false), 3000);
 })();
 
