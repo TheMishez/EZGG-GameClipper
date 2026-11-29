@@ -602,6 +602,7 @@ function stRenderInspectorInner() {
         h("span", { class: "muted small" }, "Sound when slowed / sped up"),
         stSegBtns([["tape", "Slow-mo sound"], ["stretch", "Keep pitch"], ["mute", "Mute"]], c.slowAudio || "tape", (v) => (c.slowAudio = v)),
         h("p", { class: "muted small" }, (c.slowAudio || "tape") === "tape" ? "Slower and deeper, like movie slow-mo." : c.slowAudio === "stretch" ? "Same voices and pitch, just stretched." : "Silent while the speed is changed.")),
+      ...(c.freeze > 0 ? [] : [stSectionPanel(c)]),
       panel("Fades",
         stSlider("Fade in", 0, 3, 0.05, () => c.fadeIn, (v) => (c.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => c.fadeOut, (v) => (c.fadeOut = v), (v) => v.toFixed(2) + "s"),
@@ -1301,6 +1302,48 @@ function stAddMarker() {
   toast("Marker added (double-click it to name it)", 1500);
 }
 // split anything at a time (blade tool / S)
+// speed for just part of a clip: the section becomes its own block (with its own speed), eased in and out
+function stSectionPanel(c) {
+  const o = (stUi.sec ??= { speed: 0.5, len: 2, smooth: true });
+  const pick = (opts, key) => h("div", { class: "seg wide" }, opts.map(([v, l]) => h("button", { class: o[key] === v ? "on" : "",
+    onclick: (e) => { o[key] = v; e.target.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.target)); } }, l)));
+  return panel("Speed for a section",
+    h("p", { class: "muted small" }, "Slow-mo or speed up just one moment. Put the playhead where it should start, pick a speed and how long, then apply."),
+    h("span", { class: "muted small" }, "Speed"),
+    pick([[0.25, "0.25×"], [0.5, "0.5×"], [0.75, "0.75×"], [1.5, "1.5×"], [2, "2×"], [4, "4×"]], "speed"),
+    h("span", { class: "muted small" }, "Length (of the original footage)"),
+    pick([[0.5, "0.5s"], [1, "1s"], [2, "2s"], [3, "3s"], [5, "5s"], [0, "To end"]], "len"),
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: o.smooth, onchange: (e) => (o.smooth = e.target.checked) }), h("span", {}, "Smooth (ease into and out of the new speed)")),
+    h("button", { class: "btn small", onclick: () => stSpeedSection(c, o.speed, o.len, o.smooth) }, "⏱ Apply from the playhead"));
+}
+function stSpeedSection(c, speed, len, smooth) {
+  const L = stTimes(), i = st.clips.indexOf(c);
+  if (i < 0) return;
+  if (c.reverse) return toast("Turn off “Play backwards” first, or apply the speed to the whole clip.");
+  if (stUi.t < L.start[i] - 0.001 || stUi.t > L.start[i] + L.dur[i] + 0.001) return toast("Move the playhead onto this clip first (where the section should start).");
+  let a = cMap(c).src(clamp(stUi.t - L.start[i], 0, L.dur[i]));
+  if (c.out - a < 0.1) return toast("The playhead is at the very end of the clip. Move it back a bit.");
+  if (a - c.in < 0.1) a = c.in;
+  let b = len > 0 ? Math.min(c.out, a + len) : c.out;
+  if (c.out - b < 0.1) b = c.out;
+  stPush();
+  const copy = (x) => ({ ...JSON.parse(JSON.stringify(x)), id: uid() });
+  const pieces = [];
+  if (a > c.in) { const p = copy(c); p.out = a; p.fadeOut = 0; p.tr = null; pieces.push(p); }
+  const m = copy(c);
+  m.in = a; m.out = b; m.speed = speed;
+  const e = Math.min(0.3, (b - a) * 0.25);
+  m.ramp = smooth && b - a > 0.3 ? [[a, (c.speed || 1)], [a + e, speed], [b - e, speed], [b, (c.speed || 1)]] : [];
+  if (a > c.in) m.fadeIn = 0;
+  if (b < c.out) { m.fadeOut = 0; m.tr = null; }
+  pieces.push(m);
+  if (b < c.out) { const p = copy(c); p.in = b; p.fadeIn = 0; pieces.push(p); }
+  st.clips.splice(i, 1, ...pieces);
+  stUi.sel = { kind: "clip", id: m.id };
+  stUi.clipTab = "speed";
+  stChanged(true);
+  toast(`${speed}× section added (${(b - a).toFixed(1)}s of footage). Click it on the timeline to change it.`, 4000);
+}
 // freeze frame: cut the clip at the playhead and hold that moment (white flash + a slight zoom)
 function stFreezeAt(c) {
   const L = stTimes(), i = st.clips.indexOf(c);
@@ -2350,7 +2393,7 @@ const ST_FX_GROUPS = {
 };
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
-const ST_TAB_OF = { Speed: "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+const ST_TAB_OF = { Speed: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
