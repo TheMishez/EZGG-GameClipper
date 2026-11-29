@@ -2152,7 +2152,7 @@ async function stQueueRun() {
       j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
       if (s.running) { stDrawQueue(); continue; }
       if (s.error) { j.status = s.error === "cancelled" ? "cancelled" : "failed"; j.error = s.error; }
-      else { j.status = "done"; j.out = s.out; j.renderer = s.renderer; }
+      else { j.status = "done"; j.out = s.out; j.renderer = s.renderer; j.stats = s.stats; }
       break;
     }
     stDrawQueue();
@@ -2161,7 +2161,7 @@ async function stQueueRun() {
   const done = stQueue.filter((j) => j.status === "done").length;
   if (done) {
     const last = [...stQueue].reverse().find((j) => j.status === "done");
-    exportDoneToast(last?.out, (done > 1 ? `${done} videos exported` : "Export done") + (last?.renderer ? ` · ${last.renderer.split(" ·")[0]}` : ""));
+    exportDoneToast(last?.out, (done > 1 ? `${done} videos exported` : "Export done") + (last?.renderer ? ` · ${last.renderer.split(" ·")[0]}` : ""), last?.stats);
   }
   stDrawQueue();
 }
@@ -2175,7 +2175,7 @@ function stDrawQueue() {
     box.append(h("div", { class: "st-qrow " + j.status },
       h("div", { class: "st-qname" }, h("b", {}, j.name), h("small", {}, j.label)),
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
-        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
+        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
       j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel") :
       h("button", { class: "x", title: "Remove", onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));

@@ -31,6 +31,29 @@ function set(path, val) {
   ks.slice(0, -1).forEach((k) => (o = o[k] ??= {}));
   o[ks.at(-1)] = val;
 }
+// live recorder load, refreshed with every status poll
+function perfCard() {
+  const box = h("div", { class: "perf", id: "perfCard" });
+  const draw = () => {
+    if (!document.body.contains(box) && box.isConnected === false && drawn) return;
+    drawn = true;
+    const st = status || {};
+    const on = st.running && !st.error;
+    const cpu = st.cpu ?? 0, ram = st.ramMB ?? 0, dropped = st.dropped ?? 0;
+    const cell = (label, value, note, bad) => h("div", { class: "perf-cell" + (bad ? " bad" : "") }, h("small", { class: "muted" }, label), h("b", {}, value), note ? h("small", { class: "muted" }, note) : null);
+    box.innerHTML = "";
+    box.append(
+      cell("CPU", st.cpu == null ? "–" : (cpu < 0.1 ? "<0.1" : cpu.toFixed(1)) + "%", "of your whole PC", cpu > 5),
+      cell("Memory", st.ramMB == null ? "–" : (ram >= 1024 ? (ram / 1024).toFixed(1) + " GB" : Math.round(ram) + " MB"), on ? "mostly the replay" : "recorder idle"),
+      cell("Dropped frames", on ? String(dropped) : "–", dropped ? "lower FPS or quality" : on ? "none, smooth" : "", dropped > 0),
+      cell("Recording", on ? `${st.width}×${st.height} · ${st.fps} fps` : st.running ? "waiting for a game" : "off", on ? (st.encoder || "").replace(/ Encoder MFT| MFT/g, "") : ""));
+  };
+  let drawn = false;
+  draw();
+  clearInterval(perfCard.t);
+  perfCard.t = setInterval(() => { if (!$("#perfCard")) return clearInterval(perfCard.t); draw(); }, 2000);
+  return box;
+}
 // in-app confirm dialog (instead of the browser's plain popup). Resolves true / false.
 // opts: { title, body, ok, cancel, danger, image, dontAsk: settings key to switch off with "Don't ask again" }
 function askConfirm(msg, opts = {}) {
@@ -109,11 +132,16 @@ function actionToast(title, sub, actions = [], { ms = 8000, image = null } = {})
   el.onmouseleave = () => { t = setTimeout(close, 3000); };
 }
 // after an export: play it, find it, or share it
-async function exportDoneToast(outPath, label = "Export done") {
+// "2.4x real time · 144 fps · GPU" from the exporter's stats
+function exportSpeed(st) {
+  if (!st || !st.fps) return "";
+  return `${st.speed >= 1 ? st.speed.toFixed(1) + "× real time" : "took " + Math.round(st.secs) + " s"} · ${Math.round(st.fps)} fps`;
+}
+async function exportDoneToast(outPath, label = "Export done", stats = null) {
   await loadClips().catch(() => {});
   const c = clips.find((x) => x.path.toLowerCase() === String(outPath || "").toLowerCase());
   const name = String(outPath || "").split("\\").pop();
-  actionToast(label, name, [
+  actionToast(label, [name, exportSpeed(stats)].filter(Boolean).join(" · "), [
     ["▶ Play", () => c ? openPlayer(c) : invoke("open_path", { path: outPath })],
     ["Show in Exports", () => go("exports")],
     ["📋 Copy for Discord", () => c ? copyClip(c) : toast("Open the Exports page to copy it")],
@@ -234,6 +262,7 @@ const PAGES = [
           : "Off: only clips are saved. Matches aren't recorded." },
         { k: "cs2.matchCasual", type: "toggle", label: "Also record Casual and other modes", show: () => get("cs2.recordMatches") },
       ] },
+      { title: "Performance", desc: "How heavy the clipper is on your PC right now. Check this while a game is open.", rows: [{ type: "custom", render: perfCard }] },
       { title: "Quality", desc: "A preset sets the three numbers under it. Change one and it becomes Custom.", rows: [
         { k: "preset", type: "select", label: "Preset", desc: "High is native resolution at 60 fps.",
           options: [["performance", "Performance"], ["high", "High (recommended)"], ["max", "Max"], ["custom", "Custom"]],
@@ -1456,6 +1485,13 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.81", [
+    "Much faster exports: clips are now decoded on your graphics card",
+    "Frames go to the encoder in its own format, converted on all CPU cores, while the next frame is being drawn",
+    "Resizing and cropping (zoom, 9:16) now use all CPU cores",
+    "“Export done” shows how fast it went (e.g. 2.4× real time · 142 fps)",
+    "New Performance panel on the Recording page: the clipper's CPU, memory and dropped frames, live",
+  ]],
   ["0.1.78", [
     "Faster exports: heavy effects (zoom blur, glitch, VHS, colour pop) now run on your graphics card",
     "Everything else in an export uses all your CPU cores instead of one",
