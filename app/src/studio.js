@@ -1971,12 +1971,12 @@ function stFxPanel(c) {
 function stABBox() {
   return h("div", { class: "st-abbox" },
       h("b", {}, "Only for part of the video?"),
-      h("p", { class: "muted small" }, "Put the playhead where it should start and set A, move to where it ends and set B, then add an effect region. Keys: I = A, O = B."),
+      h("p", { class: "muted small" }, "1) Set the sliders above. 2) Playhead to the start → ⚑ Set A (I). 3) Playhead to the end → ⚑ Set B (O). 4) Make it A→B only: the settings move into a region and the rest of the clip goes back to normal."),
       h("div", { class: "st-row" },
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Set A"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ Set B"),
-        h("button", { class: "btn small", onclick: () => stAddFxRegion() }, "✦ Add effect A→B")),
-      h("p", { class: "muted small" }, "The region has its own zoom & position, color and effects, so the rest of the clip stays as it is."));
+        h("button", { class: "btn small", onclick: () => stAddFxRegion(null, stUi.sel?.kind === "clip" ? stSelItem() : null) }, "✦ Make it A→B only")),
+      h("p", { class: "muted small" }, stUi.markA != null || stUi.markB != null ? `A: ${stUi.markA != null ? fmtT(stUi.markA) : "–"} · B: ${stUi.markB != null ? fmtT(stUi.markB) : "–"}` : "No flags set yet."));
 }
 
 // ---------------- text in the preview (mirrors the exporter's DrawTitle) ----------------
@@ -2367,17 +2367,35 @@ function stSetFlag(which) {
   stUi["mark" + which] = Math.round(stUi.t * 100) / 100;
   if (stUi.markA != null && stUi.markB != null && stUi.markB < stUi.markA) [stUi.markA, stUi.markB] = [stUi.markB, stUi.markA];
   stDrawTimeline();
+  stRenderInspector();
   toast(`Flag ${which} at ${fmtT(stUi.t)}${stUi.markA != null && stUi.markB != null ? " · now press ✦ Add effect A→B" : ""}`, 1800);
 }
-function stAddFxRegion(preset) {
+// fromClip: the clip whose panel the button was pressed in. Its zoom / colour / effects move into the region
+// (that's what "only for part of the video" means), and the rest of the clip goes back to normal.
+function stAddFxRegion(preset, fromClip) {
   let a = stUi.markA, b = stUi.markB;
-  if (a == null || b == null || b - a < 0.1) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
+  if (a == null || b == null || b - a < 0.1) {
+    if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
+    else return toast("Set A and B first: move the playhead to the start and press ⚑ Set A (or I), then to the end and press ⚑ Set B (or O).", 5000);
+  }
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, ...ST_FXR0, ...(preset || {}) };
+  const moved = {};
+  if (fromClip) {
+    const c = stClipDefaults(fromClip), k = c.color, f = c.fx;
+    if (c.zoom > 1.001 || c.panX !== 0.5 || c.panY !== 0.5) { Object.assign(moved, { zoom: c.zoom, panX: (c.panX - 0.5) * 2, panY: (c.panY - 0.5) * 2 }); c.zoom = 1; c.panX = c.panY = 0.5; }
+    const col = { exposure: k.exposure, temp: k.temp, tint: k.tint, hi: k.hi, sh: k.sh, vib: k.vib, contrast: c.contrast, sat: c.sat, splitSh: k.splitSh, splitHi: k.splitHi, splitAmt: k.splitAmt, look: k.look };
+    if (!stGradeIdentity(c)) { Object.assign(moved, col); stApplyLook(c, "none"); }
+    const fx = {};
+    for (const n of ["blur", "sharpen", "glow", "vignette", "shake", "chroma"]) if (f[n]) { fx[n] = f[n]; f[n] = 0; }
+    Object.assign(moved, fx);
+  }
+  const r = { id: uid(), at: a, dur: b - a, ...ST_FXR0, ...(preset || {}), ...moved };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
+  toast(Object.keys(moved).length ? `Your settings now only apply from ${fmtT(a)} to ${fmtT(b)} (purple block on the FX track).` :
+    `Effect region ${fmtT(a)} → ${fmtT(b)} added. Pick a preset or move the sliders on the right.`, 4500);
 }
 // the clip as it should look at time t, with any effect regions on top (same maths as the export)
 function stEffClip(c, t) {
