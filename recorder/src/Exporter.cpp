@@ -14,6 +14,7 @@
 #include <cmath>
 #include <sstream>
 #include <winrt/Windows.Data.Json.h>
+#include "JsonUtil.h"
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 
@@ -172,16 +173,16 @@ InputData LoadInputs(const std::wstring& clip) {
   if (!JsonObject::TryParse(winrt::to_hstring(text), root) || !root.HasKey(L"inputs") ||
       root.GetNamedValue(L"inputs").ValueType() != JsonValueType::Object)
     return d;
-  auto in = root.GetNamedValue(L"inputs").as<JsonObject>();
+  auto in = JsonAsObject(root.GetNamedValue(L"inputs"));
   if (in.HasKey(L"keys"))
     for (auto v : in.GetNamedArray(L"keys")) {
-      auto a = v.as<JsonArray>();
+      auto a = JsonAsArray(v);
       if (a.Size() < 3) continue;
       d.keys[Utf8(std::wstring(a.GetStringAt(1)))].push_back({a.GetNumberAt(0), a.GetNumberAt(2) != 0});
     }
   if (in.HasKey(L"mouse"))
     for (auto v : in.GetNamedArray(L"mouse")) {
-      auto a = v.as<JsonArray>();
+      auto a = JsonAsArray(v);
       if (a.Size() >= 3) d.mouse.push_back({a.GetNumberAt(0), (int)a.GetNumberAt(1), (int)a.GetNumberAt(2)});
     }
   for (auto& [k, v] : d.keys) std::stable_sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.first < y.first; });
@@ -204,7 +205,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   if (o.HasKey(L"segments") && o.GetNamedValue(L"segments").ValueType() == JsonValueType::Array) {
     for (auto v : o.GetNamedArray(L"segments")) {
       if (v.ValueType() != JsonValueType::Object) continue;
-      auto so = v.as<JsonObject>();  // (GetObject clashes with a windows.h macro)
+      auto so = JsonAsObject(v);  // (GetObject clashes with a windows.h macro)
       Segment g;
       g.src = Str(so, L"src");
       g.start = std::max(0.0, Num(so, L"start", 0));
@@ -224,7 +225,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (so.HasKey(L"ramp") && so.GetNamedValue(L"ramp").ValueType() == JsonValueType::Array)
         for (auto kv : so.GetNamedArray(L"ramp")) {
           if (kv.ValueType() != JsonValueType::Array) continue;
-          auto a = kv.as<JsonArray>();
+          auto a = JsonAsArray(kv);
           if (a.Size() >= 2) g.ramp.push_back({a.GetNumberAt(0), std::clamp(a.GetNumberAt(1), 0.1, 8.0)});
         }
       std::sort(g.ramp.begin(), g.ramp.end());
@@ -296,7 +297,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   if (o.HasKey(L"titles") && o.GetNamedValue(L"titles").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"titles")) {
       if (v.ValueType() != JsonValueType::Object) continue;
-      auto to = v.as<JsonObject>();
+      auto to = JsonAsObject(v);
       Title t;
       t.text = Str(to, L"text");
       t.start = Num(to, L"start", 0);
@@ -325,7 +326,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   if (o.HasKey(L"audio") && o.GetNamedValue(L"audio").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"audio")) {
       if (v.ValueType() != JsonValueType::Object) continue;
-      auto ao = v.as<JsonObject>();
+      auto ao = JsonAsObject(v);
       AudioItem a;
       a.src = Str(ao, L"src");
       a.at = std::max(0.0, Num(ao, L"at", 0));
@@ -343,7 +344,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   if (o.HasKey(L"overlays") && o.GetNamedValue(L"overlays").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"overlays")) {
       if (v.ValueType() != JsonValueType::Object) continue;
-      auto ov = v.as<JsonObject>();
+      auto ov = JsonAsObject(v);
       Overlay x;
       x.src = Str(ov, L"src");
       x.image = boolOf(ov, L"image");
@@ -368,7 +369,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   if (o.HasKey(L"fxRegions") && o.GetNamedValue(L"fxRegions").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"fxRegions")) {
       if (v.ValueType() != JsonValueType::Object) continue;
-      auto r = v.as<JsonObject>();
+      auto r = JsonAsObject(v);
       FxRegion x;
       x.start = Num(r, L"start", 0);
       x.end = Num(r, L"end", 0);
@@ -2200,7 +2201,7 @@ bool RunWhisper(SubJob& job, const std::wstring& wav, std::string& wordsJson) {
   bool first = true;
   for (auto v : root.GetNamedArray(L"transcription")) {
     if (v.ValueType() != JsonValueType::Object) continue;
-    auto seg = v.as<JsonObject>();
+    auto seg = JsonAsObject(v);
     std::wstring w = Str(seg, L"text");
     while (!w.empty() && iswspace(w.front())) w.erase(w.begin());
     while (!w.empty() && iswspace(w.back())) w.pop_back();

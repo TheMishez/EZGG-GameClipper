@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <winrt/Windows.Data.Json.h>
+#include "JsonUtil.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 
@@ -130,7 +131,7 @@ Settings LoadSettings() {
     if (a.HasKey(L"extraOutputs") && a.GetNamedValue(L"extraOutputs").ValueType() == JsonValueType::Array) {
       for (auto v : a.GetNamedArray(L"extraOutputs")) {
         if (v.ValueType() != JsonValueType::Object || s.audio.extraOutputs.size() >= 4) continue;
-        auto o = v.as<JsonObject>();  // (GetObject clashes with a windows.h macro)
+        auto o = JsonAsObject(v);  // (GetObject clashes with a windows.h macro)
         ExtraOutput e;
         e.id = Str(o, L"id", L"");
         e.volume = Num(o, L"volume", 100, 0, 200);
