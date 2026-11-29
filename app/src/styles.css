@@ -617,3 +617,4 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-vlpic.split span:first-child { flex: 0 0 34%; background: #4a6b8a; } .st-vlpic.split span:last-child { background: #7a5a2a; }
 .st-vlpic.blur { background: linear-gradient(#2b3540, #2b3540); justify-content: center; } .st-vlpic.blur span:first-child { flex: 0 0 34%; background: #4a6b8a; } .st-vlpic.blur span:last-child { display: none; }
 .btn.small.on { border-color: var(--accent); color: var(--accent); }
+.st-sub { white-space: nowrap; }

@@ -2090,6 +2090,7 @@ async function stGenerateSubs(source) {
   });
   all.sort((a, b) => a.T0 - b.T0);
   stPush();
+  if (st.canvas === "9:16" && st.subStyle.maxChars > 22) st.subStyle.maxChars = 18;  // shorter lines for vertical video
   st.subWords = all;
   st.subs = stGroupSubs(all);
   stUi.sel = null;
