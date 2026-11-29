@@ -281,6 +281,11 @@ fn list_clips(dir: String) -> Vec<Value> {
             let thumb = app_dir()
                 .join("thumbs")
                 .join(format!("{}_{}.jpg", stem, meta.len()));
+            let cam = cam_path(&p);
+            let webcam = if cam.exists() {
+                json!({ "path": cam.display().to_string(),
+                        "offset": side.get("webcam").and_then(|w| w.get("offset")).cloned().unwrap_or(json!(0)) })
+            } else { Value::Null };
             out.push(json!({
                 "thumb": if thumb.exists() { thumb.display().to_string() } else { String::new() },
                 "path": p.display().to_string(),
@@ -290,13 +295,7 @@ fn list_clips(dir: String) -> Vec<Value> {
                 "game": side.get("game").cloned().unwrap_or(json!("")),
                 "starred": side.get("starred").cloned().unwrap_or(json!(false)),
                 "events": side.get("events").cloned().unwrap_or(json!([])),
-                "webcam": {
-                    let cam = cam_path(&p);
-                    if cam.exists() {
-                        json!({ "path": cam.display().to_string(),
-                                "offset": side.get("webcam").and_then(|w| w.get("offset")).cloned().unwrap_or(json!(0)) })
-                    } else { Value::Null }
-                },
+                "webcam": webcam,
                 "exported": exported
             }));
         }
