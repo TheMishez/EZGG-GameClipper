@@ -235,7 +235,10 @@ fn output_dir() -> String {
 #[tauri::command]
 fn list_clips(dir: String) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
+    // recorded clips live in the folder; exports in its "Exports" subfolder (older exports sit next to the clips)
+    let base = PathBuf::from(&dir);
+    for (folder, in_exports) in [(base.clone(), false), (base.join("Exports"), true)] {
+      if let Ok(rd) = fs::read_dir(&folder) {
         for e in rd.flatten() {
             let p = e.path();
             if p.extension()
@@ -255,7 +258,10 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let side: Value = fs::read_to_string(p.with_extension("json"))
+            let side_path = p.with_extension("json");
+            // anything the recorder saved has a .json next to it; exports don't
+            let exported = in_exports || !side_path.exists();
+            let side: Value = fs::read_to_string(&side_path)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(json!({}));
@@ -275,9 +281,11 @@ fn list_clips(dir: String) -> Vec<Value> {
                 "modified": modified,
                 "game": side.get("game").cloned().unwrap_or(json!("")),
                 "starred": side.get("starred").cloned().unwrap_or(json!(false)),
-                "events": side.get("events").cloned().unwrap_or(json!([]))
+                "events": side.get("events").cloned().unwrap_or(json!([])),
+                "exported": exported
             }));
         }
+      }
     }
     out.sort_by(|a, b| b["modified"].as_u64().cmp(&a["modified"].as_u64()));
     out

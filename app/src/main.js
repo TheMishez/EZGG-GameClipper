@@ -69,6 +69,12 @@ function askConfirm(msg, opts = {}) {
     okBtn.focus();
   });
 }
+// where exported videos go: an "Exports" folder inside the clips folder
+function exportsDir(src) {
+  let base = outDir || (src || "").replace(/[^\\/]+$/, "");
+  base = base.replace(/[\\/]+$/, "").replace(/[\\/]Exports$/i, "");
+  return base + "\\Exports\\";
+}
 function toast(msg, ms = 2500) {
   const t = $("#toast");
   t.textContent = msg;
@@ -786,6 +792,7 @@ function renderNav() {
     nav.append(h("button", { class: "nav-item" + (page === p.id ? " active" : ""), onclick: () => go(p.id) }, h("span", { class: "ico" }, p.icon), p.title));
   }
   $(".nav-item.lib").classList.toggle("active", page === "library");
+  $(".nav-item.exp").classList.toggle("active", page === "exports");
   $(".nav-item.edit").classList.toggle("active", page === "editor");
   $(".nav-item.proj").classList.toggle("active", page === "projects");
   $(".nav-item.matches").classList.toggle("active", page === "matches" || page === "match");
@@ -806,7 +813,7 @@ function renderPage() {
   stopMeter();
   if (typeof stStop === "function" && st) stStop();
   if (typeof stopEdPlayback === "function") stopEdPlayback();
-  if (page === "library") return renderLibrary();
+  if (page === "library" || page === "exports") return renderLibrary();
   if (page === "editor") return renderEditor();
   if (page === "projects") return renderProjects();
   if (page === "matches") return renderMatches();
@@ -908,7 +915,7 @@ async function pollStatus() {
       pollStatus.lastM = status.matchesSaved;
     }
     if (status.clipsSaved !== pollStatus.last) {
-      if (pollStatus.last !== undefined && page === "library") loadClips();
+      if (pollStatus.last !== undefined && (page === "library" || page === "exports")) loadClips();
       pollStatus.last = status.clipsSaved;
     }
   } catch {
@@ -926,6 +933,7 @@ async function pollStatus() {
 $("#recBtn").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("record"); setTimeout(pollStatus, 400); } catch (e) { toast(String(e)); } };
 $("#clipNow").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
+$(".nav-item.exp").onclick = () => go("exports");
 $(".nav-item.edit").onclick = () => go("editor");
 $(".nav-item.proj").onclick = () => go("projects");
 $(".nav-item.matches").onclick = () => go("matches");
@@ -935,20 +943,21 @@ let filterText = "", filterKind = "";
 async function loadClips() {
   if (!outDir) outDir = await invoke("output_dir");
   clips = await invoke("list_clips", { dir: outDir });
-  if (page === "library") renderGrid();
+  if (page === "library" || page === "exports") renderGrid();
 }
 function renderLibrary() {
   const view = $("#view");
   view.append(h("div", { class: "libpage" },
+    page === "exports" ? h("div", { class: "lib-head" }, h("h1", {}, "Exports"), h("p", { class: "muted" }, "Videos you made in the Editor and Studio. New exports are saved in the Exports folder inside your clips folder.")) : null,
     h("div", { class: "toolbar" },
-      h("input", { type: "text", placeholder: "Search clips", value: filterText, oninput: (e) => { filterText = e.target.value; renderGrid(); } }),
-      h("select", { onchange: (e) => { filterKind = e.target.value; renderGrid(); } },
+      h("input", { type: "text", placeholder: page === "exports" ? "Search exports" : "Search clips", value: filterText, oninput: (e) => { filterText = e.target.value; renderGrid(); } }),
+      page === "exports" ? null : h("select", { onchange: (e) => { filterKind = e.target.value; renderGrid(); } },
         [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["manual", "Hotkey clips"], ["recordings", "Recordings"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
       h("select", { title: "Sort", onchange: (e) => { libSort = e.target.value; renderGrid(); } },
         [["new", "Newest first"], ["old", "Oldest first"], ["big", "Biggest first"], ["kills", "Most kills"], ["name", "Name A–Z"]].map(([v, l]) => h("option", { value: v, selected: v === libSort }, l))),
       h("span", { class: "muted spacer", id: "clipCount" }),
       h("button", { class: "btn ghost small", id: "libSelBtn", onclick: () => libSelectMode(!libSel) }, "Select"),
-      h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir }) }, "Open folder"),
+      h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: page === "exports" ? exportsDir().replace(/\\$/, "") : outDir }) }, "Open folder"),
       h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
     h("div", { class: "libsel hidden", id: "libSelBar" },
       h("b", { id: "libSelCount" }, "0 selected"),
@@ -961,8 +970,11 @@ function renderLibrary() {
       h("button", { class: "btn ghost small", onclick: () => libSelectMode(false) }, "Done")),
     h("div", { class: "libstore", id: "libStore" }),
     h("div", { class: "grid", id: "grid" }),
-    h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No clips yet"),
-      h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
+    page === "exports"
+      ? h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No exports yet"),
+          h("p", {}, "Videos you export from the Editor or Studio show up here."))
+      : h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No clips yet"),
+          h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
   loadClips();
   libStorageBar();
 }
@@ -970,10 +982,11 @@ function renderLibrary() {
 let libSort = "new", libSel = null;
 const killsOf = (c) => +(c.name.match(/_CS2_.*?(\d+)K$/)?.[1] || 0);
 function libShown() {
+  const fk = page === "exports" ? "" : filterKind;
   const q = filterText.toLowerCase();
-  const shown = clips.filter((c) => (!q || c.name.toLowerCase().includes(q)) &&
-    (filterKind !== "starred" || c.starred) && (filterKind !== "auto" || c.name.includes("_CS2_")) &&
-    (filterKind !== "manual" || (!c.name.includes("_CS2_") && !c.name.startsWith("EZRec_"))) && (filterKind !== "recordings" || c.name.startsWith("EZRec_")));
+  const shown = clips.filter((c) => !!c.exported === (page === "exports") && (!q || c.name.toLowerCase().includes(q)) &&
+    (fk !== "starred" || c.starred) && (fk !== "auto" || c.name.includes("_CS2_")) &&
+    (fk !== "manual" || (!c.name.includes("_CS2_") && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
   const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, big: (a, b) => b.size - a.size,
     kills: (a, b) => killsOf(b) - killsOf(a) || b.modified - a.modified, name: (a, b) => a.name.localeCompare(b.name) }[libSort];
   return shown.sort(by);
@@ -1054,7 +1067,7 @@ function renderGrid() {
   const shown = libShown();
   libSelUpdate();
   $("#clipCount").textContent = `${shown.length} clip${shown.length === 1 ? "" : "s"}`;
-  $("#empty").classList.toggle("hidden", clips.length > 0);
+  $("#empty").classList.toggle("hidden", clips.some((c) => !!c.exported === (page === "exports")));
   grid.innerHTML = "";
   for (const c of shown.slice(0, gridShown)) {
     const kills = c.name.match(/_CS2_.*?(\d+K)$/);

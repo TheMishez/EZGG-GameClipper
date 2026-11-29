@@ -493,7 +493,7 @@ function updateMode() {
 async function doExport() {
   stopEdPlayback();
   const p = ED_PRESETS[ed.preset];
-  const dir = ed.segs[0].src.replace(/[^\\/]+$/, "");
+  const dir = exportsDir(ed.segs[0].src);
   const name = (ed.name || "clip_edit").replace(/[\\/:*?"<>|]/g, "_");
   const spec = {
     out: dir + name + ".mp4",

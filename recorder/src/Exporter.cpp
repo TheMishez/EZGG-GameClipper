@@ -1,3 +1,4 @@
+#include <shlobj.h>
 #include "Exporter.h"
 
 #include <propvarutil.h>
@@ -460,6 +461,10 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.inputs = o.HasKey(L"inputs") && o.GetNamedValue(L"inputs").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"inputs");
   s.exact = o.HasKey(L"exact") && o.GetNamedValue(L"exact").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"exact");
   if (s.out.empty() || s.segs.empty()) { err = "nothing to export"; return false; }
+  {  // exports go to an "Exports" folder that may not exist yet
+    const auto slash = s.out.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) SHCreateDirectoryExW(nullptr, s.out.substr(0, slash).c_str(), nullptr);
+  }
   return true;
 }
 

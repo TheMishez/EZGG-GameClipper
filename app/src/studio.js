@@ -1883,7 +1883,7 @@ function stBuildSpec(fileName, presetKey) {
   const fps = p.fps ?? st.custom.fps;
   const total = stTotal();
   const name = (fileName || st.name || "video").replace(/[\\/:*?"<>|]/g, "_").trim() || "video";
-  const dir = (outDir || st.clips[0].src.replace(/[^\\/]+$/, "")).replace(/[\\/]?$/, "\\");
+  const dir = exportsDir(st.clips[0].src);
   return {
     out: dir + name + ".mp4",
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, slowAudio: c.slowAudio || "tape", volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,

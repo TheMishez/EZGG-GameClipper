@@ -763,3 +763,6 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .btn.solid-danger:hover { filter: brightness(1.1); }
 @keyframes cfIn { from { opacity: 0; } }
 @keyframes cfPop { from { transform: scale(.94); opacity: 0; } }
+.lib-head h1 { margin: 0 0 4px; font: 800 italic 26px inherit; }
+.lib-head h1::after { content: ""; display: block; width: 46px; height: 4px; background: var(--accent); transform: skewX(-30deg); margin-top: 8px; border-radius: 1px; }
+.lib-head p { margin: 0 0 18px; }
