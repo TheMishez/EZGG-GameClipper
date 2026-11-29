@@ -412,6 +412,11 @@ const PAGES = [
           action: async () => { try { toast("Installed: " + (await invoke("install_cs2", { port: Number(get("cs2.port")) }))); } catch (e) { toast("Couldn't install: " + e, 5000); } } },
         { k: "cs2.port", type: "number", label: "Integration port", desc: "Change only if something else uses it, then press Set up again." },
       ] },
+      { title: "Editing & exports", rows: [
+        { k: "export.render", type: "select", label: "Draw effects with",
+          desc: "Your graphics card is fastest for heavy effects (zoom blur, glitch, VHS, colour pop). Auto uses it and falls back to the CPU if it can't. Everything else always uses all your CPU cores. Encoding always uses the GPU.",
+          options: [["auto", "Auto (recommended)"], ["gpu", "GPU (graphics card)"], ["cpu", "CPU (all cores)"]] },
+      ] },
       { title: "Subtitles (AI)", desc: "Studio can write subtitles from what's said in your clips. It runs on your PC, offline; the speech model downloads once.", rows: [
         { type: "custom", label: "Speech model", desc: "subtitles captions whisper speech to text transcribe ai", render: subtitleSettings },
       ] },
@@ -1237,7 +1242,7 @@ async function sendToDiscord(c) {
       toast("Shrinking for Discord…", 60000);
       const out = await invoke("temp_file", { name: c.name.replace(/[^\w.-]/g, "_") + "_discord.mp4" });
       const dur = await new Promise((res) => { const v = document.createElement("video"); v.preload = "metadata"; v.onloadedmetadata = () => res(v.duration); v.onerror = () => res(0); v.src = convertFileSrc(c.path); });
-      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true, inputs: S.ui?.showInputs !== false }));
+      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true, inputs: S.ui?.showInputs !== false, render: get("export.render") || "auto" }));
       if (!r.ok) throw r.error;
       for (;;) {
         await new Promise((r) => setTimeout(r, 400));
@@ -1451,6 +1456,12 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.78", [
+    "Faster exports: heavy effects (zoom blur, glitch, VHS, colour pop) now run on your graphics card",
+    "Everything else in an export uses all your CPU cores instead of one",
+    "Choose how effects are drawn: Auto / GPU / CPU (export window, or Settings → App)",
+    "Smoother Studio preview: glitch, VHS and colour pop are drawn on the GPU",
+  ]],
   ["0.1.75", [
     "Right-click clips in the library: play, edit, star, rename, copy, show in folder, delete",
     "Double-click a clip's name to rename it · move the mouse across a thumbnail to skim the clip",

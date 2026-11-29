@@ -761,6 +761,120 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   const vig = $("#stVig" + slot.k), va = c.fx?.vignette || 0;
   vig.style.background = va > 0 ? `radial-gradient(ellipse at center, transparent ${Math.round(45 - va * 10)}%, rgba(0,0,0,${(va * 0.9).toFixed(2)}) 105%)` : "none";
 }
+// ---- WebGL versions of colour pop / glitch / VHS for the preview (same maths as the export shaders) ----
+const ST_GL_FS = {
+  pop: `uniform float amt, hue;
+    void main(){ vec3 v = texture2D(T, uv).rgb * 255.0; float mx = max(v.r, max(v.g, v.b)), mn = min(v.r, min(v.g, v.b)), c = mx - mn, keep = 0.0;
+      if (c > 25.0) { float h; if (mx == v.r) h = 60.0 * mod((v.g - v.b) / c + 6.0, 6.0); else if (mx == v.g) h = 60.0 * ((v.b - v.r) / c + 2.0); else h = 60.0 * ((v.r - v.g) / c + 4.0);
+        float d = abs(h - hue); d = min(d, 360.0 - d); keep = clamp((45.0 - d) / 20.0, 0.0, 1.0) * clamp((c - 25.0) / 40.0, 0.0, 1.0); }
+      float k = amt * (1.0 - keep), y = dot(v, vec3(0.299, 0.587, 0.114)); gl_FragColor = vec4(mix(v, vec3(y), k) / 255.0, 1.0); }`,
+  glitch: `uniform vec4 strips[16]; uniform int n; uniform float chroma;
+    void main(){ vec2 p = uv * S; vec3 o = texture2D(T, uv).rgb;
+      for (int i = 0; i < 16; i++) { if (i >= n) break; vec4 s = strips[i];
+        if (p.y >= s.x && p.y < s.x + s.y) { float sx = mod(p.x - s.z, S.x);
+          o = vec3(texture2D(T, vec2(mod(sx + s.w, S.x), p.y) / S).r, texture2D(T, vec2(sx, p.y) / S).g, texture2D(T, vec2(mod(sx - s.w, S.x), p.y) / S).b); } }
+      if (chroma > 0.0) { float k = (p.x - S.x * 0.5) / (S.x * 0.5) * chroma * S.x * 0.008; o.r = texture2D(T, vec2(p.x - k, p.y) / S).r; o.b = texture2D(T, vec2(p.x + k, p.y) / S).b; }
+      gl_FragColor = vec4(o, 1.0); }`,
+  vhs: `uniform float amt, t, sc;
+    float hash(vec2 q){ return fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main(){ vec2 p = floor(uv * S); float band = floor(mod(t * 0.35, 1.2) * S.y) - floor(S.y / 10.0); bool inB = p.y >= band && p.y < band + S.y / 40.0;
+      float wob = floor(sin(p.y / sc * 0.045 + t * 9.0) * amt * S.x * 0.0025 + (inB ? amt * S.x * 0.02 : 0.0)), bleed = 2.0 + floor(amt * S.x * 0.004);
+      float scan = mod(floor(p.y / sc / 2.0), 2.0) > 0.5 ? 1.0 - 0.28 * amt : 1.0; float sx = clamp(p.x - wob, 0.0, S.x - 1.0);
+      vec3 o = vec3(texture2D(T, (vec2(sx + bleed, p.y) + 0.5) / S).r, texture2D(T, (vec2(sx, p.y) + 0.5) / S).g, texture2D(T, (vec2(sx - bleed * 0.5, p.y) + 0.5) / S).b) * 255.0;
+      if (inB) o += floor(hash(p + t) * 128.0) * amt - 48.0 * amt; gl_FragColor = vec4(clamp(o * scan / 255.0, 0.0, 1.0), 1.0); }`,
+};
+function stGlInit() {
+  if (stUi.glx) return stUi.glx;
+  try {
+    const cvs = document.createElement("canvas");
+    const gl = cvs.getContext("webgl", { premultipliedAlpha: false, preserveDrawingBuffer: true });
+    if (!gl) throw 0;
+    const vsrc = "attribute vec2 a; varying vec2 uv; void main(){ uv = a * 0.5 + 0.5; gl_Position = vec4(a, 0.0, 1.0); }";
+    const mk = (type, src) => { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(sh); return sh; };
+    const progs = {};
+    for (const [k, body] of Object.entries(ST_GL_FS)) {
+      const pr = gl.createProgram();
+      gl.attachShader(pr, mk(gl.VERTEX_SHADER, vsrc));
+      gl.attachShader(pr, mk(gl.FRAGMENT_SHADER, "precision highp float; varying vec2 uv; uniform sampler2D T; uniform vec2 S;\n" + body));
+      gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw gl.getProgramInfoLog(pr);
+      progs[k] = pr;
+    }
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const tex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v); return t; };
+    const t = [tex(), tex()], fb = [gl.createFramebuffer(), gl.createFramebuffer()];
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    return (stUi.glx = { gl, cvs, progs, t, fb, w: 0, h: 0 });
+  } catch (e) {
+    console.warn("WebGL preview off:", e);
+    stUi.gl = false;
+    return null;
+  }
+}
+function stGlFx(ctx, cv, W, H, f, time) {
+  const g = stGlInit();
+  if (!g) return false;
+  const { gl } = g;
+  try {
+    if (g.w !== W || g.h !== H) {
+      g.cvs.width = W; g.cvs.height = H; g.w = W; g.h = H;
+      for (let i = 0; i < 2; i++) {
+        gl.bindTexture(gl.TEXTURE_2D, g.t[i]);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, g.fb[i]);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, g.t[i], 0);
+      }
+    }
+    gl.viewport(0, 0, W, H);
+    gl.bindTexture(gl.TEXTURE_2D, g.t[0]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);  // the frame so far
+    const passes = [];
+    if (f.colorPop > 0) passes.push(["pop", { amt: f.colorPop, hue: f.popHue || 0 }]);
+    if (f.glitch > 0) passes.push(["glitch", stGlitchPlan(f.glitch, time, W, H)]);
+    if (f.vhs > 0) passes.push(["vhs", { amt: f.vhs, t: time, sc: Math.max(0.25, W / Math.max(1, cv.clientWidth || W)) }]);
+    let cur = 0;
+    passes.forEach(([k, u], i) => {
+      const pr = g.progs[k], last = i === passes.length - 1;
+      gl.useProgram(pr);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, last ? null : g.fb[1 - cur]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, g.t[cur]);
+      gl.uniform1i(gl.getUniformLocation(pr, "T"), 0);
+      gl.uniform2f(gl.getUniformLocation(pr, "S"), W, H);
+      for (const [n, v] of Object.entries(u)) {
+        const loc = gl.getUniformLocation(pr, n);
+        if (n === "strips") gl.uniform4fv(loc, v); else if (n === "n") gl.uniform1i(loc, v); else gl.uniform1f(loc, v);
+      }
+      const al = gl.getAttribLocation(pr, "a");
+      gl.enableVertexAttribArray(al);
+      gl.vertexAttribPointer(al, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      cur = 1 - cur;
+    });
+    ctx.globalAlpha = 1;
+    ctx.drawImage(g.cvs, 0, 0);
+    return true;
+  } catch (e) {
+    console.warn("WebGL preview failed:", e);
+    stUi.gl = false;
+    return false;
+  }
+}
+// same random tears as the export (strips in pixels: y0, height, offset, colour split; y measured from the top)
+function stGlitchPlan(amt, t, W, H) {
+  let r = ((Math.floor(t * 30) * 2654435761) >>> 0) + 12345;
+  const rnd = () => { r ^= r << 13; r >>>= 0; r ^= r >>> 17; r ^= r << 5; r >>>= 0; return (r & 0xffff) / 65535; };
+  const burst = rnd() < 0.3 + amt * 0.5 ? 1 : 0.25, k = amt * burst, n = Math.min(16, 2 + Math.floor(rnd() * (3 + amt * 6)));
+  const strips = new Float32Array(64);
+  for (let i = 0; i < n; i++) {
+    const y0 = Math.floor(rnd() * H), hh = Math.max(2, Math.floor(H * (0.01 + rnd() * 0.07)));
+    // WebGL's y runs bottom-up: flip the strip
+    strips.set([H - (y0 + hh), hh, Math.round((rnd() - 0.5) * 2 * W * 0.08 * k), Math.round(W * 0.006 * k) + 1], i * 4);
+  }
+  return { strips, n, chroma: burst > 0.5 && rnd() < amt * 0.25 ? k * 0.8 : 0 };
+}
 // effects the browser can't do with CSS: drawn on a small canvas over the video (same looks as the export)
 function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
   const f = c.fx || {}, v = slot.v, cv = $("#stFxc" + slot.k);
@@ -799,7 +913,12 @@ function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
     }
     ctx.globalAlpha = 1;
   }
-  // 3) per-pixel looks
+  // 3) per-pixel looks: on the graphics card (WebGL) when it can, otherwise on the CPU below
+  if ((f.colorPop > 0 || f.glitch > 0 || f.vhs > 0) && stUi.gl !== false && stGlFx(ctx, cv, W, H, f, stUi.t)) {
+    Object.assign(cv.style, { width: dw + "px", height: dh + "px", filter: stFilterFor(slot.k, c) });
+    cv.classList.remove("hidden");
+    return;
+  }
   let img = null;
   if ((f.colorPop > 0 || f.glitch > 0 || f.vhs > 0) && !stUi.tainted) {
     try { img = ctx.getImageData(0, 0, W, H); }
@@ -1998,7 +2117,7 @@ function stBuildSpec(fileName, presetKey) {
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
-    inputs: S.ui?.showInputs !== false, exact: true,
+    inputs: S.ui?.showInputs !== false, exact: true, render: get("export.render") || "auto",
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
 }
@@ -2033,7 +2152,7 @@ async function stQueueRun() {
       j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
       if (s.running) { stDrawQueue(); continue; }
       if (s.error) { j.status = s.error === "cancelled" ? "cancelled" : "failed"; j.error = s.error; }
-      else { j.status = "done"; j.out = s.out; }
+      else { j.status = "done"; j.out = s.out; j.renderer = s.renderer; }
       break;
     }
     stDrawQueue();
@@ -2042,7 +2161,7 @@ async function stQueueRun() {
   const done = stQueue.filter((j) => j.status === "done").length;
   if (done) {
     const last = [...stQueue].reverse().find((j) => j.status === "done");
-    exportDoneToast(last?.out, done > 1 ? `${done} videos exported` : "Export done");
+    exportDoneToast(last?.out, (done > 1 ? `${done} videos exported` : "Export done") + (last?.renderer ? ` · ${last.renderer.split(" ·")[0]}` : ""));
   }
   stDrawQueue();
 }
@@ -2056,7 +2175,7 @@ function stDrawQueue() {
     box.append(h("div", { class: "st-qrow " + j.status },
       h("div", { class: "st-qname" }, h("b", {}, j.name), h("small", {}, j.label)),
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
-        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
+        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
       j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel") :
       h("button", { class: "x", title: "Remove", onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
@@ -2107,6 +2226,10 @@ function stExportDialog() {
     nameIn = h("input", { type: "text", value: st.name + suffix, style: "flex:1" });
     body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
       inputsCheck("Show my inputs (keys + mouse)"),
+      h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Draw effects with"),
+        h("div", { class: "seg" }, [["auto", "Auto"], ["gpu", "GPU"], ["cpu", "CPU"]].map(([v, l]) => h("button", { class: (get("export.render") || "auto") === v ? "on" : "",
+          title: v === "auto" ? "Graphics card, falls back to the CPU if needed" : v === "gpu" ? "Graphics card: fastest for heavy effects" : "All CPU cores",
+          onclick: (e) => { set("export.render", v); changed("export.render"); e.target.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.target)); } }, l)))),
       h("div", { class: "st-row end" },
         h("button", { class: "btn ghost", onclick: () => {
           stUi.vLayout ??= "crop";

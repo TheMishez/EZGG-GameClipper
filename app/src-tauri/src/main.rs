@@ -64,7 +64,8 @@ fn default_settings() -> Value {
         "storage": { "limitGB": 0, "deleteAfterDays": 0 },
         "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
         "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true, "showInputs": true },
-        "subtitles": { "model": "small", "lang": "auto" }
+        "subtitles": { "model": "small", "lang": "auto" },
+        "export": { "render": "auto" }
     })
 }
 

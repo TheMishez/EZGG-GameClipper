@@ -511,7 +511,7 @@ async function doExport() {
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
-    inputs: S.ui?.showInputs !== false && !!ed.hasInputs,
+    inputs: S.ui?.showInputs !== false && !!ed.hasInputs, render: get("export.render") || "auto",
     size: p.size, maxFps: p.maxFps, targetMB: p.targetMB, bitrateKbps: p.forceEncode ? Math.round(S.video?.bitrateKbps || 40000) : 0,
   };
   if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${name}.mp4 already exists. Replace it?`))) return;
@@ -538,7 +538,7 @@ async function doExport() {
     msg.style.color = "";
     msg.append("✓ Saved ", h("b", {}, name + ".mp4"), " ",
       h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: s.out }) }, "Show in folder"));
-    exportDoneToast(s.out);
+    exportDoneToast(s.out, "Export done" + (s.renderer && !s.lossless ? ` · ${s.renderer.split(" ·")[0]}` : ""));
   }, 300);
 }
 
