@@ -1484,10 +1484,14 @@ function stSectionPanel(c) {
     h("button", { class: "btn small", onclick: () => stSpeedSection(c, o.speed, o.len, o.smooth) }, "⏱ Apply from the playhead"));
 }
 function stSpeedSection(c, speed, len, smooth) {
-  const L = stTimes(), i = st.clips.indexOf(c);
-  if (i < 0) return;
-  if (c.reverse) return toast("Turn off “Play backwards” first, or apply the speed to the whole clip.");
-  if (stUi.t < L.start[i] - 0.001 || stUi.t > L.start[i] + L.dur[i] + 0.001) return toast("Move the playhead onto this clip first (where the section should start).");
+  // works on whichever clip is under the playhead (not only the selected one), so you can add as many as you like
+  const L = stTimes();
+  let i = st.clips.findIndex((_, k) => stUi.t >= L.start[k] - 0.001 && stUi.t < L.start[k] + L.dur[k] - 0.05);
+  if (i < 0) i = st.clips.indexOf(c);
+  if (i < 0) return toast("Put the playhead on the video where the section should start.");
+  c = st.clips[i];
+  if (c.freeze > 0) return toast("The playhead is on a freeze frame. Move it onto normal video.");
+  if (c.reverse) return toast("That clip plays backwards. Turn off “Play backwards” first, or apply the speed to the whole clip.");
   let a = cMap(c).src(clamp(stUi.t - L.start[i], 0, L.dur[i]));
   if (c.out - a < 0.1) return toast("The playhead is at the very end of the clip. Move it back a bit.");
   if (a - c.in < 0.1) a = c.in;
