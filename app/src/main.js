@@ -1569,9 +1569,10 @@ function goLight() {
   try { if (typeof stUi !== "undefined" && stUi.glx) { stUi.glx.gl.getExtension("WEBGL_lose_context")?.loseContext(); stUi.glx = null; } } catch {}
   try { if (typeof stUi !== "undefined") { stUi.thumbs?.clear?.(); for (const sl of (typeof stSlots === "function" ? stSlots() : [])) sl.trail = null; } } catch {}
   $("#view").innerHTML = "";
+  invoke("low_memory", { on: true }).catch(() => {});  // and WebView2's own low-memory mode
 }
 document.addEventListener("visibilitychange", () => {
   clearTimeout(lightTimer);
   if (document.hidden) lightTimer = setTimeout(goLight, 5000);
-  else if (wentLight) { wentLight = false; renderPage(); }
+  else if (wentLight) { wentLight = false; invoke("low_memory", { on: false }).catch(() => {}); renderPage(); }
 });

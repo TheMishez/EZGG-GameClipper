@@ -18,6 +18,8 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 winreg = "0.52"
 rfd = "0.15"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+webview2-com = "0.39"
+windows = "0.62"
 
 [profile.release]
 opt-level = "s"

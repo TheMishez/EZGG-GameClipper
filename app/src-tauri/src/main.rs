@@ -789,6 +789,32 @@ async fn export_logs(app: tauri::AppHandle) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// WebView2's own low-memory mode: on while the window is minimized (the browser engine trims its caches and
+/// hands memory back to Windows), off again when the window comes back.
+#[tauri::command]
+fn low_memory(app: tauri::AppHandle, on: bool) {
+    #[cfg(windows)]
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.with_webview(move |wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows::core::Interface;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(c19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = c19.SetMemoryUsageTargetLevel(if on {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    });
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, on);
+}
+
 #[tauri::command]
 fn open_path(path: String) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -951,6 +977,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             export_logs,
+            low_memory,
             get_settings,
             save_settings,
             recorder,
