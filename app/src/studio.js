@@ -905,7 +905,7 @@ function stDrawTimeline() {
   const ruler = h("div", { class: "st-ruler", id: "stRuler" }, h("div", { class: "st-lbl" }, h("span", { class: "muted small" }, "M = marker")));
   const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((x) => x * pps >= 70) || 600;
   for (let x = 0; x <= end; x += step) ruler.append(h("span", { class: "st-tick", style: `left:${ST_HEAD + x * pps}px` }, fmtTime(x)));
-  for (const w of ["A", "B"]) if (stUi["mark" + w] != null) ruler.append(h("div", { class: "st-flag", title: `Flag ${w} (press ${w === "A" ? "I" : "O"} to move it)`, style: `left:${ST_HEAD + stUi["mark" + w] * pps}px` }, w));
+  for (const w of ["A", "B"]) if (stUi["mark" + w] != null) ruler.append(h("div", { class: "st-flag", "data-flag": w, title: `Flag ${w}: drag it, or press ${w === "A" ? "I" : "O"} to put it at the playhead`, style: `left:${ST_HEAD + stUi["mark" + w] * pps}px` }, w));
   if (stUi.markA != null && stUi.markB != null) ruler.append(h("div", { class: "st-flagspan", style: `left:${ST_HEAD + stUi.markA * pps}px;width:${(stUi.markB - stUi.markA) * pps}px` }));
   for (const m of st.markers) ruler.append(h("div", { class: "st-marker", "data-marker": m.id, title: (m.label || "Marker") + " · double-click to rename or delete", style: `left:${ST_HEAD + m.t * pps}px` }, h("span", {}, m.label || "")));
   inner.append(ruler);
@@ -951,12 +951,16 @@ function stDrawTimeline() {
     inner.append(row);
   }
 
-  // FX: effect regions (A -> B)
-  inner.append(track("fxr", "FX  Effects", st.fxr.map((r) => {
-    const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + stFxrName(r))));
-    b.append(h("i", { class: "st-fadein", style: `width:${r.rampIn * pps}px` }), h("i", { class: "st-fadeout", style: `width:${r.rampOut * pps}px` }));
-    return b;
-  })));
+  // FX 2 / FX 1: effect regions (A -> B). Both layers add up; FX 2 sits on top of FX 1.
+  for (const layer of [2, 1]) {
+    const row = track("fxr", `FX ${layer}  Effects`, st.fxr.filter((r) => (r.layer || 1) === layer).map((r) => {
+      const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + stFxrName(r))));
+      b.append(h("i", { class: "st-fadein", style: `width:${r.rampIn * pps}px` }), h("i", { class: "st-fadeout", style: `width:${r.rampOut * pps}px` }));
+      return b;
+    }), null, "fx" + layer);
+    row.dataset.layer = layer;
+    inner.append(row);
+  }
   // V1: main video
   const vKids = [];
   st.clips.forEach((c, i) => {
@@ -1184,6 +1188,19 @@ function stSetupTimelineInput() {
     // mute / solo buttons in the track headers
     const ms = e.target.closest(".st-ms");
     if (ms) { stPush(); const b = st.mix[ms.dataset.bus]; b[ms.dataset.ms] = !b[ms.dataset.ms]; stChanged(true); return; }
+    const fl = e.target.closest(".st-flag");
+    if (fl) {
+      e.preventDefault();
+      const w = fl.dataset.flag;
+      const mv = (ev) => { stUi["mark" + w] = Math.round(stSnap(stTimeAt(ev.clientX)) * 100) / 100; stDrawTimeline(); };
+      window.addEventListener("pointermove", mv);
+      window.addEventListener("pointerup", () => {
+        window.removeEventListener("pointermove", mv);
+        if (stUi.markA != null && stUi.markB != null && stUi.markB < stUi.markA) [stUi.markA, stUi.markB] = [stUi.markB, stUi.markA];
+        stDrawTimeline(); stRenderInspector();
+      }, { once: true });
+      return;
+    }
     const mk = e.target.closest(".st-marker");
     if (mk) { const m = st.markers.find((x) => x.id === mk.dataset.marker); if (m) { stStop(); stSeek(m.t); } return; }
     const cut = e.target.closest(".st-cut, .st-trans");
@@ -1312,6 +1329,7 @@ function stDragMove(e) {
       // move between V2 / V3 or Music / SFX by dragging up or down
       const row = stRowAt(e.clientY);
       if (d.type === "ov" && row?.dataset.kind === "ov") it.layer = Number(row.dataset.layer) || it.layer;
+      if (d.type === "fxr" && row?.dataset.kind === "fxr") it.layer = Number(row.dataset.layer) || 1;
       if (d.type === "music" && row?.dataset.kind === "music") it.track = row.classList.contains("t-sfx") ? "sfx" : "music";
     }
   }
@@ -2364,6 +2382,15 @@ const ST_FXR_PRESETS = [
   ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }],
 ];
 function stSetFlag(which) {
+  // a selected effect region: A / B move its start / end to the playhead
+  const sel = stUi.sel?.kind === "fxr" ? stSelItem() : null;
+  if (sel) {
+    const t = stUi.t, end = sel.at + sel.dur;
+    if (which === "A") { if (t >= end - 0.1) return toast("A has to be before B (the region's end)"); stPush(); sel.dur = end - t; sel.at = t; }
+    else { if (t <= sel.at + 0.1) return toast("B has to be after A (the region's start)"); stPush(); sel.dur = t - sel.at; }
+    stChanged(true);
+    return toast(`Region now ${fmtT(sel.at)} → ${fmtT(sel.at + sel.dur)}`, 1800);
+  }
   stUi["mark" + which] = Math.round(stUi.t * 100) / 100;
   if (stUi.markA != null && stUi.markB != null && stUi.markB < stUi.markA) [stUi.markA, stUi.markB] = [stUi.markB, stUi.markA];
   stDrawTimeline();
@@ -2389,7 +2416,10 @@ function stAddFxRegion(preset, fromClip) {
     for (const n of ["blur", "sharpen", "glow", "vignette", "shake", "chroma"]) if (f[n]) { fx[n] = f[n]; f[n] = 0; }
     Object.assign(moved, fx);
   }
-  const r = { id: uid(), at: a, dur: b - a, ...ST_FXR0, ...(preset || {}), ...moved };
+  // FX 1 unless something's already there at that time, then FX 2
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const layer = !busy(1) ? 1 : !busy(2) ? 2 : 1;
+  const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
   stUi.sel = { kind: "fxr", id: r.id };
@@ -2425,7 +2455,12 @@ function stFxrPanel(r) {
   return [
     panel("Effect region (A → B)",
       h("div", { class: "st-kv" }, h("span", {}, "A"), h("b", {}, fmtT(r.at)), h("span", {}, "B"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
-      h("p", { class: "muted small" }, "Works on whatever video is under it. Drag the block to move it, drag its ends to change A and B."),
+      h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
+      h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start (A) at playhead"),
+        h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End (B) at playhead")),
+      h("p", { class: "muted small" }, "Works on whatever video is under it. Drag the purple block to move it, drag its ends, or use the buttons / I and O keys while it's selected."),
       h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
       S2("Ease in", 0, 3, 0.05, "rampIn", (v) => v.toFixed(2) + "s"),
       S2("Ease out", 0, 3, 0.05, "rampOut", (v) => v.toFixed(2) + "s")),
