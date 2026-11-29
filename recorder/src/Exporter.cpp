@@ -58,12 +58,17 @@ struct Segment {
   // effects
   double blur = 0, sharpen = 0, vignette = 0, shake = 0, glow = 0, chroma = 0;
   double grain = 0, letterbox = 0, pixelate = 0, posterize = 0;
+  double mblur = 0, glitch = 0, zblur = 0, vhs = 0, pop = 0, popHue = 0;
+  int mirror = 0;          // 0 off, 1 flip left-right, 2 flip upside-down, 3 symmetric
+  double freeze = 0;       // > 0: hold the first frame for this many seconds
+  bool reverse = false;    // play backwards
   bool flash = false, punch = false;
   std::vector<double> kills;  // source seconds of kills (for flash / punch)
   bool FxPlain() const {
     return exposure == 0 && temp == 0 && tint == 0 && hi == 0 && sh == 0 && vib == 0 && splitAmt == 0 && blur == 0 &&
            sharpen == 0 && vignette == 0 && shake == 0 && glow == 0 && chroma == 0 && grain == 0 && letterbox == 0 &&
-           pixelate == 0 && posterize == 0 && !flash && !punch;
+           pixelate == 0 && posterize == 0 && mblur == 0 && glitch == 0 && zblur == 0 && vhs == 0 && pop == 0 &&
+           mirror == 0 && freeze == 0 && !reverse && !flash && !punch;
   }
   std::vector<std::pair<double, double>> ramp;  // speed keyframes: (source seconds, speed)
   std::string slowAudio = "tape";  // sound where speed != 1: tape (slowed, deeper) | stretch (keeps pitch) | mute
@@ -98,6 +103,7 @@ struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in an
   double start = 0, end = 0, rampIn = 0.2, rampOut = 0.2;
   double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1, panX = 0, panY = 0;
   double grain = 0, letterbox = 0, pixelate = 0, posterize = 0;
+  double mblur = 0, glitch = 0, zblur = 0, vhs = 0, pop = 0, popHue = 0;
   double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, contrast = 1, sat = 1, splitAmt = 0;
   double splitSh[3] = {0, 0, 0}, splitHi[3] = {0, 0, 0};
 };
@@ -146,6 +152,8 @@ struct Spec {
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
   std::vector<FxRegion> fxRegions;
+  std::vector<double> pulses;  // output seconds of music beats (zoom bump)
+  double pulseAmt = 0;
 };
 
 // key/mouse timeline from a clip's sidecar json (same data the app's overlay uses)
@@ -215,6 +223,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.start = std::max(0.0, Num(so, L"start", 0));
       g.end = Num(so, L"end", 0);
       g.speed = std::clamp(Num(so, L"speed", 1), 0.25, 4.0);
+      g.freeze = std::clamp(Num(so, L"freeze", 0), 0.0, 30.0);
+      g.reverse = so.HasKey(L"reverse") && so.GetNamedValue(L"reverse").ValueType() == JsonValueType::Boolean && so.GetNamedBoolean(L"reverse");
       {
         const std::string sa = Utf8(Str(so, L"slowAudio"));
         if (sa == "mute" || sa == "stretch" || sa == "tape") g.slowAudio = sa;
@@ -268,6 +278,14 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
         g.letterbox = std::clamp(Num(f, L"letterbox", 0), 0.0, 1.0);
         g.pixelate = std::clamp(Num(f, L"pixelate", 0), 0.0, 1.0);
         g.posterize = std::clamp(Num(f, L"posterize", 0), 0.0, 1.0);
+        g.mblur = std::clamp(Num(f, L"motionBlur", 0), 0.0, 1.0);
+        g.glitch = std::clamp(Num(f, L"glitch", 0), 0.0, 1.0);
+        g.zblur = std::clamp(Num(f, L"zoomBlur", 0), 0.0, 1.0);
+        g.vhs = std::clamp(Num(f, L"vhs", 0), 0.0, 1.0);
+        g.pop = std::clamp(Num(f, L"colorPop", 0), 0.0, 1.0);
+        g.popHue = std::fmod(std::fmod(Num(f, L"popHue", 0), 360.0) + 360.0, 360.0);
+        const std::wstring mr = Str(f, L"mirror");
+        g.mirror = mr == L"h" ? 1 : mr == L"v" ? 2 : mr == L"sym" ? 3 : 0;
         g.flash = f.HasKey(L"flash") && f.GetNamedValue(L"flash").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"flash");
         g.punch = f.HasKey(L"punch") && f.GetNamedValue(L"punch").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"punch");
       }
@@ -398,6 +416,12 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.letterbox = std::clamp(Num(r, L"letterbox", 0), 0.0, 1.0);
       x.pixelate = std::clamp(Num(r, L"pixelate", 0), 0.0, 1.0);
       x.posterize = std::clamp(Num(r, L"posterize", 0), 0.0, 1.0);
+      x.mblur = std::clamp(Num(r, L"motionBlur", 0), 0.0, 1.0);
+      x.glitch = std::clamp(Num(r, L"glitch", 0), 0.0, 1.0);
+      x.zblur = std::clamp(Num(r, L"zoomBlur", 0), 0.0, 1.0);
+      x.vhs = std::clamp(Num(r, L"vhs", 0), 0.0, 1.0);
+      x.pop = std::clamp(Num(r, L"colorPop", 0), 0.0, 1.0);
+      x.popHue = std::fmod(std::fmod(Num(r, L"popHue", 0), 360.0) + 360.0, 360.0);
       x.panX = std::clamp(Num(r, L"panX", 0), -1.0, 1.0);
       x.panY = std::clamp(Num(r, L"panY", 0), -1.0, 1.0);
       x.splitAmt = std::clamp(Num(r, L"splitAmount", 0), 0.0, 1.0);
@@ -420,6 +444,11 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.sat = std::clamp(Num(r, L"saturation", 1), 0.0, 3.0);
       if (x.end > x.start + 0.02) s.fxRegions.push_back(x);
     }
+  if (o.HasKey(L"pulses") && o.GetNamedValue(L"pulses").ValueType() == JsonValueType::Array)
+    for (auto v : o.GetNamedArray(L"pulses"))
+      if (v.ValueType() == JsonValueType::Number) s.pulses.push_back(v.GetNumber());
+  std::sort(s.pulses.begin(), s.pulses.end());
+  s.pulseAmt = std::clamp(Num(o, L"pulseAmount", 0), 0.0, 1.0);
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
   s.duck = boolOf(o, L"duck");
@@ -438,7 +467,7 @@ bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
-      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty()) return false;
+      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || (!s.pulses.empty() && s.pulseAmt > 0)) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -609,6 +638,55 @@ struct VSource {
       return true;
     }
   }
+  // reverse playback: decode ~0.4 s chunks into memory and serve frames from there
+  struct Frame { LONGLONG ts; std::vector<uint8_t> px; };
+  std::vector<Frame> cache;
+  LONGLONG cacheA = -1, cacheB = -1;
+  const Frame* AtCached(LONGLONG ts, LONGLONG minTs) {
+    if (cache.empty() || ts < cacheA || ts > cacheB) {
+      cache.clear();
+      const LONGLONG a = std::max(minTs, ts - 4'000'000), b = ts + 300'000;
+      PROPVARIANT pv;
+      InitPropVariantFromInt64(a, &pv);
+      r->SetCurrentPosition(GUID_NULL, pv);
+      PropVariantClear(&pv);
+      eof = false;
+      cur = nxt = nullptr;
+      for (;;) {
+        DWORD si = 0, flags = 0;
+        LONGLONG fts = 0;
+        com_ptr<IMFSample> smp;
+        if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &flags, &fts, smp.put())) ||
+            (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+        if (!smp) continue;
+        if (fts < a - 400'000) continue;  // pre-roll from the keyframe
+        com_ptr<IMFMediaBuffer> buf;
+        if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
+        BYTE* scan0 = nullptr;
+        LONG pitch = 0;
+        auto b2 = buf.try_as<IMF2DBuffer>();
+        BYTE* raw = nullptr;
+        bool l2 = false;
+        if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) l2 = true;
+        else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(w * 4); }
+        else continue;
+        Frame fr{fts, std::vector<uint8_t>(size_t(w) * h * 4)};
+        if (pitch > 0)
+          for (UINT32 y = 0; y < h; ++y) memcpy(fr.px.data() + size_t(y) * w * 4, scan0 + size_t(y) * pitch, size_t(w) * 4);
+        if (l2) b2->Unlock2D(); else buf->Unlock();
+        cache.push_back(std::move(fr));
+        if (fts > b) break;
+      }
+      cacheA = a;
+      cacheB = b;
+      if (cache.empty()) return nullptr;
+    }
+    const Frame* best = &cache.front();
+    for (const auto& fr : cache)
+      if (fr.ts <= ts) best = &fr;
+    return best;
+  }
+
   // newest frame at or before ts (the first frame if ts is before it)
   IMFSample* At(LONGLONG ts) {
     if (!nxt && !eof) ReadNext();
@@ -624,11 +702,12 @@ struct VSource {
 
 // output time <-> source time for a segment with constant speed or speed keyframes
 struct TimeMap {
-  double start = 0, end = 0, speed = 1, dur = 0;
+  double start = 0, end = 0, speed = 1, dur = 0, freeze = 0;
   std::vector<std::pair<double, double>> keys;
   static constexpr double h = 1.0 / 480;
   std::vector<double> outAt;  // output seconds at start + i*h
   double V(double src) const {
+    if (freeze > 0) return 0;
     if (keys.empty()) return speed;
     if (src <= keys.front().first) return keys.front().second;
     if (src >= keys.back().first) return keys.back().second;
@@ -638,6 +717,7 @@ struct TimeMap {
     return a.second + (b.second - a.second) * f;
   }
   void Build() {
+    if (freeze > 0) { dur = freeze; return; }
     if (keys.empty()) { dur = (end - start) / speed; return; }
     const size_t n = size_t(std::ceil((end - start) / h)) + 1;
     outAt.assign(n + 1, 0);
@@ -648,6 +728,7 @@ struct TimeMap {
     dur = outAt.back();
   }
   double Src(double o) const {
+    if (freeze > 0) return start;
     if (keys.empty()) return std::min(end, start + o * speed);
     if (o <= 0) return start;
     if (o >= dur) return end;
@@ -1189,6 +1270,131 @@ struct Painter {
       memset(bits + size_t(oh - 1 - y) * ow * 4, 0, size_t(ow) * 4);
     }
   }
+  void FxMirror(int mode) {
+    if (!mode) return;
+    GdiFlush();
+    const size_t row = size_t(ow) * 4;
+    if (mode == 1 || mode == 3) {
+      for (int y = 0; y < oh; ++y) {
+        uint32_t* p = reinterpret_cast<uint32_t*>(bits + y * row);
+        if (mode == 1) std::reverse(p, p + ow);
+        else for (int x = 0; x < ow / 2; ++x) p[ow - 1 - x] = p[x];  // left half mirrored onto the right
+      }
+    } else if (mode == 2) {
+      std::vector<uint8_t> tmpRow(row);
+      for (int y = 0; y < oh / 2; ++y) {
+        uint8_t* a = bits + y * row;
+        uint8_t* b = bits + size_t(oh - 1 - y) * row;
+        memcpy(tmpRow.data(), a, row); memcpy(a, b, row); memcpy(b, tmpRow.data(), row);
+      }
+    }
+  }
+  // frame blending: each frame keeps a trail of the last ones (smooth, cinematic motion)
+  void FxMotionBlur(double amt, std::vector<uint8_t>& prev) {
+    if (amt <= 0) return;
+    GdiFlush();
+    const size_t n = size_t(ow) * oh * 4;
+    if (prev.size() != n) { prev.assign(bits, bits + n); return; }
+    const int a = int(amt * 0.8 * 256);
+    for (size_t i = 0; i < n; ++i) bits[i] = prev[i] = uint8_t(bits[i] + (((int(prev[i]) - bits[i]) * a) >> 8));
+  }
+  // radial blur streaking out from the centre (the crosshair)
+  void FxZoomBlur(double amt) {
+    if (amt <= 0) return;
+    GdiFlush();
+    fxTmp.assign(bits, bits + size_t(ow) * oh * 4);
+    const double cx = ow / 2.0, cy = oh / 2.0, st = amt * 0.035;
+    constexpr int N = 6;
+    for (int y = 0; y < oh; ++y) {
+      uint8_t* o = bits + size_t(y) * ow * 4;
+      for (int x = 0; x < ow; ++x) {
+        int acc[3] = {0, 0, 0};
+        for (int k = 0; k < N; ++k) {
+          const double sc = 1 - k * st;
+          const int sx = std::clamp(int(cx + (x - cx) * sc), 0, ow - 1), sy = std::clamp(int(cy + (y - cy) * sc), 0, oh - 1);
+          const uint8_t* q = fxTmp.data() + (size_t(sy) * ow + sx) * 4;
+          acc[0] += q[0]; acc[1] += q[1]; acc[2] += q[2];
+        }
+        o[x * 4] = uint8_t(acc[0] / N); o[x * 4 + 1] = uint8_t(acc[1] / N); o[x * 4 + 2] = uint8_t(acc[2] / N);
+      }
+    }
+  }
+  // digital glitch: torn horizontal strips, colour split, bursts
+  void FxGlitch(double amt, int64_t frame) {
+    if (amt <= 0) return;
+    GdiFlush();
+    uint32_t r = uint32_t(frame / 2) * 2654435761u + 12345u;
+    auto rnd = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return (r & 0xFFFF) / 65535.0; };
+    const double burst = rnd() < 0.3 + amt * 0.5 ? 1.0 : 0.25;
+    const double k = amt * burst;
+    const int strips = 2 + int(rnd() * (3 + amt * 6));
+    std::vector<uint8_t> row(size_t(ow) * 4);
+    for (int i = 0; i < strips; ++i) {
+      const int y0 = int(rnd() * oh), hgt = std::max(2, int(oh * (0.01 + rnd() * 0.07)));
+      const int off = int((rnd() - 0.5) * 2 * ow * 0.08 * k);
+      const int cs = int(ow * 0.006 * k) + 1;
+      for (int y = y0; y < std::min(oh, y0 + hgt); ++y) {
+        uint8_t* p = bits + size_t(y) * ow * 4;
+        memcpy(row.data(), p, row.size());
+        for (int x = 0; x < ow; ++x) {
+          const int sx = ((x - off) % ow + ow) % ow;
+          const int rx = ((sx + cs) % ow + ow) % ow, bx = ((sx - cs) % ow + ow) % ow;
+          p[x * 4 + 2] = row[size_t(rx) * 4 + 2];
+          p[x * 4 + 1] = row[size_t(sx) * 4 + 1];
+          p[x * 4 + 0] = row[size_t(bx) * 4 + 0];
+        }
+      }
+    }
+    if (burst > 0.5 && rnd() < amt * 0.25) FxChroma(k * 0.8);  // occasional full-frame split
+  }
+  // keep one colour, everything else goes black and white
+  void FxColorPop(double amt, double hue) {
+    if (amt <= 0) return;
+    GdiFlush();
+    uint8_t* p = bits;
+    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
+      const int b = p[0], g = p[1], r = p[2];
+      const int mx = std::max({r, g, b}), mn = std::min({r, g, b}), c = mx - mn;
+      double keep = 0;
+      if (c > 25) {
+        double hh;
+        if (mx == r) hh = 60.0 * std::fmod((g - b) / double(c) + 6, 6.0);
+        else if (mx == g) hh = 60.0 * ((b - r) / double(c) + 2);
+        else hh = 60.0 * ((r - g) / double(c) + 4);
+        double d = std::fabs(hh - hue);
+        d = std::min(d, 360 - d);
+        keep = std::clamp((45 - d) / 20, 0.0, 1.0) * std::clamp((c - 25) / 40.0, 0.0, 1.0);
+      }
+      const double k = amt * (1 - keep);
+      const double y = r * 0.299 + g * 0.587 + b * 0.114;
+      p[2] = uint8_t(r + (y - r) * k); p[1] = uint8_t(g + (y - g) * k); p[0] = uint8_t(b + (y - b) * k);
+    }
+  }
+  // VHS / CRT: wobble, colour bleed, scanlines, a rolling tracking band, a bit of noise
+  void FxVhs(double amt, double t) {
+    if (amt <= 0) return;
+    GdiFlush();
+    std::vector<uint8_t> row(size_t(ow) * 4);
+    const int band = int(std::fmod(t * 0.35, 1.2) * oh) - oh / 10;
+    uint32_t r = uint32_t(t * 1000) * 2246822519u + 7u;
+    for (int y = 0; y < oh; ++y) {
+      uint8_t* p = bits + size_t(y) * ow * 4;
+      memcpy(row.data(), p, row.size());
+      const bool inBand = y >= band && y < band + oh / 40;
+      const int wob = int(std::sin(y * 0.045 + t * 9) * amt * ow * 0.0025 + (inBand ? amt * ow * 0.02 : 0));
+      const int bleed = 2 + int(amt * ow * 0.004);
+      const double scan = (y & 1) ? 1 - 0.28 * amt : 1.0;
+      for (int x = 0; x < ow; ++x) {
+        const int sx = std::clamp(x - wob, 0, ow - 1);
+        const int rx = std::clamp(sx + bleed, 0, ow - 1);
+        int R = row[size_t(rx) * 4 + 2], G = row[size_t(sx) * 4 + 1], B = row[size_t(std::clamp(sx - bleed / 2, 0, ow - 1)) * 4];
+        if (inBand) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; const int nz = int((r & 127) * amt) - int(48 * amt); R += nz; G += nz; B += nz; }
+        p[x * 4 + 2] = uint8_t(std::clamp(int(R * scan), 0, 255));
+        p[x * 4 + 1] = uint8_t(std::clamp(int(G * scan), 0, 255));
+        p[x * 4 + 0] = uint8_t(std::clamp(int(B * scan), 0, 255));
+      }
+    }
+  }
   void FxVignette(double amt) {
     if (amt <= 0) return;
     GdiFlush();
@@ -1511,6 +1717,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     InputData inputs;
     RECT crop{}, dst{};
     Painter::GradeLut lut;
+    std::vector<uint8_t> mbPrev;                // motion blur trail
+    std::vector<std::vector<float>> revPcm;     // reversed clips: their audio (48 kHz stereo), read backwards
   };
   std::vector<Track> tr(s.segs.size());
   for (size_t i = 0; i < tr.size(); ++i) {
@@ -1520,6 +1728,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     t.map.end = t.g->end;
     t.map.speed = t.g->speed;
     t.map.keys = t.g->ramp;
+    t.map.freeze = t.g->freeze;
     t.map.Build();
     t.dur = t.map.dur;
   }
@@ -1697,6 +1906,23 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
     if (s.inputs) t.inputs = LoadInputs(t.g->src);
     t.lut = Painter::MakeLut(*t.g);
+    if (t.g->reverse) {  // reversed: load the clip's sound once so it can be read backwards
+      const double len = t.g->end - t.g->start;
+      if (len < 600)
+        for (auto& in : t.a) {
+          std::vector<float> pcm;
+          if (in) {
+            pcm.resize(size_t(len * kRate) * 2);
+            for (size_t i = 0; i < pcm.size() / 2; ++i) {
+              float l, r2;
+              in->At(t.g->start + double(i) / kRate, l, r2);
+              pcm[i * 2] = l; pcm[i * 2 + 1] = r2;
+              if ((i & 0xFFFF) == 0) in->Drop(int64_t((t.g->start + double(i) / kRate) * in->rate) - 256);
+            }
+          }
+          t.revPcm.push_back(std::move(pcm));
+        }
+    }
     return true;
   };
   auto closeTrack = [&](Track& t) { t.v.reset(); t.a.clear(); t.closed = true; };
@@ -1743,6 +1969,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         for (size_t i = 0; i < n; ++i) {
           const double lt = (w0 + double(i) / kRate) - t.at;
           if (lt < 0 || lt >= t.dur) continue;
+          if (t.g->freeze > 0) continue;  // freeze frames are silent
           const double src = t.map.Src(lt);
           const bool changed = std::fabs(t.map.V(src) - 1) > 0.02;  // slow-mo / sped-up moment
           if (changed && t.g->slowAudio == "mute") continue;
@@ -1766,8 +1993,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
             if (!t.a[si]) continue;
             const double v = g * (si == 0 ? s.gameVol : s.micVol);
             for (int q = 0; q < nt; ++q) {
-              float l, r2;
-              t.a[si]->At(taps[q].pos, l, r2);
+              float l = 0, r2 = 0;
+              if (t.g->reverse) {
+                if (si < t.revPcm.size() && !t.revPcm[si].empty()) {
+                  const auto& pcm = t.revPcm[si];
+                  const double pos = (t.g->end - taps[q].pos) * kRate;  // backwards
+                  const size_t j = size_t(std::clamp(pos, 0.0, double(pcm.size() / 2 - 1)));
+                  l = pcm[j * 2]; r2 = pcm[j * 2 + 1];
+                }
+              } else t.a[si]->At(taps[q].pos, l, r2);
               out[i * 2] += float(l * v * taps[q].w);
               out[i * 2 + 1] += float(r2 * v * taps[q].w);
             }
@@ -1842,18 +2076,29 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     const double lt = std::clamp(t - T.at, 0.0, T.dur);
     const double src = T.map.Src(lt);
     srcOut = src;
-    IMFSample* smp = T.v->At(LONGLONG(src * 1e7));
-    if (!smp) { painter.Clear(); return false; }
-    com_ptr<IMFMediaBuffer> buf;
-    if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) return false;
     BYTE* scan0 = nullptr;
     LONG pitch = 0;
-    auto b2 = buf.try_as<IMF2DBuffer>();
-    BYTE* raw = nullptr;
-    bool locked2d = false;
-    if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) locked2d = true;
-    else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(T.v->w * 4); }
-    else return false;
+    com_ptr<IMFMediaBuffer> buf;
+    com_ptr<IMF2DBuffer> b2;
+    bool locked2d = false, cached = false;
+    if (T.g->reverse) {
+      const double rs = T.g->start + T.g->end - src;  // play backwards
+      srcOut = rs;
+      const auto* fr = T.v->AtCached(LONGLONG(rs * 1e7), LONGLONG(T.g->start * 1e7));
+      if (!fr) { painter.Clear(); return false; }
+      scan0 = const_cast<BYTE*>(fr->px.data());
+      pitch = LONG(T.v->w * 4);
+      cached = true;
+    } else {
+      IMFSample* smp = T.v->At(LONGLONG(src * 1e7));
+      if (!smp) { painter.Clear(); return false; }
+      if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) return false;
+      b2 = buf.try_as<IMF2DBuffer>();
+      BYTE* raw = nullptr;
+      if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) locked2d = true;
+      else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(T.v->w * 4); }
+      else return false;
+    }
     // effect regions (A -> B) on top of the clip's own settings, eased in / out
     Segment Gm;
     bool regioned = false;
@@ -1876,6 +2121,11 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       Gm.letterbox = std::min(1.0, Gm.letterbox + r.letterbox * k);
       Gm.pixelate = std::min(1.0, Gm.pixelate + r.pixelate * k);
       Gm.posterize = std::min(1.0, Gm.posterize + r.posterize * k);
+      Gm.mblur = std::min(1.0, Gm.mblur + r.mblur * k);
+      Gm.glitch = std::min(1.0, Gm.glitch + r.glitch * k);
+      Gm.zblur = std::min(1.0, Gm.zblur + r.zblur * k);
+      Gm.vhs = std::min(1.0, Gm.vhs + r.vhs * k);
+      if (r.pop > 0) { Gm.pop = std::min(1.0, Gm.pop + r.pop * k); Gm.popHue = r.popHue; }
       Gm.exposure += r.exposure * k;
       Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
       Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
@@ -1910,6 +2160,13 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (G.punch) { const double p = 1 - dk / 0.4; zx *= 1 + 0.12 * p * p; }
       if (G.flash && dk < 0.25) flash = std::max(flash, 0.65 * std::pow(1 - dk / 0.25, 2));
     }
+    if (s.pulseAmt > 0 && !s.pulses.empty()) {  // zoom bump on every music beat
+      auto it = std::upper_bound(s.pulses.begin(), s.pulses.end(), t);
+      if (it != s.pulses.begin()) {
+        const double dt = t - *std::prev(it);
+        if (dt < 0.35) zx *= 1 + s.pulseAmt * 0.07 * std::exp(-dt / 0.09);
+      }
+    }
     if (zx > 1.0001 || ox != 0 || oy != 0) {
       const LONG cw = crop.right - crop.left, ch = crop.bottom - crop.top;
       const LONG nw = std::max<LONG>(16, LONG(cw / zx)) & ~1, nh = std::max<LONG>(16, LONG(ch / zx)) & ~1;
@@ -1931,7 +2188,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       const LONG zt = std::clamp<LONG>(crop.top + (ch - zh) / 2, 0, LONG(T.v->h) - zh) & ~1;
       painter.Draw(scan0, pitch, RECT{zl, zt, zl + zw, zt + zh}, RECT{0, topH, ow, oh}, false, false);
     } else painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
-    if (locked2d) b2->Unlock2D(); else buf->Unlock();
+    if (!cached) { if (locked2d) b2->Unlock2D(); else buf->Unlock(); }
+    painter.FxMirror(G.mirror);
+    painter.FxMotionBlur(G.mblur, T.mbPrev);
     if (regioned) painter.ApplyLut(Painter::MakeLut(G));
     else painter.ApplyLut(T.lut);
     painter.FxBlur(G.blur);
@@ -1940,6 +2199,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     painter.FxChroma(G.chroma);
     painter.FxPosterize(G.posterize);
     painter.FxPixelate(G.pixelate);
+    painter.FxZoomBlur(G.zblur);
+    painter.FxColorPop(G.pop, G.popHue);
+    painter.FxGlitch(G.glitch, int64_t(t * 60));
+    painter.FxVhs(G.vhs, t);
     painter.FxVignette(G.vignette);
     painter.FxGrain(G.grain);
     painter.FxLetterbox(G.letterbox);
