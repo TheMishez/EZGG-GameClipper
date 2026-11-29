@@ -1928,6 +1928,247 @@ std::string PeaksRequest(const std::wstring& media) {
   return "{\"ok\":false,\"pending\":true}";
 }
 
+// ---------------- subtitles (whisper.cpp, offline) ----------------
+// transcribe\t{"src":..., "stream": -1 (all sound) | n, "model": "small", "lang": "auto"}
+// -> {"ok":true,"file":"...json"} when cached, otherwise starts / reports a background job.
+namespace {
+struct SubJob {
+  std::wstring src, model, lang, out;
+  int stream = -1;
+  std::atomic<int> progress{0};
+  std::atomic<bool> done{false};
+  std::string error, phase = "queued";
+};
+std::mutex g_subM;
+std::map<std::wstring, std::shared_ptr<SubJob>> g_subJobs;
+std::deque<std::shared_ptr<SubJob>> g_subQ;
+bool g_subThread = false;
+
+std::wstring ExeDir() {
+  wchar_t p[MAX_PATH];
+  GetModuleFileNameW(nullptr, p, MAX_PATH);
+  std::wstring s = p;
+  return s.substr(0, s.find_last_of(L"\\/"));
+}
+// decode the chosen audio, downmix to 16 kHz mono 16-bit WAV (what whisper wants)
+bool MakeWav16k(const std::wstring& src, int stream, const std::wstring& wav, SubJob& job) {
+  com_ptr<IMFSourceReader> r;
+  if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), nullptr, r.put()))) return false;
+  std::vector<DWORD> streams;
+  for (DWORD i = 0;; ++i) {
+    com_ptr<IMFMediaType> nt;
+    HRESULT hr = r->GetNativeMediaType(i, 0, nt.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) break;
+    if (FAILED(hr)) continue;
+    GUID major{};
+    nt->GetGUID(MF_MT_MAJOR_TYPE, &major);
+    if (major == MFMediaType_Audio) streams.push_back(i);
+  }
+  PROPVARIANT dv;
+  double dur = 0;
+  if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &dv))) {
+    dur = double(dv.uhVal.QuadPart) / 1e7;
+    PropVariantClear(&dv);
+  }
+  r = nullptr;
+  if (streams.empty() || dur <= 0) return false;
+  std::vector<DWORD> use;
+  if (stream >= 0 && size_t(stream) < streams.size()) use.push_back(streams[size_t(stream)]);
+  else use = streams;
+  std::vector<std::unique_ptr<AudioIn>> ins;
+  for (DWORD si : use) {
+    auto in = std::make_unique<AudioIn>();
+    if (in->Open(src, 0, si)) ins.push_back(std::move(in));
+  }
+  if (ins.empty()) return false;
+  const int64_t n = int64_t(dur * 16000);
+  std::vector<int16_t> pcm(size_t(std::max<int64_t>(0, n)));
+  for (int64_t i = 0; i < n; ++i) {
+    const double t = double(i) / 16000;
+    float acc = 0;
+    for (auto& in : ins) {
+      float l, r2, l2, r3, l3, r4;  // 3-tap average: a little low-pass before dropping to 16 kHz
+      in->At(t - 1.0 / 48000, l, r2);
+      in->At(t, l2, r3);
+      in->At(t + 1.0 / 48000, l3, r4);
+      acc += (l + r2 + l2 + r3 + l3 + r4) / 6;
+    }
+    pcm[size_t(i)] = int16_t(std::clamp(acc, -32768.f, 32767.f));
+    if ((i & 0xFFFF) == 0) {
+      for (auto& in : ins) in->Drop(int64_t(t * in->rate) - 256);
+      job.progress = int(10.0 * i / std::max<int64_t>(1, n));
+    }
+  }
+  FILE* f = _wfopen(wav.c_str(), L"wb");
+  if (!f) return false;
+  const uint32_t dataBytes = uint32_t(pcm.size() * 2), riff = 36 + dataBytes, fmtLen = 16, rate = 16000, br = 32000;
+  const uint16_t pcmFmt = 1, ch = 1, align = 2, bits = 16;
+  fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
+  fwrite(&fmtLen, 4, 1, f); fwrite(&pcmFmt, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&rate, 4, 1, f);
+  fwrite(&br, 4, 1, f); fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f);
+  fwrite("data", 1, 4, f); fwrite(&dataBytes, 4, 1, f); fwrite(pcm.data(), 2, pcm.size(), f);
+  fclose(f);
+  return true;
+}
+// run whisper-cli with one word per segment and turn its JSON into [[t0, t1, "word"], ...]
+bool RunWhisper(SubJob& job, const std::wstring& wav, std::string& wordsJson) {
+  const std::wstring exe = ExeDir() + L"\\whisper-cli.exe";
+  const std::wstring model = AppDataDir() + L"\\models\\ggml-" + job.model + L".bin";
+  if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) { job.error = "whisper-cli.exe is missing - reinstall the clipper"; return false; }
+  if (GetFileAttributesW(model.c_str()) == INVALID_FILE_ATTRIBUTES) { job.error = "speech model not downloaded"; return false; }
+  const std::wstring base = wav.substr(0, wav.size() - 4);
+  const unsigned threads = std::max(2u, std::thread::hardware_concurrency() > 4 ? std::thread::hardware_concurrency() - 2 : 2u);
+  std::wstring cmd = L"\"" + exe + L"\" -m \"" + model + L"\" -f \"" + wav + L"\" -l " + (job.lang.empty() ? L"auto" : job.lang) +
+                     L" -t " + std::to_wstring(threads) + L" -ml 1 -sow -oj -of \"" + base + L"\" -pp";
+  SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+  HANDLE rd = nullptr, wr = nullptr;
+  if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = wr;
+  si.hStdError = wr;
+  PROCESS_INFORMATION pi{};
+  std::vector<wchar_t> cl(cmd.begin(), cmd.end());
+  cl.push_back(0);
+  if (!CreateProcessW(nullptr, cl.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(rd); CloseHandle(wr);
+    job.error = "couldn't start whisper-cli";
+    return false;
+  }
+  CloseHandle(wr);
+  std::string acc, tail;
+  char buf[4096];
+  DWORD n = 0;
+  while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n > 0) {
+    acc.append(buf, n);
+    // "... progress =  45%"
+    size_t p = acc.rfind("progress =");
+    if (p != std::string::npos) {
+      const int v = atoi(acc.c_str() + p + 10);
+      if (v >= 0 && v <= 100) job.progress = 10 + v * 9 / 10;
+    }
+    if (acc.size() > 8192) { tail = acc.substr(acc.size() - 2048); acc = tail; }
+  }
+  CloseHandle(rd);
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  const std::wstring js = base + L".json";
+  FILE* f = _wfopen(js.c_str(), L"rb");
+  if (!f) { job.error = "whisper failed (code " + std::to_string(code) + ")"; Log("Subtitles: whisper failed: %s", acc.c_str()); return false; }
+  std::string text;
+  while ((n = DWORD(fread(buf, 1, sizeof(buf), f))) > 0) text.append(buf, n);
+  fclose(f);
+  DeleteFileW(js.c_str());
+  JsonObject root{nullptr};
+  if (!JsonObject::TryParse(winrt::to_hstring(text), root) || !root.HasKey(L"transcription")) { job.error = "couldn't read whisper's output"; return false; }
+  wordsJson = "[";
+  bool first = true;
+  for (auto v : root.GetNamedArray(L"transcription")) {
+    if (v.ValueType() != JsonValueType::Object) continue;
+    auto seg = v.as<JsonObject>();
+    std::wstring w = Str(seg, L"text");
+    while (!w.empty() && iswspace(w.front())) w.erase(w.begin());
+    while (!w.empty() && iswspace(w.back())) w.pop_back();
+    if (w.empty() || (w.front() == L'[' && w.back() == L']') || (w.front() == L'(' && w.back() == L')')) continue;  // [BLANK_AUDIO], (music)
+    double t0 = 0, t1 = 0;
+    if (seg.HasKey(L"offsets") && seg.GetNamedValue(L"offsets").ValueType() == JsonValueType::Object) {
+      auto off = seg.GetNamedObject(L"offsets");
+      t0 = Num(off, L"from", 0) / 1000;
+      t1 = Num(off, L"to", 0) / 1000;
+    }
+    char num[64];
+    snprintf(num, sizeof(num), "[%.3f,%.3f,\"", t0, t1);
+    wordsJson += (first ? "" : ",");
+    wordsJson += num + JsonEscape(w) + "\"]";
+    first = false;
+  }
+  wordsJson += "]";
+  return true;
+}
+void SubWorker() {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  for (;;) {
+    std::shared_ptr<SubJob> job;
+    {
+      std::lock_guard lk(g_subM);
+      if (g_subQ.empty()) { g_subThread = false; break; }
+      job = g_subQ.front();
+      g_subQ.pop_front();
+      job->phase = "audio";
+    }
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring wav = std::wstring(tmp) + L"ezgg_subs_" + std::to_wstring(GetTickCount64()) + L".wav";
+    std::string words;
+    bool ok = MakeWav16k(job->src, job->stream, wav, *job);
+    if (!ok && job->error.empty()) job->error = "couldn't read the audio";
+    if (ok) {
+      { std::lock_guard lk(g_subM); job->phase = "whisper"; }
+      ok = RunWhisper(*job, wav, words);
+    }
+    DeleteFileW(wav.c_str());
+    if (ok) {
+      const std::string json = "{\"ok\":true,\"words\":" + words + "}";
+      FILE* f = _wfopen(job->out.c_str(), L"wb");
+      if (f) { fwrite(json.data(), 1, json.size(), f); fclose(f); }
+      Log("Subtitles: done %s", Utf8(job->src).c_str());
+    } else Log("Subtitles: %s (%s)", job->error.c_str(), Utf8(job->src).c_str());
+    job->progress = 100;
+    job->done = true;
+  }
+  CoUninitialize();
+}
+}  // namespace
+
+std::string TranscribeRequest(const std::string& specJson) {
+  JsonObject o{nullptr};
+  if (!JsonObject::TryParse(winrt::to_hstring(specJson), o)) return "{\"ok\":false,\"error\":\"bad request\"}";
+  auto job = std::make_shared<SubJob>();
+  job->src = Str(o, L"src");
+  job->stream = (int)Num(o, L"stream", -1);
+  job->model = Str(o, L"model");
+  job->lang = Str(o, L"lang");
+  if (job->model.empty()) job->model = L"small";
+  for (wchar_t c : job->model + job->lang)
+    if (!iswalnum(c) && c != L'-' && c != L'_' && c != L'.') return "{\"ok\":false,\"error\":\"bad model\"}";
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!GetFileAttributesExW(job->src.c_str(), GetFileExInfoStandard, &fa)) return "{\"ok\":false,\"error\":\"clip not found\"}";
+  const uint64_t size = (uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+  std::wstring stem = job->src.substr(job->src.find_last_of(L"\\/") + 1);
+  stem = stem.substr(0, stem.find_last_of(L'.'));
+  const std::wstring dir = AppDataDir() + L"\\subs";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  job->out = dir + L"\\" + stem + L"_" + std::to_wstring(size) + L"_s" + std::to_wstring(job->stream) + L"_" + job->model + L"_" +
+             (job->lang.empty() ? L"auto" : job->lang) + L".json";
+  std::lock_guard lk(g_subM);
+  if (GetFileAttributesW(job->out.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    g_subJobs.erase(job->out);
+    return "{\"ok\":true,\"file\":\"" + JsonEscape(job->out) + "\"}";
+  }
+  auto it = g_subJobs.find(job->out);
+  if (it != g_subJobs.end()) {
+    auto& j = it->second;
+    if (j->done) {
+      std::string e = j->error;
+      g_subJobs.erase(it);  // asking again retries
+      return "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(e)) + "\"}";
+    }
+    return "{\"ok\":false,\"pending\":true,\"progress\":" + std::to_string(j->progress.load()) + ",\"phase\":\"" + j->phase + "\"}";
+  }
+  g_subJobs[job->out] = job;
+  g_subQ.push_back(job);
+  if (!g_subThread) {
+    g_subThread = true;
+    std::thread(SubWorker).detach();
+  }
+  return "{\"ok\":false,\"pending\":true,\"progress\":0,\"phase\":\"queued\"}";
+}
+
 // ---------------- thumbnails ----------------
 std::wstring ThumbPath(const std::wstring& mp4) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};

@@ -62,7 +62,8 @@ fn default_settings() -> Value {
         "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "position": "top-right" },
         "storage": { "limitGB": 0, "deleteAfterDays": 0 },
         "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
-        "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true, "showInputs": true }
+        "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true, "showInputs": true },
+        "subtitles": { "model": "small", "lang": "auto" }
     })
 }
 
@@ -509,6 +510,94 @@ fn clip_inputs(path: String) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Speech models for offline subtitles (whisper.cpp ggml files from Hugging Face)
+const WHISPER_MODELS: &[(&str, &str, u64)] = &[
+    ("base", "Fast", 148),
+    ("small", "Balanced", 488),
+    ("large-v3-turbo-q5_0", "Best", 574),
+];
+fn models_dir() -> PathBuf {
+    app_dir().join("models")
+}
+static DL: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Value>>> = std::sync::OnceLock::new();
+fn dl_state() -> &'static std::sync::Mutex<std::collections::HashMap<String, Value>> {
+    DL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+#[tauri::command]
+fn whisper_models() -> Vec<Value> {
+    WHISPER_MODELS
+        .iter()
+        .map(|(name, label, mb)| {
+            let p = models_dir().join(format!("ggml-{name}.bin"));
+            let bytes = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let dl = dl_state().lock().unwrap().get(*name).cloned().unwrap_or(Value::Null);
+            serde_json::json!({ "name": name, "label": label, "sizeMB": mb, "present": bytes > 1_000_000, "download": dl })
+        })
+        .collect()
+}
+#[tauri::command]
+async fn download_model(name: String) -> Result<(), String> {
+    if !WHISPER_MODELS.iter().any(|(n, _, _)| *n == name) {
+        return Err("unknown model".into());
+    }
+    {
+        let mut st = dl_state().lock().unwrap();
+        if st.get(&name).and_then(|v| v.get("running")).and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(());
+        }
+        st.insert(name.clone(), serde_json::json!({ "running": true, "done": 0, "total": 0 }));
+    }
+    let n2 = name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = (|| -> Result<(), String> {
+            fs::create_dir_all(models_dir()).map_err(|e| e.to_string())?;
+            let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{n2}.bin");
+            let client = reqwest::blocking::Client::builder()
+                .user_agent("EZGG-Game-Clipper")
+                .connect_timeout(Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut resp = client.get(&url).send().map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("download failed ({})", resp.status()));
+            }
+            let total = resp.content_length().unwrap_or(0);
+            let part = models_dir().join(format!("ggml-{n2}.bin.part"));
+            let mut f = fs::File::create(&part).map_err(|e| e.to_string())?;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut done: u64 = 0;
+            loop {
+                let k = resp.read(&mut buf).map_err(|e| e.to_string())?;
+                if k == 0 {
+                    break;
+                }
+                f.write_all(&buf[..k]).map_err(|e| e.to_string())?;
+                done += k as u64;
+                dl_state().lock().unwrap().insert(n2.clone(), serde_json::json!({ "running": true, "done": done, "total": total }));
+            }
+            drop(f);
+            if total > 0 && done < total {
+                return Err("download was cut off".into());
+            }
+            fs::rename(&part, models_dir().join(format!("ggml-{n2}.bin"))).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        let v = match res {
+            Ok(()) => serde_json::json!({ "running": false, "finished": true }),
+            Err(e) => serde_json::json!({ "running": false, "error": e }),
+        };
+        dl_state().lock().unwrap().insert(n2, v);
+    });
+    Ok(())
+}
+#[tauri::command]
+fn delete_model(name: String) -> Result<(), String> {
+    if !WHISPER_MODELS.iter().any(|(n, _, _)| *n == name) {
+        return Err("unknown model".into());
+    }
+    fs::remove_file(models_dir().join(format!("ggml-{name}.bin"))).map_err(|e| e.to_string())
+}
+
 /// Studio: pick a music / media file
 #[tauri::command]
 async fn pick_media(kind: String) -> Option<String> {
@@ -709,6 +798,9 @@ fn main() {
             install_cs2,
             star_clip,
             pick_media,
+            whisper_models,
+            download_model,
+            delete_model,
             studio_save,
             studio_load,
             studio_list,
