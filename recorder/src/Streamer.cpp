@@ -276,10 +276,10 @@ std::vector<std::pair<int, double>> PickPeaks(const std::vector<double>& score, 
   std::vector<std::pair<int, double>> out;
   for (int i : idx) {
     if ((int)out.size() >= count || sm[i] < minScore) break;
-    bool near = false;
+    bool tooClose = false;
     for (auto& [p, sc] : out)
-      if (std::abs(p - i) < minGapSec) { near = true; break; }
-    if (!near) out.push_back({i, sm[i]});
+      if (std::abs(p - i) < minGapSec) { tooClose = true; break; }
+    if (!tooClose) out.push_back({i, sm[i]});
   }
   return out;
 }
