@@ -383,7 +383,7 @@ struct Painter {
   }
 
   std::map<int, HFONT> fonts;
-  std::vector<uint8_t> small;  // blurred background (fill = blur)
+  std::vector<uint8_t> bgSmall;  // blurred background (fill = blur)
 
   // copy the crop rect out of a decoded frame and scale it into dst (whole canvas when dst is empty)
   void Draw(const BYTE* scan0, LONG pitch, RECT crop, RECT dst = {}, bool blurBg = false) {
@@ -428,8 +428,8 @@ struct Painter {
   // blurred, darkened "cover" copy of tmp (cw x ch) behind a fitted video (Shorts / TikTok look)
   void Background(int cw, int ch) {
     const int sw = std::max(8, ow / 14), sh = std::max(8, oh / 14);
-    small.assign(size_t(sw) * sh * 3, 0);
-    // cover-crop the source to the canvas aspect, box-average into the small buffer
+    bgSmall.assign(size_t(sw) * sh * 3, 0);
+    // cover-crop the source to the canvas aspect, box-average into the bgSmall buffer
     double ar = double(ow) / oh;
     int scw = cw, sch = ch;
     if (double(cw) / ch > ar) scw = int(ch * ar); else sch = int(cw / ar);
@@ -447,9 +447,9 @@ struct Painter {
       }
     }
     for (size_t i = 0; i < size_t(sw) * sh; ++i)
-      for (int c = 0; c < 3; ++c) small[i * 3 + c] = uint8_t(acc[i * 4 + 3] ? acc[i * 4 + c] / acc[i * 4 + 3] : 0);
+      for (int c = 0; c < 3; ++c) bgSmall[i * 3 + c] = uint8_t(acc[i * 4 + 3] ? acc[i * 4 + c] / acc[i * 4 + 3] : 0);
     // two box-blur passes on the tiny image
-    std::vector<uint8_t> t2(small.size());
+    std::vector<uint8_t> t2(bgSmall.size());
     for (int pass = 0; pass < 2; ++pass) {
       for (int y = 0; y < sh; ++y)
         for (int x = 0; x < sw; ++x)
@@ -458,12 +458,12 @@ struct Painter {
             for (int dy = -1; dy <= 1; ++dy)
               for (int dx = -1; dx <= 1; ++dx) {
                 const int xx = std::clamp(x + dx, 0, sw - 1), yy = std::clamp(y + dy, 0, sh - 1);
-                s += small[(size_t(yy) * sw + xx) * 3 + c];
+                s += bgSmall[(size_t(yy) * sw + xx) * 3 + c];
                 ++n;
               }
             t2[(size_t(y) * sw + x) * 3 + c] = uint8_t(s / n);
           }
-      small.swap(t2);
+      bgSmall.swap(t2);
     }
     // bilinear upscale into the canvas, darkened
     for (int y = 0; y < oh; ++y) {
@@ -476,8 +476,8 @@ struct Painter {
         const int x0 = int(fx), x1 = std::min(sw - 1, x0 + 1);
         const float wx = fx - x0;
         for (int c = 0; c < 3; ++c) {
-          const float a = small[(size_t(y0) * sw + x0) * 3 + c] * (1 - wx) + small[(size_t(y0) * sw + x1) * 3 + c] * wx;
-          const float b = small[(size_t(y1) * sw + x0) * 3 + c] * (1 - wx) + small[(size_t(y1) * sw + x1) * 3 + c] * wx;
+          const float a = bgSmall[(size_t(y0) * sw + x0) * 3 + c] * (1 - wx) + bgSmall[(size_t(y0) * sw + x1) * 3 + c] * wx;
+          const float b = bgSmall[(size_t(y1) * sw + x0) * 3 + c] * (1 - wx) + bgSmall[(size_t(y1) * sw + x1) * 3 + c] * wx;
           out[x * 4 + c] = uint8_t((a * (1 - wy) + b * wy) * 0.55f);
         }
         out[x * 4 + 3] = 255;
