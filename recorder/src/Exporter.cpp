@@ -71,6 +71,8 @@ struct Title {
   COLORREF outline = RGB(0, 0, 0), boxColor = RGB(0, 0, 0);
   double outlineW = 1, boxAlpha = 0.6;
   std::string animIn = "none", animOut = "none";
+  int hlStart = 0, hlLen = 0;  // subtitles: the word being spoken, in another colour (one line)
+  COLORREF hlColor = RGB(254, 206, 18);
 };
 
 struct AudioItem {  // music / sound effects, placed on the output timeline
@@ -262,7 +264,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.height = std::clamp((int)Num(o, L"height", 0), 0, 7680) & ~1;
   if (s.width < 64 || s.height < 64) s.width = s.height = 0;
   s.fill = Utf8(Str(o, L"fill"));
-  if (s.fill != "fit" && s.fill != "blur") s.fill = "crop";
+  if (s.fill != "fit" && s.fill != "blur" && s.fill != "split") s.fill = "crop";
   auto hexColor = [](const std::wstring& h) -> COLORREF {
     if (h.size() != 7 || h[0] != L'#') return RGB(255, 255, 255);
     const unsigned v = std::wcstoul(h.c_str() + 1, nullptr, 16);
@@ -292,6 +294,9 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       t.boxAlpha = std::clamp(Num(to, L"boxAlpha", 0.6), 0.0, 1.0);
       t.animIn = Utf8(Str(to, L"animIn"));
       t.animOut = Utf8(Str(to, L"animOut"));
+      t.hlStart = std::max(0, (int)Num(to, L"hlStart", 0));
+      t.hlLen = std::max(0, (int)Num(to, L"hlLen", 0));
+      if (Str(to, L"hlColor").size() == 7) t.hlColor = hexColor(Str(to, L"hlColor"));
       if (!t.text.empty() && t.end > t.start) s.titles.push_back(t);
     }
   if (o.HasKey(L"audio") && o.GetNamedValue(L"audio").ValueType() == JsonValueType::Array)
@@ -801,7 +806,7 @@ struct Painter {
   std::vector<uint8_t> bgSmall;  // blurred background (fill = blur)
 
   // copy the crop rect out of a decoded frame and scale it into dst (whole canvas when dst is empty)
-  void Draw(const BYTE* scan0, LONG pitch, RECT crop, RECT dst = {}, bool blurBg = false) {
+  void Draw(const BYTE* scan0, LONG pitch, RECT crop, RECT dst = {}, bool blurBg = false, bool clear = true) {
     const int cw = crop.right - crop.left, ch = crop.bottom - crop.top;
     if (dst.right <= dst.left) dst = {0, 0, ow, oh};
     const bool full = dst.left == 0 && dst.top == 0 && dst.right == ow && dst.bottom == oh;
@@ -811,7 +816,7 @@ struct Painter {
       for (int y = 0; y < ch; ++y)
         memcpy(tmp.data() + size_t(y) * cw * 4, scan0 + (crop.top + y) * pitch + crop.left * 4, size_t(cw) * 4);
       if (blurBg) Background(cw, ch);
-      else memset(bits, 0, size_t(ow) * oh * 4);
+      else if (clear) memset(bits, 0, size_t(ow) * oh * 4);
       BITMAPINFO bi{};
       bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
       bi.bmiHeader.biWidth = cw;
@@ -1135,7 +1140,9 @@ struct Painter {
     SetBkMode(dc, TRANSPARENT);
     RECT r{int(ow * 0.05), 0, int(ow * 0.95), oh};
     RECT m = r;
-    DrawTextW(dc, t.text.c_str(), -1, &m, DT_CENTER | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);  // full text: no jumping while typing
+    const bool single = t.hlLen > 0;
+    const UINT wrap = single ? DT_SINGLELINE : DT_WORDBREAK;
+    DrawTextW(dc, t.text.c_str(), -1, &m, DT_CENTER | wrap | DT_CALCRECT | DT_NOPREFIX);  // full text: no jumping while typing
     const int th = m.bottom - m.top, tw = m.right - m.left;
     UINT align = DT_CENTER;
     if (kfStyle) {
@@ -1162,7 +1169,7 @@ struct Painter {
         DarkenRect(cx - tw / 2 - pad + int(dx), r.top - pad / 2, cx + tw / 2 + pad + int(dx), r.bottom + pad / 2, t.boxColor, t.boxAlpha);
       }
     }
-    const UINT fl = align | DT_WORDBREAK | DT_NOPREFIX;
+    const UINT fl = align | wrap | DT_NOPREFIX;
     if (t.style == "outline" || t.style == "card") {
       const int o = std::max(1, int(px / 14 * t.outlineW));
       if (t.outlineW > 0) {
@@ -1184,6 +1191,17 @@ struct Painter {
     }
     SetTextColor(dc, t.color);
     DrawTextW(dc, text.c_str(), -1, &r, fl);
+    if (single && size_t(t.hlStart) < text.size()) {  // karaoke: repaint the current word
+      const std::wstring pre = text.substr(0, size_t(t.hlStart)), word = text.substr(size_t(t.hlStart), size_t(t.hlLen));
+      SIZE full{}, pw{}, ww{};
+      GetTextExtentPoint32W(dc, text.c_str(), int(text.size()), &full);
+      GetTextExtentPoint32W(dc, pre.c_str(), int(pre.size()), &pw);
+      GetTextExtentPoint32W(dc, word.c_str(), int(word.size()), &ww);
+      const int left = (r.left + r.right) / 2 - full.cx / 2 + pw.cx;
+      RECT wr{left, r.top, left + ww.cx + px, r.bottom};
+      SetTextColor(dc, t.hlColor);
+      DrawTextW(dc, word.c_str(), -1, &wr, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+    }
     SelectObject(dc, old);
     GdiFlush();
     if (blend) {
@@ -1314,7 +1332,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
                           : s.aspect == "1:1"  ? 1.0
                                                : double(W) / H;
   // ---- crop rect per segment (zoom / pan); montage clips are scaled to the canvas ----
-  const bool cropFill = s.fill == "crop";
+  const bool cropFill = s.fill == "crop";  // split / fit / blur start from the whole picture
   auto cropFor = [&](UINT32 w, UINT32 h, const Segment* g = nullptr) {
     int cw = int(w), ch = int(h);
     if (cropFill) {
@@ -1713,7 +1731,19 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       tp = std::clamp<LONG>(tp, 0, LONG(T.v->h) - nh) & ~1;
       crop = {l, tp, l + nw, tp + nh};
     }
-    painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
+    if (s.fill == "split") {
+      // vertical "full view + aim zoom": whole picture on top, a zoom on the crosshair below
+      const LONG cw = crop.right - crop.left, ch = crop.bottom - crop.top;
+      const int topH = std::clamp(int(double(ow) * ch / cw) & ~1, 2, oh / 2);
+      painter.Draw(scan0, pitch, crop, RECT{0, 0, ow, topH}, false, true);
+      const double ba = double(ow) / std::max(2, oh - topH);
+      LONG zh = LONG(ch / 1.8), zw = LONG(zh * ba);
+      if (zw > cw) { zw = cw; zh = LONG(zw / ba); }
+      zw &= ~1; zh &= ~1;
+      const LONG zl = std::clamp<LONG>(crop.left + (cw - zw) / 2, 0, LONG(T.v->w) - zw) & ~1;
+      const LONG zt = std::clamp<LONG>(crop.top + (ch - zh) / 2, 0, LONG(T.v->h) - zh) & ~1;
+      painter.Draw(scan0, pitch, RECT{zl, zt, zl + zw, zt + zh}, RECT{0, topH, ow, oh}, false, false);
+    } else painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
     if (locked2d) b2->Unlock2D(); else buf->Unlock();
     painter.ApplyLut(T.lut);
     painter.FxBlur(G.blur);

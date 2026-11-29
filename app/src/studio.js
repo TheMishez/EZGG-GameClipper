@@ -33,7 +33,6 @@ const ST_ANIM_OUT = [["none", "None"], ["fade", "Fade"], ["slide_down", "Slide d
 
 let st = null; // studio project
 const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "" };
-let stExportTimer = null;
 let edTab = "simple";
 
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -115,6 +114,7 @@ const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, m
 // bring older projects up to date
 function stMigrate(p) {
   p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults();
+  p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
   for (const m of p.music) m.track ??= "music";
   for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; stClipDefaults(c); }
@@ -213,7 +213,7 @@ function renderStudio(view) {
       h("span", { class: "spacer" }),
       h("div", { class: "seg", id: "stCanvas" }, Object.keys(ST_CANVAS).map((k) => h("button", { "data-v": k, class: st.canvas === k ? "on" : "", onclick: () => { stPush(); st.canvas = k; stMark(); stLayout(); stChanged(); } }, k))),
       h("select", { id: "stFill", title: "How clips fill the frame", onchange: (e) => { stPush(); st.fill = e.target.value; stLayout(); stChanged(); } },
-        [["crop", "Fill (crop)"], ["blur", "Fit + blurred background"], ["fit", "Fit (black bars)"]].map(([v, l]) => h("option", { value: v, selected: st.fill === v }, l))),
+        [["crop", "Fill (crop)"], ["blur", "Fit + blurred background"], ["fit", "Fit (black bars)"], ["split", "Full view + aim zoom (vertical)"]].map(([v, l]) => h("option", { value: v, selected: st.fill === v }, l))),
       h("button", { class: "btn", onclick: stExportDialog }, "⬆ Export")),
     h("div", { class: "st-mid" },
       h("div", { class: "st-bin", id: "stBin" }),
@@ -223,6 +223,7 @@ function renderStudio(view) {
             h("canvas", { id: "stBg", width: 48, height: 48 }),
             ...[0, 1].map((k) => h("div", { class: "st-clipbox hidden", id: "stBox" + k },
               h("video", { id: "stVid" + k, preload: "auto", playsinline: true }), h("div", { class: "st-vig", id: "stVig" + k }), h("div", { class: "st-fade", id: "stFl" + k }), h("div", { class: "st-fade", id: "stCFade" + k }))),
+            ...[0, 1].map((k) => h("canvas", { class: "st-splitz hidden", id: "stSplit" + k })),
             h("div", { class: "st-fade", id: "stDip" }),
             h("div", { class: "st-ovs", id: "stOvs" }),
             h("div", { class: "st-fade", id: "stGFade" }),
@@ -282,6 +283,7 @@ function stRenderBin() {
     list.append(h("div", { class: "st-row" },
       h("button", { class: "btn ghost small", onclick: async () => { const p = await invoke("pick_media", { kind: "video" }); if (p) stAddClip(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "")); } }, "+ Video file…"),
       h("button", { class: "btn ghost small", onclick: async () => { const p = await invoke("pick_media", { kind: "image" }); if (p) stAddOverlay(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), "image", 3, stUi.t); } }, "+ Image / logo…")),
+      h("button", { class: "btn small", style: "width:100%", onclick: stAutoEditDialog }, "⚡ Auto-edit highlights…"),
       h("p", { class: "muted small" }, "+ adds to the main video. ⧉ puts it on top as picture-in-picture (V2), e.g. a facecam or a replay. Drag onto any track."));
     if (!clips.length) list.append(h("p", { class: "muted small" }, "No clips yet."));
     for (const c of clips.slice(0, 80)) {
@@ -322,6 +324,7 @@ function stRenderBin() {
     if (used.length) list.append(h("h4", {}, "In this project"));
     for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", {}, "♪ " + m.name), h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t) }, "+")));
   } else {
+    list.append(stSubPanel());
     list.append(h("p", { class: "muted small" }, "Adds text at the playhead (the end card goes at the end). Edit it on the right, or drag it around in the preview."));
     for (const p of ST_TITLES) {
       const sty = p.style === "box" ? `background:${p.boxColor || "#000"}${p.boxColor ? "" : "99"};padding:2px 8px;color:${p.boxColor ? "#000" : p.color}` :
@@ -404,7 +407,7 @@ function stAddTitle(p) {
 function stSelItem() {
   const s = stUi.sel;
   if (!s) return null;
-  const arr = s.kind === "clip" || s.kind === "trans" ? st.clips : s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : st.music;
+  const arr = s.kind === "clip" || s.kind === "trans" ? st.clips : s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : st.music;
   return arr.find((x) => x.id === s.id) || null;
 }
 function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
@@ -438,6 +441,21 @@ function stRenderInspector() {
       h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.burnInputs, onchange: (e) => { st.burnInputs = e.target.checked; stChanged(); } }),
         h("span", {}, "Burn input overlay into the export", h("small", {}, "Keys, mouse and spray trail on every clip that recorded them.")))),
       panel("Export", h("p", { class: "muted small" }, (ST_PRESETS[st.preset] || ST_PRESETS.yt1080).label), h("button", { class: "btn", style: "width:100%", onclick: stExportDialog }, "⬆ Export video")));
+    return;
+  }
+  if (kind === "sub") {
+    const x = it;
+    box.append(panel("Subtitle line",
+      h("textarea", { rows: 2, onfocus: stPush, onchange: (e) => {
+        const ws = e.target.value.trim().split(/\s+/).filter(Boolean);
+        const tot = ws.reduce((n, w) => n + w.length + 1, 0) || 1;
+        let acc = 0;
+        x.words = ws.map((w) => { const a = acc / tot; acc += w.length + 1; return { w, a, b: acc / tot }; });
+        stChanged(true);
+      } }, x.words.map((w) => w.w).join(" ")),
+      h("p", { class: "muted small" }, "Fix a word and click outside the box. S splits the line at the playhead, Delete removes it."),
+      h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(x.at)), h("span", {}, "Length"), h("b", {}, fmtT(x.dur)))),
+      stSubStylePanel());
     return;
   }
   if (kind === "ov") {
@@ -556,7 +574,8 @@ function stRenderInspector() {
       stSlider("Fade out", 0, 10, 0.5, () => m.fadeOut, (v) => (m.fadeOut = v), (v) => v + "s"),
       h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(m.at)), h("span", {}, "Song from"), h("b", {}, fmtT(m.from)), h("span", {}, "Length"), h("b", {}, fmtT(m.dur))),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); m.at = 0; m.dur = Math.min(m.srcDur - m.from, stTotal()); stChanged(true); } }, "Fit to the whole video"),
-      h("p", { class: "muted small" }, "Drag the left edge to skip the song's intro. Game audio stays at its own volume; lower the music if it drowns it out.")));
+      h("p", { class: "muted small" }, "Drag the left edge to skip the song's intro. Game audio stays at its own volume; lower the music if it drowns it out.")),
+      m.track === "sfx" ? null : stBeatPanel(m));
   }
 }
 
@@ -590,7 +609,23 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   }
   const SW = stage.clientWidth, SH = stage.clientHeight;
   let dx = 0, dy = 0, dw = SW, dh = SH;
-  if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
+  const zc = $("#stSplit" + slot.k);
+  if (st.fill === "split") {
+    // whole picture on top, zoom on the crosshair underneath (same as the export)
+    const topH = Math.min(SH / 2, (SW * ch) / cw);
+    dw = SW; dh = topH;
+    const bh = SH - topH, ba = SW / Math.max(1, bh);
+    let zh = ch / 1.8, zw = zh * ba;
+    if (zw > cw) { zw = cw; zh = zw / ba; }
+    const zl = clamp(cx + (cw - zw) / 2, 0, W - zw), zt = clamp(cy + (ch - zh) / 2, 0, H - zh);
+    if (zc.width !== Math.round(SW) || zc.height !== Math.round(bh)) { zc.width = Math.round(SW); zc.height = Math.round(bh); }
+    Object.assign(zc.style, { left: "0px", top: topH + "px", width: SW + "px", height: bh + "px", filter: stFilterFor(slot.k, c) });
+    zc.classList.toggle("hidden", box.classList.contains("hidden"));
+    if (v.readyState >= 2) try { zc.getContext("2d").drawImage(v, zl, zt, zw, zh, 0, 0, zc.width, zc.height); } catch {}
+  } else {
+    zc.classList.add("hidden");
+    if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
+  }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
   Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
@@ -659,6 +694,7 @@ function stPlace(t) {
       if (n < st.clips.length && n % 2 === slot.k && L.start[n] - t < 2.5) stLoadSlot(slot, st.clips[n], st.clips[n].in, false);
       slot.v.pause();
       slot.box.classList.add("hidden");
+      $("#stSplit" + slot.k)?.classList.add("hidden");
       continue;
     }
     const c = st.clips[i], lt = clamp(t - L.start[i], 0, L.dur[i]);
@@ -734,6 +770,8 @@ function stPaint() {
     if (ti.style === "killfeed") { kfBox.append(el); kf++; } else tl.append(el);
   }
   if (kf) tl.append(kfBox);
+  const subEl = st.subs.length ? stSubEl(t, SH) : null;
+  if (subEl) tl.append(subEl);
   const stage = $("#stStage");
   stage.classList.toggle("blur", st.fill === "blur");
   const v = stUi.ovSlot?.v;
@@ -884,6 +922,7 @@ function stDrawTimeline() {
   }));
   tRow.style.height = Math.max(36, 6 + Math.max(1, lanesEnd.length) * 26) + "px";
   inner.append(tRow);
+  inner.append(track("sub", "CC  Subtitles", st.subs.map((x) => block("sub", x, x.at, x.dur, h("div", { class: "st-bbody" }, h("span", {}, x.words.map((w) => w.w).join(" ") || "…"))))));
   // V3 / V2: overlays
   for (const layer of [3, 2]) {
     const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer).map((o) => {
@@ -1041,6 +1080,21 @@ function stAddMarker() {
 }
 // split anything at a time (blade tool / S)
 function stSplitAt(kind, id, t) {
+  if (kind === "sub") {
+    const x = st.subs.find((y) => y.id === id);
+    if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
+    stPush();
+    const f = (t - x.at) / x.dur;
+    const A = x.words.filter((w) => (w.a + w.b) / 2 < f), B = x.words.filter((w) => (w.a + w.b) / 2 >= f);
+    const y = { id: uid(), at: t, dur: x.at + x.dur - t, words: B.map((w) => ({ w: w.w, a: (w.a - f) / (1 - f), b: (w.b - f) / (1 - f) })) };
+    x.words = A.map((w) => ({ w: w.w, a: w.a / f, b: Math.min(1, w.b / f) }));
+    x.dur = t - x.at;
+    st.subs.push(y);
+    st.subs.sort((a, b) => a.at - b.at);
+    stUi.sel = { kind, id: y.id };
+    stChanged(true);
+    return true;
+  }
   if (kind === "title" || kind === "music" || kind === "ov") {
     const arr = kind === "title" ? st.titles : kind === "ov" ? st.overlays : st.music;
     const x = arr.find((y) => y.id === id);
@@ -1218,8 +1272,8 @@ function stDragMove(e) {
       while (i < rest.length && acc + cOut(rest[i]) / 2 < t) { acc += cOut(rest[i]); i++; }
       st.clips = [...rest.slice(0, i), it, ...rest.slice(i)];
     }
-  } else if (d.type === "title" || d.type === "ov" || d.type === "music") {
-    const media = d.type !== "title" && !(d.type === "ov" && it.kind === "image");
+  } else if (d.type === "title" || d.type === "ov" || d.type === "music" || d.type === "sub") {
+    const media = d.type !== "title" && d.type !== "sub" && !(d.type === "ov" && it.kind === "image");
     const srcDur = d.type === "music" ? o.srcDur : o.srcDur || 0;
     if (d.edge === "l") {
       const minAt = media ? Math.max(0, o.at - (o.from || 0)) : 0;
@@ -1268,7 +1322,7 @@ function stDragEnd() {
 // ---------------- edit commands ----------------
 function stSplit() {
   const t = stUi.t, s = stUi.sel;
-  if ((s?.kind === "title" || s?.kind === "music" || s?.kind === "ov") && stSplitAt(s.kind, s.id, t)) return;
+  if ((s?.kind === "title" || s?.kind === "music" || s?.kind === "ov" || s?.kind === "sub") && stSplitAt(s.kind, s.id, t)) return;
   const L = stTimes();
   let i = stUi.idx;
   if (s?.kind === "clip") { const k = st.clips.findIndex((c) => c.id === s.id); if (k >= 0 && t > L.start[k] && t < L.start[k] + L.dur[k]) i = k; }
@@ -1283,6 +1337,7 @@ function stDelete() {
   else if (s.kind === "clip") st.clips = st.clips.filter((x) => x.id !== s.id);
   else if (s.kind === "title") st.titles = st.titles.filter((x) => x.id !== s.id);
   else if (s.kind === "ov") st.overlays = st.overlays.filter((x) => x.id !== s.id);
+  else if (s.kind === "sub") st.subs = st.subs.filter((x) => x.id !== s.id);
   else st.music = st.music.filter((x) => x.id !== s.id);
   stUi.sel = null;
   stChanged(true);
@@ -1293,7 +1348,7 @@ function stDuplicate() {
   stPush();
   const y = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (s.kind === "clip") { y.tr = null; st.clips.splice(st.clips.indexOf(it) + 1, 0, y); }
-  else { y.at = it.at + it.dur; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : st.music).push(y); }
+  else { y.at = it.at + it.dur; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : st.music).push(y); }
   stUi.sel = { kind: s.kind, id: y.id };
   stChanged(true);
 }
@@ -1352,67 +1407,29 @@ async function stProjectsMenu() {
   document.body.append(dlg);
 }
 
-// ---------------- export ----------------
+// ---------------- export + render queue ----------------
+const ST_VLAYOUTS = [["crop", "Crosshair crop", "Fills the screen, centred on your aim"], ["split", "Full view + aim zoom", "Whole picture on top, zoom on your crosshair below"], ["blur", "Blurred background", "The whole picture with a blurred fill"]];
+// export size for a preset; vertical presets use their own shape even if the project is 16:9
 function stDims(p) {
-  const ar = stCanvasAr();
+  const ar = ST_CANVAS[p.canvas || st.canvas] || 16 / 9;
   const short = p.short || st.custom.short;
   const even = (n) => Math.round(n / 2) * 2;
   return ar >= 1 ? [even(short * ar), short] : [short, even(short / ar)];
 }
-function stExportDialog() {
-  stStop();
-  if (!st.clips.length) return toast("Add at least one clip first");
-  const body = h("div", { class: "st-exp" });
-  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg && !stExportTimer) dlg.remove(); } },
-    h("div", { class: "st-modal wide" }, h("h2", {}, "Export video"), body));
-  const draw = () => {
-    body.innerHTML = "";
-    const p = ST_PRESETS[st.preset] || ST_PRESETS.yt1080;
-    const groups = {};
-    for (const [k, v] of Object.entries(ST_PRESETS)) (groups[v.group] ??= []).push([k, v]);
-    for (const [g, items] of Object.entries(groups))
-      body.append(h("h4", {}, g), h("div", { class: "st-presets" }, items.map(([k, v]) => h("button", { class: "st-preset" + (st.preset === k ? " on" : ""), onclick: () => {
-        st.preset = k;
-        if (v.canvas && v.canvas !== st.canvas) {
-          st.canvas = v.canvas;
-          if (v.canvas === "9:16" && st.fill === "crop") st.fill = "blur";
-          stMark(); $("#stFill").value = st.fill; stLayout();
-          toast(`Canvas switched to ${v.canvas} for ${v.label}`);
-        }
-        stChanged(); draw();
-      } }, h("b", {}, v.label), h("small", {}, v.canvas || "any shape")))));
-    const [w, hgt] = stDims(p);
-    const fps = p.fps ?? st.custom.fps;
-    const total = stTotal();
-    body.append(h("p", { class: "muted small" }, p.note));
-    if (st.preset === "custom")
-      body.append(h("div", { class: "st-row" },
-        h("select", { onchange: (e) => { st.custom.short = Number(e.target.value); draw(); } }, [[720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "4K"]].map(([v, l]) => h("option", { value: v, selected: st.custom.short === v }, l))),
-        h("select", { onchange: (e) => { st.custom.fps = Number(e.target.value); draw(); } }, [[30, "30 fps"], [60, "60 fps"], [0, "Same as clips"]].map(([v, l]) => h("option", { value: v, selected: st.custom.fps === v }, l))),
-        h("input", { type: "number", min: 2, max: 150, value: st.custom.mbps, style: "width:80px", onchange: (e) => { st.custom.mbps = clamp(Number(e.target.value) || 16, 2, 150); draw(); } }), h("span", { class: "muted small" }, "Mbps")));
-    body.append(h("div", { class: "st-kv" },
-      h("span", {}, "Size"), h("b", {}, `${w}×${hgt}`), h("span", {}, "Frame rate"), h("b", {}, fps ? fps + " fps" : "same as clips"),
-      h("span", {}, "Length"), h("b", {}, fmtT(total)),
-      h("span", {}, p.targetMB ? "File size" : "Bitrate"), h("b", {}, p.targetMB ? `under ${Math.ceil(p.targetMB)} MB` : `${((p.kbps || st.custom.mbps * 1000) / 1000).toFixed(0)} Mbps · about ${Math.round((p.kbps || st.custom.mbps * 1000) * total / 8000)} MB`)));
-    if (p.max && total > p.max) body.append(h("p", { class: "warnline" }, `⚠ ${p.label} allows up to ${fmtTime(p.max)}; this video is ${fmtTime(total)}. Trim it down or it may be rejected.`));
-    if (p.canvas && p.canvas !== st.canvas) body.append(h("p", { class: "warnline" }, `⚠ ${p.label} expects ${p.canvas}; your canvas is ${st.canvas}.`));
-    const nameIn = h("input", { type: "text", value: st.name, style: "flex:1" });
-    body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
-      h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.burnInputs, onchange: (e) => { st.burnInputs = e.target.checked; stChanged(); } }), h("span", {}, "Burn input overlay (keys + mouse)")),
-      h("div", { class: "ed-progress hidden", id: "stProg" }, h("div", { id: "stProgBar" })),
-      h("div", { class: "muted small", id: "stExpMsg" }),
-      h("div", { class: "st-row end" },
-        h("button", { class: "btn ghost", onclick: () => { if (stExportTimer) rec("export_cancel"); else dlg.remove(); } }, "Close"),
-        h("button", { class: "btn", id: "stGo", onclick: () => stDoExport(nameIn.value, [w, hgt], fps, p) }, "Export")));
-  };
-  draw();
-  document.body.append(dlg);
+// how the picture fills a preset whose shape differs from the project
+function stFillFor(p) {
+  if (!p.canvas || p.canvas === st.canvas) return st.fill;
+  if (p.canvas === "9:16" && st.canvas !== "9:16") return stUi.vLayout || "crop";
+  return "blur";
 }
-async function stDoExport(fileName, [w, hgt], fps, p) {
+function stBuildSpec(fileName, presetKey) {
+  const p = ST_PRESETS[presetKey] || ST_PRESETS.yt1080;
+  const [w, hgt] = stDims(p);
+  const fps = p.fps ?? st.custom.fps;
   const total = stTotal();
   const name = (fileName || st.name || "video").replace(/[\\/:*?"<>|]/g, "_").trim() || "video";
   const dir = (outDir || st.clips[0].src.replace(/[^\\/]+$/, "")).replace(/[\\/]?$/, "\\");
-  const spec = {
+  return {
     out: dir + name + ".mp4",
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
       zoom: c.zoom, panX: c.panX, panY: c.panY, brightness: c.bright, contrast: c.contrast, saturation: c.sat,
@@ -1426,45 +1443,132 @@ async function stDoExport(fileName, [w, hgt], fps, p) {
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer })),
-    width: w, height: hgt, fill: st.fill, aspect: st.canvas,
-    titles: st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
-      font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut })),
+    width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas,
+    titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
+      font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
     inputs: !!st.burnInputs, exact: true,
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
-  if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${name}.mp4 already exists. Replace it?`)) return;
+}
+// the queue: jobs run one after another in the recorder; it keeps going if you close the dialog
+const stQueue = [];
+let stQueueRunning = false;
+function stQueueAdd(fileName, presetKey) {
+  const p = ST_PRESETS[presetKey];
+  const spec = stBuildSpec(fileName, presetKey);
+  const name = spec.out.split("\\").pop();
+  if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
+  stQueue.push({ id: uid(), name, label: p.label + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
+  stDrawQueue();
+}
+async function stQueueRun() {
+  if (stQueueRunning) return;
   if (!(await ensureRecorder())) return;
-  let r;
-  try { r = await rec("export\t" + JSON.stringify(spec)); } catch (e) { return toast("Recorder isn't running: " + e); }
-  if (!r.ok) return toast("Export failed: " + r.error, 5000);
-  $("#stGo").disabled = true;
-  $("#stProg").classList.remove("hidden");
-  const msg = $("#stExpMsg");
-  msg.textContent = "Rendering on your GPU…";
-  const t0 = Date.now();
-  clearInterval(stExportTimer);
-  stExportTimer = setInterval(async () => {
-    let s;
-    try { s = await rec("export_status"); } catch { return; }
-    if ($("#stProgBar")) $("#stProgBar").style.width = Math.round(s.progress * 100) + "%";
-    if (s.running) {
-      if (s.progress > 0.03 && msg) { const left = (Date.now() - t0) / s.progress * (1 - s.progress) / 1000; msg.textContent = `Rendering on your GPU… ${Math.round(s.progress * 100)}% · about ${fmtTime(left)} left`; }
-      return;
+  stQueueRunning = true;
+  for (const j of stQueue) {
+    if (j.status !== "waiting") continue;
+    j.status = "running";
+    stDrawQueue();
+    let r;
+    try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
+    if (!r.ok) { j.status = "failed"; j.error = r.error; stDrawQueue(); continue; }
+    const t0 = Date.now();
+    for (;;) {
+      await waitMs(500);
+      let s;
+      try { s = await rec("export_status"); } catch { continue; }
+      j.progress = s.progress || 0;
+      j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
+      if (s.running) { stDrawQueue(); continue; }
+      if (s.error) { j.status = s.error === "cancelled" ? "cancelled" : "failed"; j.error = s.error; }
+      else { j.status = "done"; j.out = s.out; }
+      break;
     }
-    clearInterval(stExportTimer);
-    stExportTimer = null;
-    if (!$("#stGo")) return;
-    $("#stGo").disabled = false;
-    msg.innerHTML = "";
-    if (s.error) { msg.textContent = "✕ " + s.error; msg.style.color = "var(--danger)"; return; }
-    msg.style.color = "";
-    msg.append("✓ Saved ", h("b", {}, name + ".mp4"), " ",
-      h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: s.out }) }, "Show in folder"),
-      h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: s.out }) }, "Play"));
-    toast("Export done");
-    loadClips();
-  }, 400);
+    stDrawQueue();
+  }
+  stQueueRunning = false;
+  const done = stQueue.filter((j) => j.status === "done").length;
+  if (done) { toast(`Queue finished: ${done} video(s) exported`, 4000); loadClips(); }
+  stDrawQueue();
+}
+function stDrawQueue() {
+  const box = $("#stQueue");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!stQueue.length) { box.append(h("p", { class: "muted small" }, "Queue several versions (say YouTube + Shorts + TikTok) and export them in one go.")); return; }
+  for (const j of stQueue) {
+    const pct = Math.round(j.progress * 100);
+    box.append(h("div", { class: "st-qrow " + j.status },
+      h("div", { class: "st-qname" }, h("b", {}, j.name), h("small", {}, j.label)),
+      j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
+        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
+      j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
+      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel") :
+      h("button", { class: "x", title: "Remove", onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
+  }
+  const waiting = stQueue.filter((j) => j.status === "waiting").length;
+  box.append(h("div", { class: "st-row end" },
+    h("button", { class: "btn ghost small", onclick: () => { for (let i = stQueue.length - 1; i >= 0; i--) if (stQueue[i].status !== "running" && stQueue[i].status !== "waiting") stQueue.splice(i, 1); stDrawQueue(); } }, "Clear finished"),
+    h("button", { class: "btn small", disabled: !waiting || stQueueRunning, onclick: stQueueRun }, stQueueRunning ? "Exporting…" : `▶ Export queue (${waiting})`)));
+}
+function stExportDialog() {
+  stStop();
+  if (!st.clips.length) return toast("Add at least one clip first");
+  const body = h("div", { class: "st-exp" });
+  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } },
+    h("div", { class: "st-modal wide" }, h("div", { class: "st-row" }, h("h2", {}, "Export video"), h("span", { class: "spacer" }), h("button", { class: "x", onclick: () => dlg.remove() }, "✕")), body,
+      h("h4", {}, "Render queue"), h("div", { id: "stQueue", class: "st-queue" })));
+  let nameIn;
+  const draw = () => {
+    body.innerHTML = "";
+    const p = ST_PRESETS[st.preset] || ST_PRESETS.yt1080;
+    const groups = {};
+    for (const [k, v] of Object.entries(ST_PRESETS)) (groups[v.group] ??= []).push([k, v]);
+    for (const [g, items] of Object.entries(groups))
+      body.append(h("h4", {}, g), h("div", { class: "st-presets" }, items.map(([k, v]) => h("button", { class: "st-preset" + (st.preset === k ? " on" : ""), onclick: () => { st.preset = k; stChanged(); draw(); } },
+        h("b", {}, v.label), h("small", {}, v.canvas || "any shape")))));
+    const [w, hgt] = stDims(p);
+    const fps = p.fps ?? st.custom.fps;
+    const total = stTotal();
+    body.append(h("p", { class: "muted small" }, p.note));
+    if (st.preset === "custom")
+      body.append(h("div", { class: "st-row" },
+        h("select", { onchange: (e) => { st.custom.short = Number(e.target.value); draw(); } }, [[720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "4K"]].map(([v, l]) => h("option", { value: v, selected: st.custom.short === v }, l))),
+        h("select", { onchange: (e) => { st.custom.fps = Number(e.target.value); draw(); } }, [[30, "30 fps"], [60, "60 fps"], [0, "Same as clips"]].map(([v, l]) => h("option", { value: v, selected: st.custom.fps === v }, l))),
+        h("input", { type: "number", min: 2, max: 150, value: st.custom.mbps, style: "width:80px", onchange: (e) => { st.custom.mbps = clamp(Number(e.target.value) || 16, 2, 150); draw(); } }), h("span", { class: "muted small" }, "Mbps")));
+    // smart vertical: a 9:16 version of a 16:9 project
+    if (p.canvas === "9:16" && st.canvas !== "9:16") {
+      stUi.vLayout ??= "crop";
+      body.append(h("h4", {}, "Vertical version"), h("div", { class: "st-vlayouts" }, ST_VLAYOUTS.map(([k, l, d]) =>
+        h("button", { class: "st-vl" + (stUi.vLayout === k ? " on" : ""), onclick: () => { stUi.vLayout = k; draw(); } },
+          h("i", { class: "st-vlpic " + k }, h("span", {}), h("span", {})), h("b", {}, l), h("small", {}, d)))));
+    } else if (p.canvas && p.canvas !== st.canvas) body.append(h("p", { class: "muted small" }, `Your project is ${st.canvas}; this ${p.canvas} version gets a blurred background.`));
+    body.append(h("div", { class: "st-kv" },
+      h("span", {}, "Size"), h("b", {}, `${w}×${hgt}`), h("span", {}, "Frame rate"), h("b", {}, fps ? fps + " fps" : "same as clips"),
+      h("span", {}, "Length"), h("b", {}, fmtT(total)),
+      h("span", {}, p.targetMB ? "File size" : "Bitrate"), h("b", {}, p.targetMB ? `under ${Math.ceil(p.targetMB)} MB` : `${((p.kbps || st.custom.mbps * 1000) / 1000).toFixed(0)} Mbps · about ${Math.round((p.kbps || st.custom.mbps * 1000) * total / 8000)} MB`)));
+    if (p.max && total > p.max) body.append(h("p", { class: "warnline" }, `⚠ ${p.label} allows up to ${fmtTime(p.max)}; this video is ${fmtTime(total)}. Trim it down or it may be rejected.`));
+    const suffix = { shorts: "_shorts", tiktok: "_tiktok", reels: "_reels", x: "_x", discord10: "_discord", discord50: "_discord", yt1440: "_1440p", yt4k: "_4k" }[st.preset] || "";
+    nameIn = h("input", { type: "text", value: st.name + suffix, style: "flex:1" });
+    body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
+      h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.burnInputs, onchange: (e) => { st.burnInputs = e.target.checked; stChanged(); } }), h("span", {}, "Burn input overlay (keys + mouse)")),
+      h("div", { class: "st-row end" },
+        h("button", { class: "btn ghost", onclick: () => {
+          stUi.vLayout ??= "crop";
+          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k);
+        } }, "+ Queue YouTube, Shorts & TikTok"),
+        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset) }, "+ Add to queue"),
+        h("button", { class: "btn", onclick: () => {
+          const spec = stBuildSpec(nameIn.value, st.preset);
+          if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${spec.out.split("\\").pop()} already exists. Replace it?`)) return;
+          stQueueAdd(nameIn.value, st.preset);
+          stQueueRun();
+        } }, "Export now")));
+  };
+  draw();
+  document.body.append(dlg);
+  stDrawQueue();
 }
 
 // ---------------- speed ramps ----------------
@@ -1899,3 +2003,310 @@ document.addEventListener("pointerdown", (e) => {
   window.addEventListener("pointermove", mv);
   window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
 }, true);
+
+// ---------------- AI subtitles ----------------
+const ST_SUBSTYLE0 = { mode: "phrase", font: "Segoe UI", bold: true, size: 6, color: "#ffffff", hl: "#fece12", style: "outline", upper: false, x: 0.5, y: 0.82, maxChars: 30 };
+const subText = (w) => (st.subStyle.upper ? w.toUpperCase() : w);
+// words of a phrase -> phrase objects (fractions of the phrase length, so trimming scales them)
+function stGroupSubs(words) {
+  const ss = st.subStyle, out = [];
+  let cur = [];
+  const flush = () => {
+    if (!cur.length) return;
+    const at = cur[0].T0, end = cur.at(-1).T1, dur = Math.max(0.2, end - at);
+    out.push({ id: uid(), at, dur, words: cur.map((w) => ({ w: w.w, a: (w.T0 - at) / dur, b: (w.T1 - at) / dur })) });
+    cur = [];
+  };
+  for (const w of words) {
+    const prev = cur.at(-1);
+    const len = cur.reduce((n, x) => n + x.w.length + 1, 0);
+    if (prev && (ss.mode === "word" || w.T0 - prev.T1 > 0.7 || len + w.w.length > ss.maxChars || /[.!?]$/.test(prev.w))) flush();
+    cur.push(w);
+  }
+  flush();
+  // hold each line a little longer, but never into the next one
+  for (let i = 0; i < out.length; i++) {
+    const nx = out[i + 1]?.at ?? Infinity, end = Math.min(out[i].at + out[i].dur + 0.25, nx);
+    const k = out[i].dur / (end - out[i].at);
+    out[i].words.forEach((w) => { w.a *= k; w.b *= k; });
+    out[i].dur = end - out[i].at;
+  }
+  return out;
+}
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function stEnsureModel(status) {
+  const name = S.subtitles?.model || "small";
+  let ms = await invoke("whisper_models");
+  let m = ms.find((x) => x.name === name);
+  if (!m) return false;
+  if (m.present) return true;
+  if (!m.download?.running && !confirm(`Subtitles need the ${m.label} speech model (${m.sizeMB} MB, one-time download). Download it now?`)) return false;
+  await invoke("download_model", { name });
+  for (;;) {
+    await waitMs(800);
+    ms = await invoke("whisper_models");
+    m = ms.find((x) => x.name === name);
+    const d = m.download || {};
+    if (m.present) return true;
+    if (d.error) { toast("Download failed: " + d.error, 6000); return false; }
+    status(`Downloading the speech model… ${d.total ? Math.round((d.done / d.total) * 100) : 0}%`);
+  }
+}
+async function stGenerateSubs(source) {
+  if (!st.clips.length) return toast("Add clips first");
+  if (st.subs.length && !confirm("Replace the subtitles you already have?")) return;
+  const status = (msg) => { const el = $("#stSubStatus"); if (el) el.textContent = msg; };
+  if (!(await ensureRecorder())) return;
+  if (!(await stEnsureModel(status))) { status(""); return; }
+  const srcs = [...new Set(st.clips.map((c) => c.src))];
+  const words = new Map();
+  for (let k = 0; k < srcs.length; k++) {
+    const src = srcs[k];
+    let stream = -1;
+    if (source === "mic") {
+      for (let i = 0; i < 20 && !stPeaks(src); i++) await waitMs(300);
+      const p = stPeaks(src);
+      if (p && p.streams.length > 1) stream = 1;
+    }
+    const spec = JSON.stringify({ src, stream, model: S.subtitles?.model || "small", lang: S.subtitles?.lang || "auto" });
+    for (;;) {
+      let r;
+      try { r = await rec("transcribe\t" + spec); } catch { await waitMs(1500); continue; }
+      if (r.ok) { const j = await (await fetch(convertFileSrc(r.file))).json(); words.set(src, j.words || []); break; }
+      if (r.error) { toast(`Subtitles failed for a clip: ${r.error}`, 6000); break; }
+      status(`Listening to clip ${k + 1} of ${srcs.length}… ${r.phase === "audio" ? "reading audio" : (r.progress || 0) + "%"}`);
+      await waitMs(1000);
+    }
+  }
+  // place every word on the timeline (follows trims, speed and ramps)
+  const L = stTimes(), all = [];
+  st.clips.forEach((c, i) => {
+    const m = cMap(c);
+    for (const [t0, t1, w] of words.get(c.src) || []) {
+      if (t1 < c.in || t0 > c.out) continue;
+      const T0 = L.start[i] + m.out(clamp(t0, c.in, c.out)), T1 = Math.max(T0 + 0.12, L.start[i] + m.out(clamp(t1, c.in, c.out)));
+      all.push({ T0, T1, w: w.trim() });
+    }
+  });
+  all.sort((a, b) => a.T0 - b.T0);
+  stPush();
+  st.subWords = all;
+  st.subs = stGroupSubs(all);
+  stUi.sel = null;
+  stChanged(true);
+  status(all.length ? `✓ ${all.length} words. Click a subtitle on the CC track to fix a word.` : "No speech found. Try 'All sound', or another language in Settings.");
+}
+function stSubPanel() {
+  return h("div", { class: "st-subgen" },
+    h("b", {}, "🗨 Auto subtitles"),
+    h("p", { class: "muted small" }, "Writes what's said in your clips, timed word by word. Runs offline on your PC."),
+    h("div", { class: "st-row" },
+      h("button", { class: "btn small", onclick: () => stGenerateSubs("mic") }, "From my mic"),
+      h("button", { class: "btn ghost small", onclick: () => stGenerateSubs("all") }, "From all sound")),
+    h("div", { class: "muted small", id: "stSubStatus" }),
+    h("button", { class: "linkbtn small", onclick: () => go("app") }, "Model & language settings →"));
+}
+function stSubStylePanel() {
+  const ss = st.subStyle;
+  const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
+  const swatches = (get, put) => h("div", { class: "st-row" }, ...["#ffffff", "#fece12", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
+    h("button", { class: "st-swatch" + (get() === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); put(col); stChanged(true); } })),
+    h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
+  return panel("Subtitle style (all)",
+    stSegBtns([["phrase", "Lines"], ["word", "Word by word"]], ss.mode, (v) => { ss.mode = v; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }),
+    stSegBtns([["outline", "Outline"], ["box", "Box"], ["shadow", "Shadow"]], ss.style, (v) => (ss.style = v)),
+    h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "Font"), sel(ST_FONTS.map((f) => [f, f]), ss.font, (v) => (ss.font = v)),
+      h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ss.upper, onchange: (e) => { stPush(); ss.upper = e.target.checked; stChanged(true); } }), h("span", {}, "CAPS"))),
+    stSlider("Size", 3, 14, 0.25, () => ss.size, (v) => (ss.size = v), (v) => v + "%"),
+    h("span", { class: "muted small" }, "Text"), swatches(() => ss.color, (v) => (ss.color = v)),
+    ss.mode === "phrase" ? h("span", { class: "muted small" }, "Word being said") : null,
+    ss.mode === "phrase" ? swatches(() => ss.hl, (v) => (ss.hl = v)) : null,
+    stSlider("Line length", 10, 60, 1, () => ss.maxChars, (v) => (ss.maxChars = v), (v) => v + " chars"),
+    st.subWords?.length ? h("button", { class: "btn ghost small", onclick: () => { if (!confirm("Re-split the lines? Word fixes you made are lost.")) return; stPush(); st.subs = stGroupSubs(st.subWords); stChanged(true); } }, "Re-split lines") : null,
+    h("p", { class: "muted small" }, "Drag the subtitles in the preview to move them (for Shorts, a bit above the middle works best)."));
+}
+// preview: the line at time t, current word highlighted
+function stSubEl(t, SH) {
+  const sb = st.subs.find((x) => t >= x.at && t < x.at + x.dur);
+  if (!sb) return null;
+  const ss = st.subStyle, rel = (t - sb.at) / sb.dur;
+  let cur = sb.words.findIndex((w) => rel >= w.a && rel < w.b);
+  if (cur < 0) cur = sb.words.reduce((k, w, i) => (w.a <= rel ? i : k), -1);
+  const px = (SH * ss.size) / 100;
+  const sel = stUi.sel?.kind === "sub";
+  const spans = sb.words.flatMap((w, i) => [i ? " " : "", h("span", { style: i === cur && ss.mode === "phrase" ? `color:${ss.hl}` : "" }, subText(w.w))]);
+  return h("div", { class: `st-sub st-title ${ss.style}${sel ? " sel" : ""}`, style: `left:${ss.x * 100}%;top:${ss.y * 100}%;font-size:${px}px;color:${ss.color};font-family:'${ss.font}';font-weight:${ss.bold ? 900 : 400};--o:${Math.max(1, px / 14)}px;--oc:#000` },
+    h("span", {}, ...spans));
+}
+// export: one title per word-slice so the spoken word lights up
+function stSubsToTitles(total) {
+  const ss = st.subStyle, out = [];
+  for (const sb of st.subs) {
+    if (sb.at >= total) continue;
+    const ws = sb.words.map((w) => subText(w.w));
+    const full = ws.join(" ");
+    let off = 0;
+    sb.words.forEach((w, i) => {
+      const start = i === 0 ? sb.at : sb.at + w.a * sb.dur;
+      const end = i + 1 < sb.words.length ? sb.at + sb.words[i + 1].a * sb.dur : sb.at + sb.dur;
+      const base = { start, end: Math.min(total, end), pos: "custom", x: ss.x, y: ss.y, size: ss.size, color: ss.color, style: ss.style, font: ss.font, bold: ss.bold,
+        outline: "#000000", outlineW: 1, boxColor: "#000000", boxAlpha: 0.6, animIn: "none", animOut: "none" };
+      if (end > start + 0.01)
+        out.push(ss.mode === "word" ? { ...base, text: ws[i] } : { ...base, text: full, hlStart: off, hlLen: ws[i].length, hlColor: ss.hl });
+      off += ws[i].length + 1;
+    });
+  }
+  return out;
+}
+// drag the subtitles around the preview
+document.addEventListener("pointerdown", (e) => {
+  const el = e.target.closest?.(".st-sub.sel");
+  if (!el || e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  stPush();
+  const stage = $("#stStage").getBoundingClientRect(), ss = st.subStyle;
+  const p0 = { x: e.clientX, y: e.clientY, sx: ss.x, sy: ss.y };
+  const mv = (ev) => {
+    ss.x = clamp(p0.sx + (ev.clientX - p0.x) / stage.width, 0, 1);
+    ss.y = clamp(p0.sy + (ev.clientY - p0.y) / stage.height, 0, 1);
+    if (Math.abs(ss.x - 0.5) < 0.012) ss.x = 0.5;
+    stPaint();
+  };
+  window.addEventListener("pointermove", mv);
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+}, true);
+
+// ---------------- beat sync ----------------
+// tempo + beat grid from the song's waveform (onset strength -> autocorrelation -> phase), then nudged onto real hits
+function stBeats(m) {
+  const p = stPeaks(m.src);
+  if (!p || !p.streams[0]) return null;
+  const r = p.rate, e = p.streams[0];
+  const i0 = Math.max(0, Math.floor(m.from * r)), i1 = Math.min(e.length, Math.ceil((m.from + m.dur) * r));
+  if (i1 - i0 < r * 4) return null;
+  const on = new Float32Array(i1 - i0);
+  for (let i = i0 + 1; i < i1; i++) on[i - i0] = Math.max(0, (e[i] / 255) ** 2 - (e[i - 1] / 255) ** 2);
+  const ac = (lag) => { let s = 0; for (let i = 0; i + lag < on.length; i++) s += on[i] * on[i + lag]; return s / (on.length - lag); };
+  let best = 0, bestLag = 0;
+  const lo = Math.floor((60 * r) / 180), hi = Math.ceil((60 * r) / 70);
+  const vals = [];
+  for (let lag = lo; lag <= hi; lag++) { const v = ac(lag); vals[lag] = v; if (v > best) { best = v; bestLag = lag; } }
+  if (!bestLag) return null;
+  // sub-sample lag (parabola through the peak)
+  const a = vals[bestLag - 1] ?? best, c = vals[bestLag + 1] ?? best;
+  const lag = bestLag + (a - c) / (2 * (a - 2 * best + c) || 1) * 1;
+  let bestPh = 0, bestSum = -1;
+  for (let ph = 0; ph < lag; ph += 0.5) {
+    let sum = 0;
+    for (let x = ph; x < on.length; x += lag) sum += on[Math.round(x)] || 0;
+    if (sum > bestSum) { bestSum = sum; bestPh = ph; }
+  }
+  const beats = [];
+  for (let x = bestPh; x < on.length; x += lag) {
+    let k = Math.round(x), bk = k;
+    for (let d = -2; d <= 2; d++) if ((on[k + d] || 0) > (on[bk] || 0)) bk = k + d;
+    beats.push(m.at + bk / r);
+  }
+  return { bpm: Math.round((60 * r) / lag), beats };
+}
+function stBeatPanel(m) {
+  const out = h("div", { class: "muted small" }, "Finds the song's beat so cuts can land on it.");
+  stUi.beatEvery ??= 2;
+  const get = () => {
+    const b = stBeats(m);
+    if (!b) { out.textContent = stPeaks(m.src) ? "Couldn't find a steady beat in this part of the song." : "Reading the song… try again in a moment."; return null; }
+    return { ...b, use: b.beats.filter((_, i) => i % stUi.beatEvery === 0) };
+  };
+  return panel("Beat sync",
+    out,
+    h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Use every"),
+      ...[[1, "beat"], [2, "2 beats"], [4, "bar (4)"]].map(([n, l]) => h("button", { class: "btn ghost small" + (stUi.beatEvery === n ? " on" : ""), onclick: (e) => { stUi.beatEvery = n; e.target.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === e.target)); } }, l))),
+    h("div", { class: "st-row" },
+      h("button", { class: "btn ghost small", onclick: () => {
+        const b = get(); if (!b) return;
+        stPush();
+        st.markers = st.markers.filter((x) => !x.beat);
+        for (const t of b.use) if (t < stTotal()) st.markers.push({ id: uid(), t: Math.round(t * 1000) / 1000, label: "", beat: true });
+        stChanged(true);
+        toast(`~${b.bpm} BPM · ${b.use.length} beat markers (↑ ↓ jumps between them)`, 3500);
+      } }, "Add beat markers"),
+      h("button", { class: "btn small", onclick: () => {
+        const b = get(); if (!b) return;
+        if (st.clips.length < 2) return toast("Snapping moves the cuts between clips. Add more clips first.");
+        stPush();
+        let moved = 0;
+        for (let i = 0; i + 1 < st.clips.length; i++) {
+          const L = stTimes(), cut = L.start[i] + L.dur[i] - L.tr[i];
+          let tgt = b.use.reduce((best, t) => (Math.abs(t - cut) < Math.abs(best - cut) ? t : best), Infinity);
+          if (!isFinite(tgt) || Math.abs(tgt - cut) > 2) continue;
+          const c = st.clips[i], per = srcPer(c);
+          const nOut = clamp(c.out + (tgt - cut) * per, c.in + 0.3, c.dur);
+          if (Math.abs(nOut - c.out) > 0.001) { c.out = nOut; moved++; }
+        }
+        stChanged(true);
+        toast(`~${b.bpm} BPM · ${moved} cut(s) moved onto the beat`, 3500);
+      } }, "Snap cuts to the beat")),
+    h("button", { class: "linkbtn small", onclick: () => { stPush(); st.markers = st.markers.filter((x) => !x.beat); stChanged(true); } }, "Remove beat markers"));
+}
+
+// ---------------- auto-edit ----------------
+function stAutoEditDialog() {
+  const lib = clips;
+  const opt = stUi.autoOpt ??= { from: st.clips.length ? "timeline" : "starred", kills: true, marks: true, before: 2.5, after: 1.5, flash: true, punch: false, trans: true, feed: false };
+  const body = h("div", { class: "st-exp" });
+  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } }, h("div", { class: "st-modal" }, h("h2", {}, "⚡ Auto-edit"), body));
+  const chk = (k, l, d) => h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: opt[k], onchange: (e) => (opt[k] = e.target.checked) }), h("span", {}, l, d ? h("small", {}, d) : null));
+  const num = (k, l) => h("label", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:120px" }, l),
+    h("input", { type: "number", min: 0.5, max: 15, step: 0.5, value: opt[k], style: "width:70px", onchange: (e) => (opt[k] = clamp(Number(e.target.value) || 1, 0.5, 15)) }), h("span", { class: "muted small" }, "s"));
+  const today = new Date().toDateString();
+  const sources = {
+    timeline: () => st.clips.map((c) => ({ path: c.src, name: c.name })),
+    starred: () => lib.filter((c) => c.starred),
+    today: () => lib.filter((c) => new Date(c.modified * 1000).toDateString() === today),
+    all: () => lib.slice(0, 200),
+  };
+  body.append(
+    h("p", { class: "muted small" }, "Builds a highlight video from the moments CS2 auto-clipping and your marker hotkey saved: it keeps a few seconds around each one and drops the rest."),
+    h("h4", {}, "Clips"),
+    h("div", { class: "seg wide" }, [["timeline", "On the timeline"], ["starred", "Starred"], ["today", "Today"], ["all", "All"]].map(([v, l]) =>
+      h("button", { class: opt.from === v ? "on" : "", onclick: (e) => { opt.from = v; e.target.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.target)); } }, l))),
+    h("h4", {}, "Keep"), chk("kills", "Kills"), chk("marks", "Your markers (mark hotkey)"),
+    num("before", "Seconds before"), num("after", "Seconds after"),
+    h("h4", {}, "Extras"), chk("flash", "White flash on kills"), chk("punch", "Punch-in zoom on kills"), chk("trans", "Quick cross dissolve between moments"), chk("feed", "Kill-feed line on every kill"),
+    h("div", { class: "st-row end" },
+      h("button", { class: "btn ghost", onclick: () => dlg.remove() }, "Cancel"),
+      h("button", { class: "btn", onclick: async () => {
+        const src = sources[opt.from]();
+        if (!src.length) return toast("No clips there");
+        const parts = [];
+        for (const c of src) {
+          const evs = (lib.find((x) => x.path === c.path)?.events || []).filter((e) => (opt.kills && e.type === "kill") || (opt.marks && e.type === "mark")).map((e) => e.t).sort((a, b) => a - b);
+          if (!evs.length) continue;
+          const info = await probeMedia(c.path, "video");
+          if (!info?.dur) continue;
+          let cur = null;
+          for (const t of evs) {
+            const a = Math.max(0, t - opt.before), b = Math.min(info.dur, t + opt.after);
+            if (cur && a <= cur.b + 0.5) cur.b = Math.max(cur.b, b);
+            else { if (cur) parts.push(cur); cur = { path: c.path, name: c.name, dur: info.dur, a, b }; }
+          }
+          if (cur) parts.push(cur);
+        }
+        if (!parts.length) return toast("No kills or markers found in those clips", 4000);
+        if (st.clips.length && !confirm(`Replace the timeline with ${parts.length} highlight moment(s)?`)) return;
+        stPush();
+        st.clips = parts.map((p) => {
+          const c = mkClip(p.path, p.name, p.dur, p.a, p.b);
+          c.fx.flash = opt.flash; c.fx.punch = opt.punch;
+          return c;
+        });
+        if (opt.trans) st.clips.slice(0, -1).forEach((c) => (c.tr = { type: "dissolve", dur: 0.3, ease: "inout" }));
+        st.titles = st.titles.filter((t) => t.style !== "killfeed");
+        stUi.sel = null;
+        stChanged(true);
+        if (opt.feed) stAutoKillfeed();
+        dlg.remove();
+        toast(`Auto-edit: ${parts.length} moment(s), ${fmtT(stTotal())} long`, 3500);
+      } }, "Build highlight video")));
+  document.body.append(dlg);
+}

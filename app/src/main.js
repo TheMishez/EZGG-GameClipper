@@ -309,6 +309,9 @@ const PAGES = [
           action: async () => { try { toast("Installed: " + (await invoke("install_cs2", { port: Number(get("cs2.port")) }))); } catch (e) { toast("Couldn't install: " + e, 5000); } } },
         { k: "cs2.port", type: "number", label: "Integration port", desc: "Change only if something else uses it, then press Set up again." },
       ] },
+      { title: "Subtitles (AI)", desc: "Studio can write subtitles from what's said in your clips. It runs on your PC, offline; the speech model downloads once.", rows: [
+        { type: "custom", label: "Speech model", desc: "subtitles captions whisper speech to text transcribe ai", render: subtitleSettings },
+      ] },
       { title: "Defaults", rows: [
         { type: "button", label: "Reset all settings", desc: "Puts every page back the way the clipper starts.", text: "Reset", danger: true,
           action: async () => { if (!confirm("Reset all settings?")) return; await invoke("reset_settings"); S = await invoke("get_settings"); renderPage(); toast("Settings reset"); } },
@@ -1092,3 +1095,42 @@ document.addEventListener("keydown", (e) => {
   setInterval(pollStatus, 2000);
   if (S.ui?.autoUpdate !== false) setTimeout(() => checkUpdate(false), 3000);
 })();
+
+// ---------------- subtitles settings ----------------
+const SUB_LANGS = [["auto", "Detect automatically"], ["en", "English"], ["es", "Spanish"], ["pt", "Portuguese"], ["fr", "French"], ["de", "German"], ["it", "Italian"], ["nl", "Dutch"],
+  ["pl", "Polish"], ["ru", "Russian"], ["uk", "Ukrainian"], ["tr", "Turkish"], ["sv", "Swedish"], ["da", "Danish"], ["fi", "Finnish"], ["no", "Norwegian"], ["cs", "Czech"],
+  ["ar", "Arabic"], ["hi", "Hindi"], ["zh", "Chinese"], ["ja", "Japanese"], ["ko", "Korean"], ["vi", "Vietnamese"], ["id", "Indonesian"]];
+const SUB_NOTES = { base: "Quickest. Misses more words when people talk over game sound.", small: "Good accuracy on callouts and chatter. Recommended.", "large-v3-turbo-q5_0": "Most accurate, best with accents and slang. Slower." };
+function subtitleSettings() {
+  const box = h("div", { class: "subset" });
+  let timer = null;
+  const draw = async () => {
+    if (!box.isConnected && timer) { clearInterval(timer); return; }
+    let models = [];
+    try { models = await invoke("whisper_models"); } catch {}
+    const cur = get("subtitles.model") || "small";
+    box.innerHTML = "";
+    for (const m of models) {
+      const dl = m.download || {};
+      const pct = dl.running && dl.total ? Math.round((dl.done / dl.total) * 100) : 0;
+      const status = dl.running ? h("span", { class: "muted small" }, `Downloading… ${pct}%`) :
+        m.present ? h("span", { class: "ok small" }, "✓ Downloaded") :
+        dl.error ? h("span", { class: "small", style: "color:var(--danger)" }, "✕ " + dl.error) : h("span", { class: "muted small" }, `${m.sizeMB} MB download`);
+      box.append(h("label", { class: "subm" + (cur === m.name ? " on" : "") },
+        h("input", { type: "radio", name: "submodel", checked: cur === m.name, onchange: () => { set("subtitles.model", m.name); changed("subtitles.model"); draw(); } }),
+        h("div", { class: "subm-t" }, h("b", {}, m.label), h("small", {}, SUB_NOTES[m.name] || "")),
+        h("div", { class: "subm-r" }, status,
+          dl.running ? h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })) :
+          m.present ? h("button", { class: "btn ghost small", onclick: async (e) => { e.preventDefault(); if (confirm(`Delete the ${m.label} model (${m.sizeMB} MB)?`)) { await invoke("delete_model", { name: m.name }); draw(); } } }, "Delete") :
+          h("button", { class: "btn small", onclick: async (e) => { e.preventDefault(); try { await invoke("download_model", { name: m.name }); } catch (er) { toast(String(er), 5000); } draw(); } }, "Download"))));
+    }
+    box.append(h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Language"), h("span", { class: "desc" }, "What's spoken in your clips. Automatic works for most.")),
+      h("select", { onchange: (e) => { set("subtitles.lang", e.target.value); changed("subtitles.lang"); } },
+        SUB_LANGS.map(([v, l]) => h("option", { value: v, selected: (get("subtitles.lang") || "auto") === v }, l)))));
+    const busy = models.some((m) => m.download?.running);
+    if (busy && !timer) timer = setInterval(draw, 700);
+    if (!busy && timer) { clearInterval(timer); timer = null; }
+  };
+  draw();
+  return box;
+}
