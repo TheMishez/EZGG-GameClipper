@@ -721,10 +721,10 @@ function cameraPicker() {
   const sel = h("select", { onchange: (e) => { set("webcam.device", e.target.value); changed("webcam.device"); } });
   const fill = () => {
     sel.innerHTML = "";
-    const list = cameras || [];
+    const list = Array.isArray(cameras) ? cameras : [];
     sel.append(h("option", { value: "", selected: !get("webcam.device") }, list.length ? `Default (${list[0].name})` : "Default camera"));
     for (const c of list) sel.append(h("option", { value: c.id, selected: get("webcam.device") === c.id }, c.name));
-    if (cameras && !cameras.length) sel.append(h("option", { disabled: true }, "No webcam found"));
+    if (Array.isArray(cameras) && !cameras.length) sel.append(h("option", { disabled: true }, "No webcam found"));
   };
   fill();
   rec("cameras").then((c) => { cameras = c; fill(); }).catch(() => {});
