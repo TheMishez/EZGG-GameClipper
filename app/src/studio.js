@@ -769,8 +769,13 @@ function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
     ctx.globalAlpha = 1;
   }
   // 3) per-pixel looks
-  if (f.colorPop > 0 || f.glitch > 0 || f.vhs > 0) {
-    const img = ctx.getImageData(0, 0, W, H), d = img.data, t = stUi.t;
+  let img = null;
+  if ((f.colorPop > 0 || f.glitch > 0 || f.vhs > 0) && !stUi.tainted) {
+    try { img = ctx.getImageData(0, 0, W, H); }
+    catch { stUi.tainted = true; toast("Glitch, VHS and colour pop can't be previewed on this PC, but they'll still be in the export.", 5000); }
+  }
+  if (img) {
+    const d = img.data, t = stUi.t;
     if (f.colorPop > 0) {
       const hue = f.popHue || 0, amt = f.colorPop;
       for (let i = 0; i < d.length; i += 4) {
@@ -851,6 +856,13 @@ function stLoadSlot(slot, c, srcTime, force) {
   const v = slot.v;
   if (v.dataset.src !== c.src) {
     v.dataset.src = c.src;
+    // ask for CORS so the effects canvas may read the pixels (glitch, VHS, colour pop); fall back if the file won't load that way
+    if (!stUi.noCors) {
+      v.crossOrigin = "anonymous";
+      v.addEventListener("error", () => {
+        if (v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
+      }, { once: true });
+    } else v.removeAttribute("crossorigin");
     v.src = convertFileSrc(c.src);
     v.addEventListener("loadedmetadata", () => { v.currentTime = srcTime; stPlace(stUi.t); }, { once: true });
     return;
