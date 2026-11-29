@@ -3,6 +3,7 @@
 // replay buffer of compressed packets and writes an MP4 on demand.
 
 #include "Common.h"
+#include <psapi.h>
 
 #include <algorithm>
 #include <shellapi.h>
@@ -644,6 +645,27 @@ void Recorder::Tick() {
   SaveClip(seconds, tag);
 }
 
+// how heavy the recorder itself is right now (CPU % of the whole PC, private memory), for Settings
+static void ProcessLoad(double& cpuPct, double& ramMB) {
+  static ULONGLONG lastWall = 0, lastCpu = 0;
+  static double lastPct = 0;
+  FILETIME c, e, k, u;
+  ULONGLONG wall = GetTickCount64();
+  if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+    const ULONGLONG cpu = ((ULONGLONG(k.dwHighDateTime) << 32 | k.dwLowDateTime) + (ULONGLONG(u.dwHighDateTime) << 32 | u.dwLowDateTime)) / 10000;  // ms
+    if (lastWall && wall - lastWall >= 500) {
+      SYSTEM_INFO si;
+      GetSystemInfo(&si);
+      lastPct = double(cpu - lastCpu) / double(wall - lastWall) / std::max<DWORD>(1, si.dwNumberOfProcessors) * 100.0;
+    }
+    if (!lastWall || wall - lastWall >= 500) { lastWall = wall; lastCpu = cpu; }
+  }
+  cpuPct = lastPct;
+  PROCESS_MEMORY_COUNTERS_EX pm{};
+  pm.cb = sizeof(pm);
+  ramMB = GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof(pm)) ? pm.PrivateUsage / 1048576.0 : 0;
+}
+
 std::string Recorder::Status() {
   std::wstring last;
   {
@@ -661,7 +683,13 @@ std::string Recorder::Status() {
     << JsonEscape(s_.hotkey) << "\",\"markHotkey\":\"" << JsonEscape(s_.markHotkey)
     << "\",\"manualRecording\":" << (recw_.Active() ? "true" : "false")
     << ",\"manualSec\":" << (recw_.Active() ? int((QpcNow() - manualStart_) / 10'000'000) : 0)
-    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage() << "}";
+    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage() << [] {
+      double cpu = 0, ram = 0;
+      ProcessLoad(cpu, ram);
+      char b[96];
+      snprintf(b, sizeof(b), ",\"cpu\":%.2f,\"ramMB\":%.0f", cpu, ram);
+      return std::string(b);
+    }() << "}";
   return o.str();
 }
 

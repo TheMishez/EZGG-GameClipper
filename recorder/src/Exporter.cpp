@@ -24,6 +24,9 @@
 
 #include <wincodec.h>
 #include <ppl.h>
+#include <chrono>
+#include <functional>
+#include <condition_variable>
 #include "GpuFx.h"
 #include <atomic>
 
@@ -31,6 +34,7 @@
 static std::atomic<bool> g_multicore{true};
 static std::mutex g_rendM;
 static std::string g_renderer;  // what drew the last export, shown in the app
+static std::string g_stats = "{}";  // speed of the last export (JSON)
 template <class F> static void ParRows(int n, F&& f) {
   static const int cores = std::max(1u, std::thread::hardware_concurrency());
   if (!g_multicore || n < 64 || cores == 1) { f(0, n); return; }
@@ -509,20 +513,55 @@ com_ptr<IMFMediaType> PcmType() {
   return t;
 }
 
+// ---- GPU video decoding: the source reader needs a Direct3D device to use the graphics card's decoder ----
+// (without one, Windows decodes on the CPU and converts the colours on the CPU too)
+static std::atomic<bool> g_gpuDecode{true};      // off when the user picks "CPU" for exports
+static std::atomic<int> g_decodedOnGpu{0}, g_decodedOnCpu{0};
+static IMFDXGIDeviceManager* DecodeDevice() {
+  static std::mutex m;
+  static com_ptr<IMFDXGIDeviceManager> mgr;
+  static com_ptr<ID3D11Device> dev;
+  static bool tried = false;
+  std::lock_guard lk(m);
+  if (tried) return mgr.get();
+  tried = true;
+  const D3D_FEATURE_LEVEL want[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               want, 3, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr))) {
+    Log("Export: no GPU for video decoding, using the CPU");
+    return nullptr;
+  }
+  if (auto mt = dev.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);  // shared by several readers
+  UINT token = 0;
+  if (FAILED(MFCreateDXGIDeviceManager(&token, mgr.put())) || FAILED(mgr->ResetDevice(dev.get(), token))) {
+    mgr = nullptr;
+    Log("Export: GPU decoding unavailable, using the CPU");
+  }
+  return mgr.get();
+}
+
 com_ptr<IMFSourceReader> OpenDecoder(const std::wstring& path, std::vector<DWORD>& audioStreams, bool withAudio = true) {
-  com_ptr<IMFAttributes> a;
-  MFCreateAttributes(a.put(), 2);
-  a->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);  // decode -> RGB32
-  a->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);           // GPU decode
   com_ptr<IMFSourceReader> r;
-  if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), a.get(), r.put()))) return nullptr;
-  r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-  com_ptr<IMFMediaType> vt;
-  MFCreateMediaType(vt.put());
-  vt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-  vt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-  r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
-  if (FAILED(r->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, vt.get()))) {
+  // GPU decode first (decoder + colour conversion on the graphics card); the CPU if that doesn't work for this file
+  for (int attempt = 0; attempt < 2 && !r; ++attempt) {
+    IMFDXGIDeviceManager* mgr = attempt == 0 && g_gpuDecode ? DecodeDevice() : nullptr;
+    if (attempt == 0 && !mgr) continue;
+    com_ptr<IMFAttributes> a;
+    MFCreateAttributes(a.put(), 3);
+    a->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);  // decode -> RGB32
+    a->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    if (mgr) a->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr);
+    if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), a.get(), r.put()))) { r = nullptr; continue; }
+    r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    com_ptr<IMFMediaType> vt;
+    MFCreateMediaType(vt.put());
+    vt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    vt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+    if (FAILED(r->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, vt.get()))) { r = nullptr; continue; }
+    (mgr ? g_decodedOnGpu : g_decodedOnCpu)++;
+  }
+  if (!r) {
     Log("Export: can't decode video in %s (HEVC needs the free 'HEVC Video Extensions' from the Microsoft Store)",
         Utf8(path).c_str());
     return nullptr;
@@ -992,39 +1031,76 @@ struct Painter {
     const int cw = crop.right - crop.left, ch = crop.bottom - crop.top;
     if (dst.right <= dst.left) dst = {0, 0, ow, oh};
     const bool full = dst.left == 0 && dst.top == 0 && dst.right == ow && dst.bottom == oh;
+    GdiFlush();
     if (!full) {
-      GdiFlush();
-      tmp.resize(size_t(cw) * ch * 4);
-      for (int y = 0; y < ch; ++y)
-        memcpy(tmp.data() + size_t(y) * cw * 4, scan0 + (crop.top + y) * pitch + crop.left * 4, size_t(cw) * 4);
-      if (blurBg) Background(cw, ch);
-      else if (clear) memset(bits, 0, size_t(ow) * oh * 4);
-      BITMAPINFO bi{};
-      bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-      bi.bmiHeader.biWidth = cw;
-      bi.bmiHeader.biHeight = -ch;
-      bi.bmiHeader.biPlanes = 1;
-      bi.bmiHeader.biBitCount = 32;
-      GdiFlush();
-      StretchDIBits(dc, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top, 0, 0, cw, ch, tmp.data(), &bi,
-                    DIB_RGB_COLORS, SRCCOPY);
-      GdiFlush();
+      if (blurBg) {
+        tmp.resize(size_t(cw) * ch * 4);
+        for (int y = 0; y < ch; ++y)
+          memcpy(tmp.data() + size_t(y) * cw * 4, scan0 + (crop.top + y) * pitch + crop.left * 4, size_t(cw) * 4);
+        Background(cw, ch);
+      } else if (clear) memset(bits, 0, size_t(ow) * oh * 4);
+      ScaleInto(scan0, pitch, crop, dst);
       return;
     }
     if (cw == ow && ch == oh) {
-      for (int y = 0; y < oh; ++y) memcpy(bits + size_t(y) * ow * 4, scan0 + (crop.top + y) * pitch + crop.left * 4, size_t(ow) * 4);
+      ParRows(oh, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) memcpy(bits + size_t(y) * ow * 4, scan0 + (crop.top + y) * pitch + crop.left * 4, size_t(ow) * 4);
+      });
       return;
     }
-    tmp.resize(size_t(cw) * ch * 4);
-    for (int y = 0; y < ch; ++y)
-      memcpy(tmp.data() + size_t(y) * cw * 4, scan0 + (crop.top + y) * pitch + crop.left * 4, size_t(cw) * 4);
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = cw;
-    bi.bmiHeader.biHeight = -ch;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    StretchDIBits(dc, 0, 0, ow, oh, 0, 0, cw, ch, tmp.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+    ScaleInto(scan0, pitch, crop, dst);
+  }
+
+  // resize the crop rect of a BGRA frame into dst on the current surface, on all cores.
+  // bilinear; when shrinking by more than 1.5x it averages 2x2 bilinear samples per pixel (like GDI's HALFTONE)
+  void ScaleInto(const BYTE* scan0, LONG pitch, RECT crop, RECT dst) {
+    const int cw = crop.right - crop.left, ch = crop.bottom - crop.top;
+    const int dw = dst.right - dst.left, dh = dst.bottom - dst.top;
+    if (cw <= 0 || ch <= 0 || dw <= 0 || dh <= 0) return;
+    const double sx = double(cw) / dw, sy = double(ch) / dh;
+    const int tx = sx > 1.5 ? 2 : 1, ty = sy > 1.5 ? 2 : 1;
+    struct Tap { int x0, x1, w; };
+    std::vector<Tap> xt(size_t(dw) * tx);
+    for (int x = 0; x < dw; ++x)
+      for (int k = 0; k < tx; ++k) {
+        const double fx = std::clamp((x + (k + 0.5) / tx) * sx - 0.5, 0.0, cw - 1.0);
+        const int i0 = int(fx);
+        xt[size_t(x) * tx + k] = {crop.left + i0, crop.left + std::min(cw - 1, i0 + 1), int((fx - i0) * 256)};
+      }
+    const int yA = std::max(0, int(dst.top)), yB = std::min(oh, int(dst.bottom));
+    const int xA = std::max(0, int(dst.left)), xB = std::min(ow, int(dst.right));
+    const int div = tx * ty;
+    ParRows(yB - yA, [&](int r0, int r1) {
+      for (int y = yA + r0; y < yA + r1; ++y) {
+        const int yy = y - dst.top;
+        const BYTE* rows[2][2];
+        int wy[2];
+        for (int k = 0; k < ty; ++k) {
+          const double fy = std::clamp((yy + (k + 0.5) / ty) * sy - 0.5, 0.0, ch - 1.0);
+          const int j0 = int(fy);
+          rows[k][0] = scan0 + LONG(crop.top + j0) * pitch;
+          rows[k][1] = scan0 + LONG(crop.top + std::min(ch - 1, j0 + 1)) * pitch;
+          wy[k] = int((fy - j0) * 256);
+        }
+        uint8_t* out = bits + (size_t(y) * ow) * 4;
+        for (int x = xA; x < xB; ++x) {
+          const Tap* tp = &xt[size_t(x - dst.left) * tx];
+          int acc[3] = {0, 0, 0};
+          for (int ky = 0; ky < ty; ++ky)
+            for (int kx = 0; kx < tx; ++kx) {
+              const Tap& t = tp[kx];
+              const BYTE *a = rows[ky][0] + t.x0 * 4, *b = rows[ky][0] + t.x1 * 4, *c = rows[ky][1] + t.x0 * 4, *d = rows[ky][1] + t.x1 * 4;
+              for (int ch3 = 0; ch3 < 3; ++ch3) {
+                const int top = a[ch3] * 256 + (b[ch3] - a[ch3]) * t.w;
+                const int bot = c[ch3] * 256 + (d[ch3] - c[ch3]) * t.w;
+                acc[ch3] += (top * 256 + (bot - top) * wy[ky]) >> 16;
+              }
+            }
+          uint8_t* o = out + size_t(x) * 4;
+          o[0] = uint8_t(acc[0] / div); o[1] = uint8_t(acc[1] / div); o[2] = uint8_t(acc[2] / div); o[3] = 255;
+        }
+      }
+    });
   }
 
   // blurred, darkened "cover" copy of tmp (cw x ch) behind a fitted video (Shorts / TikTok look)
@@ -1715,6 +1791,7 @@ struct Painter {
 };
 
 bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<bool>& cancel, std::string& err) {
+  g_gpuDecode = s.render != "cpu";
   // ---- probe first source for size / fps ----
   std::vector<DWORD> aStreams;
   auto probe = OpenDecoder(s.segs[0].src, aStreams);
@@ -1838,6 +1915,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   MFSetAttributeSize(vo.get(), MF_MT_FRAME_SIZE, ow, oh);
   MFSetAttributeRatio(vo.get(), MF_MT_FRAME_RATE, ofps, 1);
   MFSetAttributeRatio(vo.get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+  vo->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+  vo->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+  vo->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+  vo->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
   DWORD vIdx = 0, aIdx = 0;
   if (FAILED(w->AddStream(vo.get(), &vIdx))) { err = "H.264 encoder unavailable"; return false; }
   MFCreateMediaType(vi.put());
@@ -1848,7 +1929,21 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   MFSetAttributeSize(vi.get(), MF_MT_FRAME_SIZE, ow, oh);
   MFSetAttributeRatio(vi.get(), MF_MT_FRAME_RATE, ofps, 1);
   MFSetAttributeRatio(vi.get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-  if (FAILED(w->SetInputMediaType(vIdx, vi.get(), nullptr))) { err = "encoder rejected the frame format"; return false; }
+  // hand the encoder NV12 (its native format) that we convert ourselves on all cores, instead of RGB that
+  // Windows would convert on one core in between. RGB32 if the encoder won't take NV12.
+  bool nv12 = false;
+  if (ow % 2 == 0 && oh % 2 == 0) {
+    com_ptr<IMFMediaType> vn;
+    MFCreateMediaType(vn.put());
+    vi->CopyAllItems(vn.get());
+    vn->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    vn->SetUINT32(MF_MT_DEFAULT_STRIDE, UINT32(ow));
+    vn->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    vn->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    nv12 = SUCCEEDED(w->SetInputMediaType(vIdx, vn.get(), nullptr));
+  }
+  if (!nv12 && FAILED(w->SetInputMediaType(vIdx, vi.get(), nullptr))) { err = "encoder rejected the frame format"; return false; }
+  Log("Export: frames go to the encoder as %s", nv12 ? "NV12 (converted on all cores)" : "RGB32");
   MFCreateMediaType(ao.put());
   ao->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
   ao->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
@@ -1864,6 +1959,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; return false; }
   // heavy effects: on the graphics card unless the user picked CPU (or the GPU can't); everything else on all CPU cores
   g_multicore = true;
+  g_gpuDecode = s.render != "cpu";
+  g_decodedOnGpu = 0; g_decodedOnCpu = 0;
+  { std::lock_guard lk(g_rendM); g_stats = "{}"; }
   GpuFx gpu;
   bool useGpu = s.render != "cpu" && gpu.Init(ow, oh);
   {
@@ -1874,6 +1972,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   }
   Log("export renderer: %s", g_renderer.c_str());
 
+  std::mutex writeM;  // the sink writer is used by this thread (audio) and the encode thread (video)
   auto writeAudio = [&](const std::vector<int16_t>& pcm, int64_t t0) {
     const size_t frames = pcm.size() / 2;
     for (size_t off = 0; off < frames; off += 4800) {
@@ -1890,6 +1989,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       smp->AddBuffer(b.get());
       smp->SetSampleTime(t0 + int64_t(off) * 10'000'000 / kRate);
       smp->SetSampleDuration(int64_t(n) * 10'000'000 / kRate);
+      std::lock_guard wl(writeM);
       w->WriteSample(aIdx, smp.get());
     }
   };
@@ -2322,7 +2422,86 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   const int64_t frameDur = 10'000'000 / ofps;
   const int64_t totalFrames = std::max<int64_t>(1, int64_t(outDur * ofps));
   const DWORD bytes = DWORD(ow) * oh * 4;
+
+  // ---- encode thread: colour conversion + encoder, while this thread draws the next frame ----
+  struct VFrame { std::vector<uint8_t> px; int64_t index = 0; };
+  std::mutex qm;
+  std::condition_variable qcv;
+  std::deque<std::unique_ptr<VFrame>> queue, pool;
+  bool producing = true;
+  std::atomic<int64_t> encNs{0}, drawNs{0}, waitNs{0};
+  const size_t ySize = size_t(ow) * oh, nvBytes = ySize * 3 / 2;
+  std::thread encoder([&] {
+    for (;;) {
+      std::unique_ptr<VFrame> fr;
+      {
+        std::unique_lock lk(qm);
+        qcv.wait(lk, [&] { return !queue.empty() || !producing; });
+        if (queue.empty()) return;
+        fr = std::move(queue.front());
+        queue.pop_front();
+      }
+      qcv.notify_all();
+      const auto e0 = std::chrono::steady_clock::now();
+      com_ptr<IMFMediaBuffer> ob;
+      com_ptr<IMFSample> os;
+      const DWORD len = nv12 ? DWORD(nvBytes) : bytes;
+      MFCreateMemoryBuffer(len, ob.put());
+      BYTE* d = nullptr;
+      ob->Lock(&d, nullptr, nullptr);
+      if (nv12) {
+        // BGRA -> NV12, BT.709 TV range: Y per pixel, Cb/Cr per 2x2 block
+        const uint8_t* src = fr->px.data();
+        uint8_t* Y = d;
+        uint8_t* UV = d + ySize;
+        ParRows(oh / 2, [&](int r0, int r1) {
+          for (int by = r0; by < r1; ++by) {
+            const uint8_t* s0 = src + size_t(by * 2) * ow * 4;
+            const uint8_t* s1 = s0 + size_t(ow) * 4;
+            uint8_t* y0 = Y + size_t(by * 2) * ow;
+            uint8_t* y1 = y0 + ow;
+            uint8_t* uv = UV + size_t(by) * ow;
+            for (int x = 0; x < ow; x += 2) {
+              int sr = 0, sg = 0, sb = 0;
+              for (int k = 0; k < 4; ++k) {
+                const uint8_t* q = (k < 2 ? s0 : s1) + size_t(x + (k & 1)) * 4;
+                const int b = q[0], g = q[1], r = q[2];
+                (k < 2 ? y0 : y1)[x + (k & 1)] = uint8_t((47 * r + 157 * g + 16 * b + 128) / 256 + 16);
+                sr += r; sg += g; sb += b;
+              }
+              uv[x] = uint8_t(std::clamp((-26 * sr - 87 * sg + 113 * sb + 512) / 1024 + 128, 16, 240));
+              uv[x + 1] = uint8_t(std::clamp((113 * sr - 102 * sg - 11 * sb + 512) / 1024 + 128, 16, 240));
+            }
+          }
+        });
+      } else {
+        memcpy(d, fr->px.data(), bytes);
+      }
+      ob->Unlock();
+      ob->SetCurrentLength(len);
+      MFCreateSample(os.put());
+      os->AddBuffer(ob.get());
+      os->SetSampleTime(fr->index * frameDur);
+      os->SetSampleDuration(frameDur);
+      {
+        std::lock_guard wl(writeM);
+        w->WriteSample(vIdx, os.get());
+      }
+      encNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count();
+      std::lock_guard lk(qm);
+      pool.push_back(std::move(fr));
+    }
+  });
+  auto stopEncoder = [&] {
+    { std::lock_guard lk(qm); producing = false; }
+    qcv.notify_all();
+    if (encoder.joinable()) encoder.join();
+  };
+  struct EncoderGuard { std::function<void()> f; ~EncoderGuard() { f(); } } encGuard{stopEncoder};
+  const auto t0 = std::chrono::steady_clock::now();
+
   for (int64_t f = 0; f < totalFrames && !cancel; ++f) {
+    const auto d0 = std::chrono::steady_clock::now();
     const double t = double(f) / ofps;
     renderAudio(int64_t((t + 0.3) * kRate));
     // which tracks are on screen (two during a transition)
@@ -2363,24 +2542,43 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc);
     painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything
 
-    com_ptr<IMFMediaBuffer> ob;
-    com_ptr<IMFSample> os;
-    MFCreateMemoryBuffer(bytes, ob.put());
-    BYTE* d = nullptr;
-    ob->Lock(&d, nullptr, nullptr);
     GdiFlush();
-    memcpy(d, painter.bits, bytes);
-    ob->Unlock();
-    ob->SetCurrentLength(bytes);
-    MFCreateSample(os.put());
-    os->AddBuffer(ob.get());
-    os->SetSampleTime(f * frameDur);
-    os->SetSampleDuration(frameDur);
-    w->WriteSample(vIdx, os.get());
+    drawNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - d0).count();
+    {
+      // hand the frame to the encode thread (at most 3 waiting, so memory stays small)
+      const auto w0 = std::chrono::steady_clock::now();
+      std::unique_lock lk(qm);
+      qcv.wait(lk, [&] { return queue.size() < 3; });
+      waitNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+      std::unique_ptr<VFrame> fr;
+      if (!pool.empty()) { fr = std::move(pool.front()); pool.pop_front(); }
+      else fr = std::make_unique<VFrame>();
+      lk.unlock();
+      fr->px.resize(bytes);
+      memcpy(fr->px.data(), painter.bits, bytes);
+      fr->index = f;
+      lk.lock();
+      queue.push_back(std::move(fr));
+    }
+    qcv.notify_all();
     progress = float(t / std::max(0.1, outDur));
   }
+  stopEncoder();
   renderAudio(totalSamples);
   for (auto& t : tr) closeTrack(t);
+  {
+    // how it went, for the app ("2.4x real time · 144 fps")
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double n = double(std::max<int64_t>(1, totalFrames));
+    char buf[400];
+    snprintf(buf, sizeof(buf),
+             "{\"secs\":%.2f,\"fps\":%.1f,\"speed\":%.2f,\"drawMs\":%.2f,\"encodeMs\":%.2f,\"waitMs\":%.2f,\"decode\":\"%s\",\"nv12\":%s}",
+             secs, n / std::max(0.001, secs), outDur / std::max(0.001, secs), drawNs / 1e6 / n, encNs / 1e6 / n, waitNs / 1e6 / n,
+             g_decodedOnGpu > 0 ? (g_decodedOnCpu > 0 ? "mixed" : "GPU") : "CPU", nv12 ? "true" : "false");
+    std::lock_guard lk(g_rendM);
+    g_stats = buf;
+    Log("Export stats: %s", buf);
+  }
 
   if (FAILED(w->Finalize())) { err = "finalize failed"; return false; }
   if (cancel) { DeleteFileW(s.out.c_str()); err = "cancelled"; return false; }
@@ -2895,7 +3093,8 @@ std::string Exporter::Status() {
   std::ostringstream o;
   o << "{\"running\":" << (running_ ? "true" : "false") << ",\"progress\":" << progress_.load()
     << ",\"lossless\":" << (lossless_ ? "true" : "false") << ",\"error\":\"" << JsonEscape(Wide(error_))
-    << "\",\"out\":\"" << JsonEscape(out_) << "\",\"renderer\":\"" << [] { std::lock_guard lk(g_rendM); return JsonEscape(Wide(g_renderer)); }() << "\"}";
+    << "\",\"out\":\"" << JsonEscape(out_) << "\",\"renderer\":\"" << [] { std::lock_guard lk(g_rendM); return JsonEscape(Wide(g_renderer)); }()
+    << "\",\"stats\":" << [] { std::lock_guard lk(g_rendM); return g_stats; }() << "}";
   return o.str();
 }
 
