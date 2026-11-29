@@ -710,6 +710,7 @@ function renderNav() {
   }
   $(".nav-item.lib").classList.toggle("active", page === "library");
   $(".nav-item.edit").classList.toggle("active", page === "editor");
+  $(".nav-item.proj").classList.toggle("active", page === "projects");
   $(".nav-item.matches").classList.toggle("active", page === "matches" || page === "match");
 }
 
@@ -730,6 +731,7 @@ function renderPage() {
   if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library") return renderLibrary();
   if (page === "editor") return renderEditor();
+  if (page === "projects") return renderProjects();
   if (page === "matches") return renderMatches();
   if (page === "match") return renderMatchView();
   const p = PAGES.find((x) => x.id === page);
@@ -838,6 +840,7 @@ $("#recBtn").onclick = async () => { try { if (!(await ensureRecorder())) return
 $("#clipNow").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
 $(".nav-item.edit").onclick = () => go("editor");
+$(".nav-item.proj").onclick = () => go("projects");
 $(".nav-item.matches").onclick = () => go("matches");
 
 // ---------------- library ----------------

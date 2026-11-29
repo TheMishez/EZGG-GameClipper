@@ -1625,27 +1625,118 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------- projects ----------------
-async function stProjectsMenu() {
-  stStop();
-  const list = await invoke("studio_list").catch(() => []);
-  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } },
-    h("div", { class: "st-modal" },
-      h("h2", {}, "Projects"),
-      h("p", { class: "muted small" }, "Projects save automatically while you edit."),
-      h("button", { class: "btn", onclick: async () => { await stSave(); st = newStudio(); stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0; dlg.remove(); renderPage(); } }, "+ New project"),
-      h("div", { class: "st-projlist" }, list.length ? list.map((p) => h("div", { class: "st-proj" },
-        h("b", {}, p.name), h("small", { class: "muted" }, new Date(p.modified * 1000).toLocaleString()),
-        h("span", { class: "spacer" }),
-        h("button", { class: "btn ghost small", onclick: async () => {
-          await stSave();
-          const pj = await invoke("studio_load", { name: p.name });
-          if (!pj) return toast("Couldn't open that project");
-          st = stMigrate(Object.assign(newStudio(), pj)); stUi.file = p.name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
-          dlg.remove(); renderPage();
-        } }, "Open"),
-        h("button", { class: "btn ghost small", onclick: async () => { if (!confirm(`Delete project "${p.name}"? Your clips are not touched.`)) return; await invoke("studio_delete", { name: p.name }); dlg.remove(); stProjectsMenu(); } }, "Delete")))
-        : h("p", { class: "muted" }, "No saved projects yet."))));
-  document.body.append(dlg);
+// the Studio's "Projects" button just opens the Projects page
+function stProjectsMenu() { go("projects"); }
+
+// ---------------- Projects page ----------------
+let projFilter = "";
+async function stOpenProject(name) {
+  if (st && stUi.file !== name) await stSave();
+  if (!st || stUi.file !== name) {
+    const pj = await invoke("studio_load", { name });
+    if (!pj) return toast("Couldn't open that project");
+    st = stMigrate(Object.assign(newStudio(), pj));
+    st.name = name;
+    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
+  }
+  edTab = "studio";
+  go("editor");
+}
+function stUniqueName(base, list) {
+  const names = new Set(list.map((p) => p.name.toLowerCase()));
+  if (!names.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n++) if (!names.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
+}
+async function stNewProject(list) {
+  if (st) await stSave();
+  st = newStudio();
+  st.name = stUniqueName("My video", list || (await invoke("studio_list").catch(() => [])));
+  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
+  edTab = "studio";
+  go("editor");
+}
+async function stRenameProject(p, to, list) {
+  to = to.trim().replace(/[\\/:*?"<>|]/g, "_");
+  if (!to || to === p.name) return false;
+  if (list.some((x) => x.name.toLowerCase() === to.toLowerCase())) { toast(`There's already a project called "${to}"`); return false; }
+  if (st && stUi.file === p.name) { st.name = to; await stSave(); return true; }
+  const pj = await invoke("studio_load", { name: p.name });
+  if (!pj) return false;
+  pj.name = to;
+  await invoke("studio_save", { name: to, project: pj });
+  await invoke("studio_delete", { name: p.name });
+  return true;
+}
+function stAgo(secs) {
+  const d = Date.now() / 1000 - secs;
+  if (d < 60) return "just now";
+  if (d < 3600) return Math.floor(d / 60) + " min ago";
+  if (d < 86400) return Math.floor(d / 3600) + " h ago";
+  if (d < 86400 * 7) return Math.floor(d / 86400) + " d ago";
+  return new Date(secs * 1000).toLocaleDateString();
+}
+async function renderProjects() {
+  const view = $("#view");
+  if (st && (st.clips.length || st.titles.length || st.music.length)) await stSave();
+  let list = await invoke("studio_list").catch(() => []);
+  const grid = h("div", { class: "proj-grid" });
+  const draw = () => {
+    grid.innerHTML = "";
+    const q = projFilter.toLowerCase();
+    const shown = list.filter((p) => !q || p.name.toLowerCase().includes(q));
+    grid.append(h("button", { class: "proj-card proj-new", onclick: () => stNewProject(list) }, h("span", { class: "proj-plus" }, "+"), h("b", {}, "New project"), h("small", { class: "muted" }, "Start a video from your clips")));
+    for (const p of shown) {
+      const lib = clips.find((c) => c.path === p.first);
+      const img = h("img", { class: "thumb" + (lib?.thumb ? "" : " ph"), src: lib?.thumb ? convertFileSrc(lib.thumb) : "assets/app-icon.png", alt: "" });
+      if (p.first && !lib?.thumb) queueThumb(lib || { path: p.first }, img);
+      const vertical = p.canvas === "9:16";
+      const isOpen = st && stUi.file === p.name;
+      const nameEl = h("b", { class: "proj-name", title: p.name }, p.name);
+      const card = h("div", { class: "proj-card" + (isOpen ? " open" : ""), onclick: (e) => { if (!e.target.closest("button,input")) stOpenProject(p.name); } },
+        h("div", { class: "media" + (vertical ? " vertical" : "") }, img,
+          h("span", { class: "proj-len" }, fmtT(p.duration || 0)),
+          p.canvas && p.canvas !== "16:9" ? h("span", { class: "proj-shape" }, p.canvas) : null,
+          isOpen ? h("span", { class: "proj-open" }, "Open now") : null),
+        h("div", { class: "proj-info" }, nameEl,
+          h("small", { class: "muted" }, `${stAgo(p.modified)} · ${p.clips} clip${p.clips === 1 ? "" : "s"}` + (p.titles ? ` · ${p.titles} text` : "") + (p.music ? ` · ${p.music} song${p.music === 1 ? "" : "s"}` : ""))),
+        h("div", { class: "proj-actions" },
+          h("button", { class: "btn small", onclick: () => stOpenProject(p.name) }, "Open"),
+          h("button", { class: "btn ghost small", onclick: () => {
+            const inp = h("input", { class: "proj-rename", value: p.name });
+            const done = async (ok) => {
+              if (ok && (await stRenameProject(p, inp.value, list))) { list = await invoke("studio_list").catch(() => []); draw(); }
+              else inp.replaceWith(nameEl);
+            };
+            inp.onkeydown = (e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+            inp.onblur = () => done(true);
+            nameEl.replaceWith(inp); inp.focus(); inp.select();
+          } }, "Rename"),
+          h("button", { class: "btn ghost small", onclick: async () => {
+            const pj = await invoke("studio_load", { name: p.name });
+            if (!pj) return;
+            const name = stUniqueName(p.name + " copy", list);
+            pj.name = name;
+            await invoke("studio_save", { name, project: pj });
+            list = await invoke("studio_list").catch(() => []); draw();
+            toast(`Made a copy: ${name}`);
+          } }, "Duplicate"),
+          h("button", { class: "btn small danger", onclick: async () => {
+            if (!confirm(`Delete project "${p.name}"? Your clips are not touched.`)) return;
+            await invoke("studio_delete", { name: p.name });
+            if (st && stUi.file === p.name) { st = null; stUi.file = ""; }
+            list = list.filter((x) => x !== p); draw();
+          } }, "Delete")));
+      grid.append(card);
+    }
+    if (!shown.length && list.length) grid.append(h("p", { class: "muted" }, `No projects match "${projFilter}".`));
+  };
+  view.append(h("div", { class: "libpage projpage" },
+    h("div", { class: "proj-head" },
+      h("div", {}, h("h1", {}, "Projects"), h("p", { class: "sub" }, "Your Studio videos. They save on their own while you edit.")),
+      h("span", { class: "spacer" }),
+      h("input", { class: "proj-search", placeholder: "Search projects", value: projFilter, oninput: (e) => { projFilter = e.target.value; draw(); } })),
+    grid));
+  draw();
 }
 
 // ---------------- export + render queue ----------------

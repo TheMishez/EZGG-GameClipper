@@ -666,7 +666,27 @@ fn studio_list() -> Vec<Value> {
     v.into_iter()
         .map(|(m, n)| {
             let secs = m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            serde_json::json!({ "name": n, "modified": secs })
+            // a short summary for the Projects page (first clip for the thumbnail, length, shape)
+            let pj: Value = fs::read_to_string(projects_dir().join(format!("{n}.json")))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
+            let clips = pj.get("clips").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+            let mut dur = 0.0;
+            for c in &clips {
+                let f = |k: &str, d: f64| c.get(k).and_then(|x| x.as_f64()).unwrap_or(d);
+                let fr = f("freeze", 0.0);
+                dur += if fr > 0.0 { fr } else { (f("out", 0.0) - f("in", 0.0)).max(0.0) / f("speed", 1.0).max(0.01) };
+            }
+            serde_json::json!({
+                "name": n, "modified": secs,
+                "clips": clips.len(),
+                "titles": pj.get("titles").and_then(|x| x.as_array()).map_or(0, |a| a.len()),
+                "music": pj.get("music").and_then(|x| x.as_array()).map_or(0, |a| a.len()),
+                "duration": dur,
+                "canvas": pj.get("canvas").cloned().unwrap_or(Value::Null),
+                "first": clips.first().and_then(|c| c.get("src")).cloned().unwrap_or(Value::Null),
+            })
         })
         .collect()
 }
