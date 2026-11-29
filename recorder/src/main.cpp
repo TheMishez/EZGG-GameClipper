@@ -180,7 +180,14 @@ void Recorder::WatchGame() {
 bool Recorder::StartPipeline(HWND window) {
   error_.clear();
   buf_.Clear();
-  buf_.Configure(s_.bufferSeconds, size_t(s_.maxBufferMB) << 20);
+  // the replay lives in RAM (default) or, if the user picked it, in temp files on an SSD
+  std::wstring diskDir;
+  if (s_.replayStorage == L"disk") diskDir = s_.replayDiskDir.empty() ? outDir_ + L"\\.replay-buffer" : s_.replayDiskDir;
+  buf_.Configure(s_.bufferSeconds, size_t(s_.maxBufferMB) << 20, diskDir);
+  if (!diskDir.empty()) {
+    if (buf_.OnDisk()) Log("Replay buffer on disk: %s", Utf8(diskDir).c_str());
+    else Log("Replay buffer: %s, using RAM", Utf8(buf_.DiskError()).c_str());
+  }
 
   auto push = [this](PacketPtr p) {
     if (mw_.Active()) mw_.Push(p);
@@ -683,7 +690,8 @@ std::string Recorder::Status() {
     << JsonEscape(s_.hotkey) << "\",\"markHotkey\":\"" << JsonEscape(s_.markHotkey)
     << "\",\"manualRecording\":" << (recw_.Active() ? "true" : "false")
     << ",\"manualSec\":" << (recw_.Active() ? int((QpcNow() - manualStart_) / 10'000'000) : 0)
-    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage() << [] {
+    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"bufferOnDisk\":" << (buf_.OnDisk() ? "true" : "false") << ",\"bufferDiskError\":\"" << JsonEscape(buf_.DiskError()) << "\""
+    << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage() << [] {
       double cpu = 0, ram = 0;
       ProcessLoad(cpu, ram);
       char b[96];

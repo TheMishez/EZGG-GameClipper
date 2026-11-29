@@ -1,9 +1,63 @@
 #include "ReplayBuffer.h"
+#include <windows.h>
 
-void ReplayBuffer::Configure(int seconds, size_t maxBytes) {
+SpoolChunk::~SpoolChunk() {
+  if (file) CloseHandle(static_cast<HANDLE>(file));  // DELETE_ON_CLOSE removes the file
+}
+bool SpoolChunk::Write(const uint8_t* p, uint32_t n, uint64_t& off) {
+  OVERLAPPED o{};
+  off = size;
+  o.Offset = DWORD(off);
+  o.OffsetHigh = DWORD(off >> 32);
+  DWORD w = 0;
+  if (!WriteFile(static_cast<HANDLE>(file), p, n, &w, &o) || w != n) return false;
+  size += n;
+  return true;
+}
+bool SpoolChunk::Read(uint64_t off, uint32_t n, uint8_t* out) const {
+  OVERLAPPED o{};
+  o.Offset = DWORD(off);
+  o.OffsetHigh = DWORD(off >> 32);
+  DWORD r = 0;
+  return ReadFile(static_cast<HANDLE>(file), out, n, &r, &o) && r == n;
+}
+
+void ReplayBuffer::Configure(int seconds, size_t maxBytes, const std::wstring& diskDir) {
   std::lock_guard lk(m_);
   keep_ = int64_t(seconds) * 10'000'000;
-  maxBytes_ = maxBytes;
+  maxBytes_ = diskDir.empty() ? maxBytes : (64ull << 30);  // on disk, the replay length is the only limit
+  diskDir_ = diskDir;
+  diskErr_.clear();
+  chunk_ = nullptr;
+  if (!diskDir_.empty()) {
+    CreateDirectoryW(diskDir_.c_str(), nullptr);
+    if (GetFileAttributesW(diskDir_.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      diskErr_ = L"can't use " + diskDir_;
+      diskDir_.clear();
+      maxBytes_ = maxBytes;
+    }
+  }
+}
+bool ReplayBuffer::OnDisk() { std::lock_guard lk(m_); return !diskDir_.empty(); }
+std::wstring ReplayBuffer::DiskError() { std::lock_guard lk(m_); return diskErr_; }
+
+// copy of p whose bytes live in the current chunk file (new chunk every 128 MB)
+PacketPtr ReplayBuffer::ToDisk(const PacketPtr& p) {
+  if (!chunk_ || chunk_->size > (128ull << 20)) {
+    auto c = std::make_shared<SpoolChunk>();
+    const std::wstring path = diskDir_ + L"\\replay_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(chunkNo_++) + L".tmp";
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    c->file = h;
+    chunk_ = c;
+  }
+  auto d = std::make_shared<Packet>();
+  d->stream = p->stream; d->pts = p->pts; d->dur = p->dur; d->key = p->key;
+  if (!chunk_->Write(p->data.data(), uint32_t(p->data.size()), d->off)) return nullptr;
+  d->chunk = chunk_;
+  d->diskSize = uint32_t(p->data.size());
+  return d;
 }
 
 void ReplayBuffer::Push(PacketPtr p) {
@@ -11,7 +65,15 @@ void ReplayBuffer::Push(PacketPtr p) {
   std::lock_guard lk(m_);
   // never start the video queue on a non-keyframe
   if (p->stream == 0 && q_[0].empty() && !p->key) return;
-  bytes_ += p->data.size();
+  if (!diskDir_.empty() && !p->data.empty()) {
+    if (auto d = ToDisk(p)) p = std::move(d);
+    else {  // disk full / gone: go back to RAM for the rest of this session
+      diskErr_ = L"couldn't write to " + diskDir_ + L", using RAM";
+      diskDir_.clear();
+      chunk_ = nullptr;
+    }
+  }
+  bytes_ += p->Size();
   q_[p->stream].push_back(std::move(p));
   TrimLocked();
 }
@@ -30,7 +92,7 @@ void ReplayBuffer::TrimLocked() {
       // only drop if the GOP after it still covers the horizon, or we're over the cap
       if (bytes_ <= maxBytes_ && v[next]->pts > horizon) break;
       for (size_t i = 0; i < next; ++i) {
-        bytes_ -= v.front()->data.size();
+        bytes_ -= v.front()->Size();
         v.pop_front();
       }
     }
@@ -39,7 +101,7 @@ void ReplayBuffer::TrimLocked() {
   for (int s = 1; s < kMaxStreams; ++s) {
     auto& a = q_[s];
     while (!a.empty() && (a.front()->pts + a.front()->dur < cut || (v.empty() && a.size() > 4096))) {
-      bytes_ -= a.front()->data.size();
+      bytes_ -= a.front()->Size();
       a.pop_front();
     }
   }

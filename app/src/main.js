@@ -44,7 +44,7 @@ function perfCard() {
     box.innerHTML = "";
     box.append(
       cell("CPU", st.cpu == null ? "–" : (cpu < 0.1 ? "<0.1" : cpu.toFixed(1)) + "%", "of your whole PC", cpu > 5),
-      cell("Memory", st.ramMB == null ? "–" : (ram >= 1024 ? (ram / 1024).toFixed(1) + " GB" : Math.round(ram) + " MB"), on ? "mostly the replay" : "recorder idle"),
+      cell("Memory", st.ramMB == null ? "–" : (ram >= 1024 ? (ram / 1024).toFixed(1) + " GB" : Math.round(ram) + " MB"), !on ? "recorder idle" : st.bufferOnDisk ? "replay is on your SSD" : "mostly the replay"),
       cell("Dropped frames", on ? String(dropped) : "–", dropped ? "lower FPS or quality" : on ? "none, smooth" : "", dropped > 0),
       cell("Recording", on ? `${st.width}×${st.height} · ${st.fps} fps` : st.running ? "waiting for a game" : "off", on ? (st.encoder || "").replace(/ Encoder MFT| MFT/g, "") : ""));
   };
@@ -203,6 +203,7 @@ function changed(path) {
 // ---------------- data ----------------
 const PRESETS = {
   performance: { "video.outputHeight": 1080, "video.fps": 60, "video.bitrateKbps": 20000 },
+  balanced: { "video.outputHeight": 0, "video.fps": 60, "video.bitrateKbps": 28000 },
   high: { "video.outputHeight": 0, "video.fps": 60, "video.bitrateKbps": 45000 },
   max: { "video.outputHeight": 0, "video.fps": 120, "video.bitrateKbps": 90000 },
 };
@@ -237,7 +238,9 @@ const PAGES = [
         ] },
       ] },
       { show: () => get("recordMode") !== "off", rows: [
-        { k: "bufferSeconds", type: "select", label: "Replay length", desc: () => `How far back you can clip. Uses about ${replayMB()} MB of RAM while a game is open, and saves nothing to disk.`,
+        { k: "bufferSeconds", type: "select", label: "Replay length", desc: () => get("replayStorage") === "disk"
+            ? `How far back you can clip. Uses about ${replayMB()} MB on your SSD (and very little RAM) while a game is open.`
+            : `How far back you can clip. Uses about ${replayMB()} MB of RAM while a game is open, and saves nothing to disk.`,
           options: [[15, "15 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"], [600, "10 minutes"]],
           after: () => {
             // the clip can't be longer than the replay; make sure the RAM cap fits it
@@ -245,6 +248,18 @@ const PAGES = [
             const need = Math.ceil(replayMB() * 1.2 / 1024) * 1024;
             if (need > (get("maxBufferMB") || 2048)) set("maxBufferMB", Math.min(16384, need));
           } },
+        { k: "replayStorage", type: "seg", label: "Keep the replay in",
+          desc: () => get("replayStorage") === "disk"
+            ? `On an SSD: frees about ${replayMB()} MB of RAM, but writes about ${Math.round((get("video.bitrateKbps") || 45000) / 8 / 1000 * 1.1)} MB/s to the drive while a game is open. Use an SSD (NVMe is best), not a hard drive. Temporary files are deleted on their own.`
+            : "RAM is fastest and never touches your drives. Pick SSD if you're short on RAM and have a fast SSD.",
+          options: [["ram", "RAM (default)"], ["disk", "SSD"]] },
+        { k: "replayDiskDir", type: "text", label: "SSD folder", show: () => get("replayStorage") === "disk",
+          desc: () => (status?.bufferDiskError ? "⚠ " + status.bufferDiskError + ". " : status?.bufferOnDisk ? "✓ In use. " : "") + "Leave empty to use a hidden folder next to your clips. Pick a folder on your fastest SSD.",
+          placeholder: "Next to your clips (default)",
+          extra: () => h("button", { class: "btn ghost small", onclick: async () => {
+            const p = await invoke("pick_media", { kind: "folder" }).catch(() => null);
+            if (p) { set("replayDiskDir", p); changed("replayDiskDir"); renderPage(); }
+          } }, "Choose…") },
         { k: "clipSeconds", type: "select", label: "Clip length", desc: () => `What the clip key saves: the last ${get("clipSeconds")} seconds. You can trim it later in the editor.`,
           options: [[15, "15 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"]],
           after: () => { if (get("clipSeconds") > get("bufferSeconds")) set("bufferSeconds", get("clipSeconds")); } },
@@ -265,7 +280,7 @@ const PAGES = [
       { title: "Performance", desc: "How heavy the clipper is on your PC right now. Check this while a game is open.", rows: [{ type: "custom", render: perfCard }] },
       { title: "Quality", desc: "A preset sets the three numbers under it. Change one and it becomes Custom.", rows: [
         { k: "preset", type: "select", label: "Preset", desc: "High is native resolution at 60 fps.",
-          options: [["performance", "Performance"], ["high", "High (recommended)"], ["max", "Max"], ["custom", "Custom"]],
+          options: [["performance", "Performance (1080p, lightest)"], ["balanced", "Balanced (native, ~40% less RAM)"], ["high", "High (recommended)"], ["max", "Max"], ["custom", "Custom"]],
           onchange: (v) => { if (PRESETS[v]) { for (const [k, val] of Object.entries(PRESETS[v])) set(k, val); syncMaxBitrate(); renderPage(); } } },
         { k: "video.outputHeight", type: "seg", label: "Resolution", desc: "Native records at the size the game runs.",
           options: [[0, "Native"], [720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "4K"]] },
@@ -1485,6 +1500,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.83", [
+    "Replay on an SSD: Recording → “Keep the replay in” → SSD frees the replay's RAM (RAM stays the default)",
+    "New “Balanced” quality preset: native resolution at 60 fps with about 40% less RAM than High",
+    "When the clipper window is minimized it now lets go of its memory, so your game gets it",
+  ]],
   ["0.1.81", [
     "Much faster exports: clips are now decoded on your graphics card",
     "Frames go to the encoder in its own format, converted on all CPU cores, while the next frame is being drawn",
@@ -1535,3 +1555,23 @@ async function showWhatsNew(force) {
   const close = () => { bg.remove(); remember(); };
   document.body.append(bg);
 }
+
+// ---------------- light mode while minimized ----------------
+// The recorder doesn't need this window. After 5 s minimized, let go of the heavy parts (video decoders, the GPU
+// preview, the page itself) so a game gets the memory; rebuild the page when the window comes back.
+let lightTimer = 0, wentLight = false;
+function goLight() {
+  if (!document.hidden) return;
+  wentLight = true;
+  try { if (typeof stStop === "function" && typeof st !== "undefined" && st) stStop(); } catch {}
+  try { if ($("#player") && !$("#player").classList.contains("hidden")) closePlayer(); } catch {}
+  document.querySelectorAll("video, audio").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} });
+  try { if (typeof stUi !== "undefined" && stUi.glx) { stUi.glx.gl.getExtension("WEBGL_lose_context")?.loseContext(); stUi.glx = null; } } catch {}
+  try { if (typeof stUi !== "undefined") { stUi.thumbs?.clear?.(); for (const sl of (typeof stSlots === "function" ? stSlots() : [])) sl.trail = null; } } catch {}
+  $("#view").innerHTML = "";
+}
+document.addEventListener("visibilitychange", () => {
+  clearTimeout(lightTimer);
+  if (document.hidden) lightTimer = setTimeout(goLight, 5000);
+  else if (wentLight) { wentLight = false; renderPage(); }
+});

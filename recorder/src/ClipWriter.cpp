@@ -42,17 +42,21 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start) 
   std::stable_sort(order.begin(), order.end(), [](const Item& a, const Item& b) { return a.pts < b.pts; });
   HR_CHECK(w->BeginWriting(), "BeginWriting");
 
+  std::vector<uint8_t> scratch;
   for (auto& it : order) {
     auto& pk = tracks[it.t].packets[it.i];
     if (sinkIdx[it.t] == MAXDWORD) continue;
     com_ptr<IMFMediaBuffer> buf;
     com_ptr<IMFSample> s;
-    MFCreateMemoryBuffer((DWORD)pk->data.size(), buf.put());
+    const uint8_t* bytes = pk->Bytes(scratch);  // from RAM, or read back from the SSD buffer
+    if (!bytes) continue;
+    const DWORD n = (DWORD)pk->Size();
+    MFCreateMemoryBuffer(n, buf.put());
     BYTE* dst = nullptr;
     buf->Lock(&dst, nullptr, nullptr);
-    memcpy(dst, pk->data.data(), pk->data.size());
+    memcpy(dst, bytes, n);
     buf->Unlock();
-    buf->SetCurrentLength((DWORD)pk->data.size());
+    buf->SetCurrentLength(n);
     MFCreateSample(s.put());
     s->AddBuffer(buf.get());
     int64_t dur = pk->dur;

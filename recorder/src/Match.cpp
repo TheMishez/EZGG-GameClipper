@@ -49,6 +49,7 @@ void MatchWriter::Push(const PacketPtr& p) {
 void MatchWriter::Loop() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  std::vector<uint8_t> scratch;
   while (true) {
     PacketPtr p;
     {
@@ -60,12 +61,15 @@ void MatchWriter::Loop() {
     }
     com_ptr<IMFMediaBuffer> b;
     com_ptr<IMFSample> s;
-    if (FAILED(MFCreateMemoryBuffer((DWORD)p->data.size(), b.put()))) continue;
+    const uint8_t* bytes = p->Bytes(scratch);  // pre-roll may come from the SSD replay buffer
+    if (!bytes) continue;
+    const DWORD n = (DWORD)p->Size();
+    if (FAILED(MFCreateMemoryBuffer(n, b.put()))) continue;
     BYTE* d = nullptr;
     b->Lock(&d, nullptr, nullptr);
-    memcpy(d, p->data.data(), p->data.size());
+    memcpy(d, bytes, n);
     b->Unlock();
-    b->SetCurrentLength((DWORD)p->data.size());
+    b->SetCurrentLength(n);
     MFCreateSample(s.put());
     s->AddBuffer(b.get());
     s->SetSampleTime(p->pts - base_);

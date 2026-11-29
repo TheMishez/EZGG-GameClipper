@@ -3,7 +3,18 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
+
+// A temporary file on disk holding packet bytes (replay buffer on an SSD). Windows deletes it when the
+// last packet in it is dropped (FILE_FLAG_DELETE_ON_CLOSE), even if the recorder crashes.
+struct SpoolChunk {
+  void* file = nullptr;  // HANDLE
+  uint64_t size = 0;
+  ~SpoolChunk();
+  bool Write(const uint8_t* p, uint32_t n, uint64_t& off);
+  bool Read(uint64_t off, uint32_t n, uint8_t* out) const;
+};
 
 // One compressed packet (video frame or AAC frame). Timestamps are QPC 100ns.
 struct Packet {
@@ -11,7 +22,17 @@ struct Packet {
   int64_t pts = 0;
   int64_t dur = 0;
   bool key = false;
-  std::vector<uint8_t> data;
+  std::vector<uint8_t> data;              // the bytes, in RAM...
+  std::shared_ptr<SpoolChunk> chunk;      // ...or on disk, at off / size in this chunk
+  uint64_t off = 0;
+  uint32_t diskSize = 0;
+  size_t Size() const { return chunk ? diskSize : data.size(); }
+  // the bytes wherever they live (reads from disk into scratch when needed). nullptr if the read failed.
+  const uint8_t* Bytes(std::vector<uint8_t>& scratch) const {
+    if (!chunk) return data.data();
+    scratch.resize(diskSize);
+    return chunk->Read(off, diskSize, scratch.data()) ? scratch.data() : nullptr;
+  }
 };
 using PacketPtr = std::shared_ptr<const Packet>;
 
@@ -26,7 +47,10 @@ struct ClipSnapshot {
 // so the hotkey never re-encodes and never stalls capture.
 class ReplayBuffer {
  public:
-  void Configure(int seconds, size_t maxBytes);
+  // diskDir empty = keep everything in RAM (default); otherwise packet bytes go to temp files there
+  void Configure(int seconds, size_t maxBytes, const std::wstring& diskDir = L"");
+  bool OnDisk();
+  std::wstring DiskError();
   void Push(PacketPtr p);
   bool Snapshot(int seconds, ClipSnapshot& out);
   void Clear();
@@ -40,4 +64,9 @@ class ReplayBuffer {
   size_t bytes_ = 0;
   int64_t keep_ = 60LL * 10'000'000;
   size_t maxBytes_ = 2048ull << 20;
+  // disk mode
+  std::wstring diskDir_, diskErr_;
+  std::shared_ptr<SpoolChunk> chunk_;
+  int chunkNo_ = 0;
+  PacketPtr ToDisk(const PacketPtr& p);
 };

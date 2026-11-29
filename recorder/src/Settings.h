@@ -84,6 +84,8 @@ struct Settings {
   uint32_t bufferSeconds = 60;
   uint32_t clipSeconds = 30;
   uint32_t maxBufferMB = 2048;
+  std::wstring replayStorage = L"ram";  // "ram" (default) or "disk": keep the replay buffer on an SSD instead
+  std::wstring replayDiskDir;           // folder for the disk buffer (empty = a hidden folder next to your clips)
   std::wstring outputDir;  // empty = Videos\EZGG Clips
   bool saveSound = true;
   bool recordInputs = true;  // keys + mouse for the input overlay (game keys only)

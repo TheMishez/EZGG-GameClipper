@@ -65,6 +65,8 @@ fn default_settings() -> Value {
         "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
         "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true, "showInputs": true },
         "subtitles": { "model": "small", "lang": "auto" },
+        "replayStorage": "ram",
+        "replayDiskDir": "",
         "export": { "render": "auto" }
     })
 }
@@ -614,6 +616,9 @@ async fn pick_media(kind: String) -> Option<String> {
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            if kind == "folder" {
+                return rfd::FileDialog::new().pick_folder().map(|p| p.to_string_lossy().into_owned());
+            }
             let mut d = rfd::FileDialog::new();
             d = if kind == "audio" {
                 d.add_filter("Audio", &["mp3", "m4a", "aac", "wav", "wma", "flac", "mp4"])

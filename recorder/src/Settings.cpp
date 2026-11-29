@@ -90,6 +90,8 @@ Settings LoadSettings() {
   s.clipSeconds = Num(root, L"clipSeconds", s.clipSeconds, 5, 600);
   s.clipSeconds = std::min(s.clipSeconds, s.bufferSeconds);
   s.maxBufferMB = Num(root, L"maxBufferMB", s.maxBufferMB, 128, 16384);
+  s.replayStorage = Str(root, L"replayStorage", s.replayStorage) == L"disk" ? L"disk" : L"ram";
+  s.replayDiskDir = Str(root, L"replayDiskDir", s.replayDiskDir);
   s.outputDir = Str(root, L"outputDir", s.outputDir);
   s.saveSound = Bool(root, L"saveSound", s.saveSound);
   s.recordInputs = Bool(root, L"recordInputs", s.recordInputs);
