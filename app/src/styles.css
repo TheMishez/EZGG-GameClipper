@@ -766,3 +766,18 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .lib-head h1 { margin: 0 0 4px; font: 800 italic 26px inherit; }
 .lib-head h1::after { content: ""; display: block; width: 46px; height: 4px; background: var(--accent); transform: skewX(-30deg); margin-top: 8px; border-radius: 1px; }
 .lib-head p { margin: 0 0 18px; }
+
+/* ---------- matches: one-click setup ---------- */
+.ms-card { display: flex; gap: 24px; align-items: center; background: linear-gradient(135deg, rgba(254,206,18,.10), rgba(254,206,18,.02)); border: 1px solid rgba(254,206,18,.45); border-radius: 14px; padding: 20px 22px; margin: 4px 0 22px; }
+.ms-card.ready { background: var(--panel); border-color: var(--line); }
+.ms-text { flex: 1; min-width: 0; }
+.ms-text h3 { margin: 0 0 6px; font: 800 italic 19px inherit; }
+.ms-text > p { margin: 0 0 14px; font-size: 13.5px; max-width: 640px; }
+.ms-steps { display: flex; gap: 22px; flex-wrap: wrap; }
+.ms-step { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; }
+.ms-step > div { display: flex; flex-direction: column; }
+.ms-step i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #555; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 900; flex: none; }
+.ms-step.ok i { background: var(--ok, #3ddc84); border-color: var(--ok, #3ddc84); color: #111; }
+.ms-act { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; max-width: 230px; }
+.ms-go { font-size: 15px; padding: 13px 22px; white-space: nowrap; }
+.ms-casual { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }

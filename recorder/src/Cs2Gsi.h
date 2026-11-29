@@ -23,6 +23,8 @@ class Cs2Gsi {
   using EventCb = std::function<void(const std::string& type, int count, const std::wstring& map)>;
   bool Start(uint16_t port, EventCb cb);
   void Stop();
+  // seconds since CS2 last sent us anything (-1 = never this session)
+  double SecondsSinceMessage() const { const int64_t t = lastMsg_.load(); return t ? (QpcNow() - t) / 1e7 : -1; }
 
  private:
   void Loop();
@@ -32,6 +34,7 @@ class Cs2Gsi {
   uintptr_t sock_ = ~uintptr_t(0);
   std::thread th_;
   std::atomic<bool> running_{false};
+  std::atomic<int64_t> lastMsg_{0};
   int lastRoundKills_ = 0;
   int lastHealth_ = -1;
   int lastMvps_ = -1;

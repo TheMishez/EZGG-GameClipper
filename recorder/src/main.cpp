@@ -661,7 +661,7 @@ std::string Recorder::Status() {
     << JsonEscape(s_.hotkey) << "\",\"markHotkey\":\"" << JsonEscape(s_.markHotkey)
     << "\",\"manualRecording\":" << (recw_.Active() ? "true" : "false")
     << ",\"manualSec\":" << (recw_.Active() ? int((QpcNow() - manualStart_) / 10'000'000) : 0)
-    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << "}";
+    << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage() << "}";
   return o.str();
 }
 

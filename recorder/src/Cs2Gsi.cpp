@@ -75,6 +75,7 @@ void Cs2Gsi::Loop() {
 void Cs2Gsi::Handle(const std::string& body) {
   JsonObject root{nullptr};
   if (!JsonObject::TryParse(winrt::to_hstring(body), root)) return;
+  lastMsg_ = QpcNow();
   auto getObj = [](JsonObject const& o, const wchar_t* k) -> JsonObject {
     if (o && o.HasKey(k) && o.GetNamedValue(k).ValueType() == JsonValueType::Object) return o.GetNamedObject(k);
     return nullptr;

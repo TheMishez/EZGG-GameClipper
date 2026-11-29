@@ -42,6 +42,7 @@ async function renderMatches() {
   const mapSel = h("select", { onchange: (e) => { mFilter.map = e.target.value; drawList(); } });
   view.append(h("div", { class: "libpage" },
     h("div", { class: "page", style: "max-width:none" }, h("h1", {}, "Matches"), h("p", { class: "sub", id: "mSub" }, "Counter-Strike 2")),
+    h("div", { id: "mSetup" }),
     h("div", { class: "toolbar" },
       h("input", { type: "text", placeholder: "Search matches", value: mFilter.q, oninput: (e) => { mFilter.q = e.target.value.toLowerCase(); drawList(); } }),
       mapSel,
@@ -50,6 +51,7 @@ async function renderMatches() {
       h("span", { class: "spacer" }),
       h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: outDir + "\\Matches" }) }, "Open folder")),
     list));
+  drawMatchSetup();
   await loadMatches();
   mapSel.innerHTML = "";
   mapSel.append(h("option", { value: "" }, "All maps"), ...maps().map((m) => h("option", { value: m, selected: m === mFilter.map }, mapName(m))));
@@ -65,7 +67,7 @@ function drawList() {
   if (!matches.length) {
     list.append(h("div", { class: "empty" }, h("img", { src: "assets/app-icon.png", width: 96 }), h("h2", {}, "No matches yet"),
       h("p", {}, "Play a CS2 match and it's recorded from warmup to the final scoreboard."),
-      h("p", { class: "muted small" }, "Needs CS2 integration: Settings → App → CS2 integration → Set up, then restart CS2.")));
+      h("p", { class: "muted small" }, "Matches are saved once match recording is set up (above).")));
     return;
   }
   for (const m of shown) {
@@ -235,3 +237,52 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "n") jumpRound(1);
   else if (e.key === "p") jumpRound(-1);
 });
+
+// ---------------- one-click match recording setup ----------------
+// three things have to be true: CS2 has our integration file, "save whole matches" is on, and CS2 has been restarted since.
+async function drawMatchSetup() {
+  const box = $("#mSetup");
+  if (!box) return;
+  const port = Number(get("cs2.port")) || 37123;
+  let cs = { found: false, installed: false, portOk: false, running: false };
+  try { cs = await invoke("cs2_status", { port }); } catch {}
+  const on = !!get("cs2.recordMatches");
+  const linked = cs.installed && cs.portOk;
+  const seen = status.cs2Seen >= 0 && status.cs2Seen < 30;   // CS2 talked to us in the last 30 s
+  const ready = linked && on;
+  box.innerHTML = "";
+  if (ready && matches.length && !cs.running) return;   // all set and in use: no card
+  const step = (ok, text, sub) => h("div", { class: "ms-step" + (ok ? " ok" : "") }, h("i", {}, ok ? "✓" : ""), h("div", {}, h("b", {}, text), sub ? h("small", { class: "muted" }, sub) : null));
+  const restartNote = linked && cs.running && !seen;
+  const card = h("div", { class: "ms-card" + (ready ? " ready" : "") },
+    h("div", { class: "ms-text" },
+      h("h3", {}, ready ? (seen ? "✓ Match recording is ready" : restartNote ? "Almost there: restart CS2" : "✓ Match recording is set up") : "Record your CS2 matches"),
+      h("p", { class: "muted" }, ready
+        ? (seen ? "CS2 is connected. Your next Competitive or Premier match is saved from warmup to the final scoreboard, with every kill marked."
+           : restartNote ? "CS2 was already open, so it hasn't loaded the new setting yet. Close CS2 and open it again."
+           : "Open CS2 and play a Competitive or Premier match. It's saved automatically, with every kill marked.")
+        : "Saves whole matches from warmup to the final scoreboard, with a round-by-round timeline. Valve's official game-state feature: nothing is injected into CS2, it's anti-cheat safe."),
+      h("div", { class: "ms-steps" },
+        step(cs.found, cs.found ? "CS2 found" : "CS2 not found", cs.found ? null : "Install CS2 through Steam first"),
+        step(linked, "CS2 connected to the clipper", linked && !cs.running ? null : linked ? (seen ? "Talking to the clipper right now" : "Restart CS2 once") : null),
+        step(on, "Save whole matches"))),
+    ready ? h("div", { class: "ms-act" },
+        h("button", { class: "btn ghost small", onclick: drawMatchSetup }, "Check again"),
+        h("label", { class: "ms-casual" }, h("input", { type: "checkbox", checked: !!get("cs2.matchCasual"), onchange: (e) => { set("cs2.matchCasual", e.target.checked); changed("cs2.matchCasual"); } }), h("span", {}, "Also Casual & other modes")))
+      : h("div", { class: "ms-act" },
+        h("button", { class: "btn ms-go", disabled: !cs.found, onclick: async (e) => {
+          e.target.disabled = true; e.target.textContent = "Setting up…";
+          try {
+            await invoke("install_cs2", { port });
+            set("cs2.recordMatches", true);
+            changed("cs2.recordMatches");
+            toast(cs.running ? "Done! Restart CS2 once so it picks this up." : "Done! Your next CS2 match will be recorded.", 5000);
+          } catch (err) { toast("Couldn't set it up: " + err, 6000); }
+          setTimeout(drawMatchSetup, 600);
+        } }, "⚡ Set up match recording"),
+        h("small", { class: "muted" }, "One click. Turns on the CS2 integration and whole-match saving.")));
+  box.append(card);
+  // keep the card live while you're looking at it (CS2 starting, connecting...)
+  clearTimeout(drawMatchSetup.t);
+  drawMatchSetup.t = setTimeout(() => { if (page === "matches" && $("#mSetup")) drawMatchSetup(); }, 5000);
+}

@@ -818,6 +818,51 @@ fn show_in_folder(path: String) {
         .spawn();
 }
 
+/// Where CS2's integration file goes (None = Steam or CS2 not found).
+#[cfg(windows)]
+fn cs2_cfg_file() -> Option<PathBuf> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let steam: String = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam").and_then(|k| k.get_value("SteamPath")).ok()?;
+    let steam = PathBuf::from(steam);
+    let mut libs = vec![steam.clone()];
+    if let Ok(vdf) = fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {
+        for line in vdf.lines() {
+            let l = line.trim();
+            if l.starts_with("\"path\"") {
+                let parts: Vec<&str> = l.split('"').collect();
+                if parts.len() >= 4 { libs.push(PathBuf::from(parts[3].replace("\\\\", "\\"))); }
+            }
+        }
+    }
+    libs.into_iter()
+        .map(|lib| lib.join(r"steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg"))
+        .find(|d| d.exists())
+        .map(|d| d.join("gamestate_integration_ezgg.cfg"))
+}
+#[cfg(not(windows))]
+fn cs2_cfg_file() -> Option<PathBuf> { None }
+
+/// For the Matches setup card: is CS2 installed, is our file there (with this port), is CS2 running right now?
+#[tauri::command]
+fn cs2_status(port: u16) -> Value {
+    let f = cs2_cfg_file();
+    let text = f.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let mut running = false;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(o) = std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq cs2.exe", "/NH"]).creation_flags(0x0800_0000).output() {
+            running = String::from_utf8_lossy(&o.stdout).to_lowercase().contains("cs2.exe");
+        }
+    }
+    json!({
+        "found": f.is_some(),
+        "installed": !text.is_empty(),
+        "portOk": text.contains(&format!("127.0.0.1:{port}")),
+        "running": running,
+    })
+}
+
 /// Writes CS2's Game State Integration config so CS2 tells us about your kills.
 #[tauri::command]
 fn install_cs2(port: u16) -> Result<String, String> {
@@ -844,15 +889,10 @@ fn install_cs2(port: u16) -> Result<String, String> {
         let cfg = format!(
             "\"EZGG Game Clipper\"\n{{\n  \"uri\" \"http://127.0.0.1:{port}\"\n  \"timeout\" \"1.0\"\n  \"buffer\" \"0.0\"\n  \"throttle\" \"0.1\"\n  \"heartbeat\" \"10.0\"\n  \"data\"\n  {{\n    \"provider\" \"1\"\n    \"map\" \"1\"\n    \"player_id\" \"1\"\n    \"player_state\" \"1\"\n    \"player_match_stats\" \"1\"\n    \"round\" \"1\"\n  }}\n}}\n"
         );
-        for lib in libs {
-            let dir = lib.join(r"steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg");
-            if dir.exists() {
-                let f = dir.join("gamestate_integration_ezgg.cfg");
-                fs::write(&f, cfg).map_err(|e| e.to_string())?;
-                return Ok(f.display().to_string());
-            }
-        }
-        Err("CS2 install folder not found".into())
+        let f = cs2_cfg_file().ok_or("CS2 install folder not found")?;
+        let _ = libs;
+        fs::write(&f, cfg).map_err(|e| e.to_string())?;
+        Ok(f.display().to_string())
     }
     #[cfg(not(windows))]
     {
@@ -915,6 +955,7 @@ fn main() {
             rename_clip,
             show_in_folder,
             install_cs2,
+            cs2_status,
             star_clip,
             pick_media,
             whisper_models,
