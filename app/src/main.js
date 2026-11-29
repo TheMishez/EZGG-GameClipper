@@ -203,8 +203,11 @@ const PAGES = [
         { k: "audio.inputDevice", type: "device", flow: "inputs", label: "Microphone device", desc: "The meter shows what the clipper hears right now.", meter: true },
         { type: "custom", render: () => h("div", { class: "meter-note", id: "meterNote" }, "Say something: the bars should move.") },
         { k: "audio.micVolume", type: "range", label: "Microphone level", desc: "100% is your mic as Windows sets it.", min: 0, max: 200, step: 5, fmt: (v) => v + "%" },
-        { k: "audio.micMode", type: "select", label: "Mic in clips", desc: "Mixed plays everywhere, including Discord.",
-          options: [["mix", "Mixed into the sound"], ["separate", "Own track (for editing)"]] },
+        { k: "audio.micMode", type: "select", label: "Mic in clips",
+          desc: () => get("audio.micMode") === "separate"
+            ? "⚠ Your voice is on a 2nd audio track. Discord, browsers and most players only play the 1st, so you won't hear yourself there. Exports from the editor include it."
+            : "Your voice is mixed into the clip's sound, so it plays everywhere, including Discord.",
+          options: [["mix", "Mixed into the sound (recommended)"], ["separate", "Separate track (editing only)"]] },
       ] },
       { rows: [
         { k: "audio.pushToTalk", type: "toggle", label: "Only while a key is held", desc: () => get("pttKey") ? `Push-to-talk on ${get("pttKey")}.` : "Set a push-to-talk key in Hotkeys first." },
