@@ -97,6 +97,7 @@ Settings LoadSettings() {
   s.captureTarget = Str(root, L"captureTarget", s.captureTarget);
   s.extraGames = Str(root, L"extraGames", s.extraGames);
   s.detectFullscreen = Bool(root, L"detectFullscreen", s.detectFullscreen);
+  s.notGames = Str(root, L"notGames", s.notGames);
 
   if (auto v = Obj(root, L"video")) {
     auto& o = s.video;

@@ -149,6 +149,12 @@ void Recorder::WatchGame() {
   nextDetect_ = now + 10'000'000;
 
   if (running_) {
+    // the user just marked this app as "not a game": let it go
+    if (!game_.exe.empty() && IsUserNotGame(s_.notGames, game_.exe)) {
+      Log("%s marked as not a game, stopping capture", Utf8(game_.exe).c_str());
+      Stop();
+      return;
+    }
     // keep recording through alt-tabs; stop only when the game process exits
     if (gameProc_ && WaitForSingleObject(gameProc_, 0) == WAIT_OBJECT_0) {
       Log("%s closed, stopping capture", Utf8(game_.exe).c_str());
@@ -158,7 +164,7 @@ void Recorder::WatchGame() {
     return;
   }
   GameInfo g;
-  if (!DetectGame(s_.extraGames, s_.detectFullscreen, g)) return;
+  if (!DetectGame(s_.extraGames, s_.notGames, s_.detectFullscreen, g)) return;
   Log("Game detected: %s", Utf8(g.exe).c_str());
   game_ = g;
   gameProc_ = OpenProcess(SYNCHRONIZE, FALSE, g.pid);

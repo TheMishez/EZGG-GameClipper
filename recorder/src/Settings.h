@@ -91,6 +91,7 @@ struct Settings {
   std::wstring captureTarget = L"monitor"; // monitor | game (game window only)
   std::wstring extraGames;                 // comma-separated exe names, e.g. "mygame.exe, other.exe"
   bool detectFullscreen = true;            // treat any fullscreen app as a game
+  std::wstring notGames;                   // comma-separated exe names the user said are never games
   VideoSettings video;
   AudioSettings audio;
   Cs2Settings cs2;

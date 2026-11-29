@@ -40,6 +40,7 @@ fn default_settings() -> Value {
         "captureTarget": "monitor",
         "extraGames": "",
         "detectFullscreen": true,
+        "notGames": "",
         "video": {
             "codec": "hevc", "encoder": "auto", "rateControl": "vbr",
             "bitrateKbps": 45000, "maxBitrateKbps": 60000, "quality": 70, "speedQuality": 50,
@@ -718,6 +719,62 @@ fn read_log() -> String {
     lines[lines.len().saturating_sub(400)..].join("\n")
 }
 
+/// Packs the logs, crash dumps and settings (webhook removed) into one zip in Downloads and shows it in Explorer.
+#[tauri::command]
+async fn export_logs(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
+        let mut dir = home.join("Downloads");
+        if !dir.is_dir() { dir = home.join("Desktop"); }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let out = dir.join(format!("EZGG-Clipper-logs-{stamp}.zip"));
+        let f = fs::File::create(&out).map_err(|e| format!("Couldn't create the zip: {e}"))?;
+        let mut z = zip::ZipWriter::new(f);
+        let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut added = 0;
+        if let Ok(rd) = fs::read_dir(app_dir()) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                if !(lower.ends_with(".log") || lower.ends_with(".dmp") || lower.ends_with(".txt")) { continue; }
+                if let Ok(bytes) = fs::read(&p) {
+                    if bytes.len() > 200 * 1024 * 1024 { continue; }
+                    z.start_file(name, opt).map_err(|e| e.to_string())?;
+                    z.write_all(&bytes).map_err(|e| e.to_string())?;
+                    added += 1;
+                }
+            }
+        }
+        // settings, minus anything private
+        if let Ok(t) = fs::read_to_string(settings_path()) {
+            if let Ok(mut v) = serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')) {
+                if let Some(d) = v.get_mut("discord").and_then(|d| d.as_object_mut()) {
+                    if d.contains_key("webhook") { d.insert("webhook".into(), Value::String("(removed)".into())); }
+                }
+                z.start_file("settings.json", opt).map_err(|e| e.to_string())?;
+                z.write_all(serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
+            }
+        }
+        let info = format!(
+            "EZGG Game Clipper {}\nOS: {} {}\nRecorder running: {}\n",
+            app.package_info().version,
+            std::env::consts::OS,
+            std::env::var("OS").unwrap_or_default(),
+            pipe_cmd("status").is_ok()
+        );
+        z.start_file("info.txt", opt).map_err(|e| e.to_string())?;
+        z.write_all(info.as_bytes()).map_err(|e| e.to_string())?;
+        z.finish().map_err(|e| e.to_string())?;
+        if added == 0 { return Err("No logs found yet.".into()); }
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", out.display())).spawn();
+        Ok(out.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn open_path(path: String) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -839,6 +896,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            export_logs,
             get_settings,
             save_settings,
             recorder,

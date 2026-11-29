@@ -26,6 +26,15 @@ static const std::set<std::wstring> kNotGames = {
     L"textinputhost.exe", L"searchhost.exe", L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
     L"lockapp.exe", L"steamwebhelper.exe", L"steam.exe", L"ezgg-clipper.exe", L"ezgg-recorder.exe",
     L"powerpnt.exe", L"msedgewebview2.exe", L"code.exe", L"devenv.exe",
+    // chat / work apps (often frameless or full-screen) and game launchers
+    L"claude.exe", L"chatgpt.exe", L"slack.exe", L"teams.exe", L"ms-teams.exe", L"zoom.exe", L"notion.exe",
+    L"whatsapp.exe", L"telegram.exe", L"signal.exe", L"figma.exe", L"cursor.exe", L"winword.exe", L"excel.exe",
+    L"outlook.exe", L"onenote.exe", L"acrord32.exe", L"acrobat.exe", L"photoshop.exe", L"premiere pro.exe",
+    L"resolve.exe", L"vegas.exe", L"potplayermini64.exe", L"wmplayer.exe", L"microsoft.media.player.exe",
+    L"epicgameslauncher.exe", L"battle.net.exe", L"riotclientux.exe", L"riotclientservices.exe", L"galaxyclient.exe",
+    L"eadesktop.exe", L"ubisoftconnect.exe", L"upc.exe", L"xboxpcapp.exe", L"gamebar.exe", L"nvidia app.exe",
+    L"nvidia share.exe", L"msiafterburner.exe", L"rtss.exe", L"mstsc.exe", L"vmware.exe", L"virtualboxvm.exe",
+    L"goxlr app.exe", L"ezgg game clipper.exe", L"faceit.exe", L"leetify.exe", L"medal.exe", L"overwolf.exe",
 };
 
 static std::wstring Lower(std::wstring s) {
@@ -48,6 +57,24 @@ static std::set<std::wstring> ParseList(const std::wstring& csv) {
   return out;
 }
 
+// apps built on Chromium / Electron (Claude, Discord, Slack, ...) are never games: they ship these files
+static bool IsChromiumApp(const std::wstring& path) {
+  static std::map<std::wstring, bool> cache;
+  auto it = cache.find(path);
+  if (it != cache.end()) return it->second;
+  const std::wstring dir = path.substr(0, path.find_last_of(L"\\/") + 1);
+  bool web = false;
+  for (const wchar_t* f : {L"resources\\app.asar", L"resources\\electron.asar", L"chrome_elf.dll", L"v8_context_snapshot.bin", L"icudtl.dat", L"libcef.dll"})
+    if (GetFileAttributesW((dir + f).c_str()) != INVALID_FILE_ATTRIBUTES) { web = true; break; }
+  // Windows' own programs aren't games either
+  wchar_t win[MAX_PATH]{};
+  if (GetWindowsDirectoryW(win, MAX_PATH) && Lower(path).rfind(Lower(std::wstring(win) + L"\\"), 0) == 0) web = true;
+  cache[path] = web;
+  return web;
+}
+
+bool IsUserNotGame(const std::wstring& notGames, const std::wstring& exe) { return ParseList(notGames).count(Lower(exe)) > 0; }
+
 static bool IsFullscreen(HWND hwnd) {
   RECT wr{};
   if (!GetWindowRect(hwnd, &wr)) return false;
@@ -57,7 +84,9 @@ static bool IsFullscreen(HWND hwnd) {
          wr.bottom >= mi.rcMonitor.bottom;
 }
 
-bool DetectGame(const std::wstring& extraGames, bool detectFullscreen, GameInfo& out) {
+bool DetectGame(const std::wstring& extraGames, const std::wstring& notGames, bool detectFullscreen, GameInfo& out) {
+  static std::wstring pendingExe;  // a full-screen app has to stay that way for a few seconds first
+  static int pendingCount = 0;
   HWND hwnd = GetForegroundWindow();
   if (!hwnd || !IsWindowVisible(hwnd)) return false;
   // the root owner is the real game window (not a popup/tooltip)
@@ -81,8 +110,19 @@ bool DetectGame(const std::wstring& extraGames, bool detectFullscreen, GameInfo&
   std::wstring exe = path;
   exe = Lower(exe.substr(exe.find_last_of(L"\\/") + 1));
 
-  bool isGame = kKnownGames.count(exe) || ParseList(extraGames).count(exe);
-  if (!isGame && detectFullscreen && !kNotGames.count(exe)) isGame = IsFullscreen(hwnd);
+  const bool listed = ParseList(extraGames).count(exe) > 0;
+  if (!listed && ParseList(notGames).count(exe)) return false;  // the user said "never a game"
+  bool isGame = listed || kKnownGames.count(exe);
+  if (!isGame && detectFullscreen && !kNotGames.count(exe)) {
+    const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    // games run full screen with no title bar; normal apps that are just maximized have one
+    const bool full = IsFullscreen(hwnd) && !(style & WS_CAPTION) && !IsChromiumApp(path);
+    if (full) {
+      if (exe == pendingExe) ++pendingCount;
+      else { pendingExe = exe; pendingCount = 1; }
+      isGame = pendingCount >= 3;
+    } else if (exe == pendingExe) pendingCount = 0;
+  }
   if (!isGame) return false;
 
   out.pid = pid;

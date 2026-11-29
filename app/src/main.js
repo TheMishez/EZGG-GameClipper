@@ -268,8 +268,9 @@ const PAGES = [
       { title: "Add a game", desc: "Not detected? Add its .exe name (Task Manager → Details shows it).", rows: [{ type: "custom", render: addGame }] },
       { title: "Your games", rows: [{ type: "custom", render: customGames }] },
       { title: "Detection", rows: [
-        { k: "detectFullscreen", type: "toggle", label: "Treat any fullscreen app as a game", desc: "Browsers and video players are ignored." },
+        { k: "detectFullscreen", type: "toggle", label: "Treat other full-screen games as games", desc: "Catches games that aren't in the list. Browsers, chat apps, launchers and video players are ignored, and the app has to stay full screen for a few seconds." },
       ] },
+      { title: "Never a game", desc: "Apps that should never start a recording. Tip: when something that isn't a game starts recording, click “Not a game?” at the top.", rows: [{ type: "custom", render: notGamesList }] },
       { title: "Built in", desc: "Detected automatically.", rows: [{ type: "custom", render: builtInGames }] },
     ],
   },
@@ -353,7 +354,8 @@ const PAGES = [
         const v = h("b", {}, "…");
         invoke("app_version").then((x) => (v.textContent = "v" + x));
         return h("div", { class: "row block" }, h("p", {}, "Version ", v, " · Lightweight game clipper: GPU encoding, RAM replay buffer, nothing injected into games."),
-          h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log"));
+          h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log"),
+          h("button", { class: "btn ghost small", onclick: sendLogs }, "📦 Send logs (for bug reports)"));
       } }] },
       { title: "Updates", rows: [
         { k: "ui.autoUpdate", type: "toggle", label: "Check for updates when the app opens" },
@@ -496,6 +498,29 @@ function cs2Events() {
       h("div", { class: "grow" }, h("b", {}, "More games"), h("span", {}, "League, Dota 2 and others are on the roadmap."))));
 }
 
+const notGameList = () => (get("notGames") || "").split(",").map((s) => s.trim()).filter(Boolean);
+function markNotGame(exe) {
+  exe = exe.trim();
+  if (!exe) return;
+  if (!exe.toLowerCase().endsWith(".exe")) exe += ".exe";
+  const list = notGameList();
+  if (!list.some((x) => x.toLowerCase() === exe.toLowerCase())) list.push(exe);
+  set("notGames", list.join(", "));
+  // and take it off the user's own game list if it was there
+  set("extraGames", customList().filter((x) => x.toLowerCase() !== exe.toLowerCase()).join(", "));
+  changed("notGames");
+}
+function notGamesList() {
+  const input = h("input", { type: "text", placeholder: "app.exe" });
+  const add = () => { if (input.value.trim()) { markNotGame(input.value); renderPage(); } };
+  input.addEventListener("keydown", (e) => e.key === "Enter" && add());
+  const list = notGameList();
+  return h("div", {},
+    list.map((exe) => h("div", { class: "list-item" }, h("div", { class: "gi" }, "⊘"),
+      h("div", { class: "grow" }, h("b", {}, exe.replace(/\.exe$/i, "")), h("span", {}, exe)),
+      h("button", { class: "x", title: "Remove", onclick: () => { set("notGames", notGameList().filter((x) => x !== exe).join(", ")); changed("notGames"); renderPage(); } }, "✕"))),
+    h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, list.length ? "Add another" : "Add an app")), h("div", { class: "ctl" }, input, h("button", { class: "btn small ghost", onclick: add }, "Add"))));
+}
 const customList = () => (get("extraGames") || "").split(",").map((s) => s.trim()).filter(Boolean);
 function addGame() {
   const input = h("input", { type: "text", placeholder: "Search or type mygame.exe", list: "gameList" });
@@ -544,6 +569,13 @@ function storageStats() {
   return el;
 }
 
+async function sendLogs() {
+  toast("Packing the logs…");
+  try {
+    const path = await invoke("export_logs");
+    toast("Saved " + path.split("\\").pop() + " to " + (path.includes("\\Downloads\\") ? "Downloads" : "your Desktop") + ". Send that file to us.", 6000);
+  } catch (e) { toast("Couldn't pack the logs: " + e, 5000); }
+}
 function logView() {
   const pre = h("pre", { class: "log" }, "Loading…");
   const load = async () => { pre.textContent = await invoke("read_log"); pre.scrollTop = pre.scrollHeight; };
@@ -551,7 +583,10 @@ function logView() {
   return h("div", { class: "row block" },
     h("div", { style: "display:flex;gap:8px;margin-bottom:10px" },
       h("button", { class: "btn ghost small", onclick: load }, "Refresh"),
-      h("button", { class: "btn ghost small", onclick: async () => { await navigator.clipboard.writeText(pre.textContent); toast("Log copied"); } }, "Copy")),
+      h("button", { class: "btn ghost small", onclick: async () => { await navigator.clipboard.writeText(pre.textContent); toast("Log copied"); } }, "Copy"),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn small", onclick: sendLogs }, "📦 Send logs")),
+    h("p", { class: "muted small", style: "margin:0 0 10px" }, "Something broke? “Send logs” puts the logs and any crash reports into one zip in your Downloads folder. Send that file to us (Discord or email). Your Discord webhook is removed first."),
     pre);
 }
 
@@ -805,6 +840,16 @@ async function pollStatus() {
     $("#statusText").textContent = status.running
       ? `${status.game ? status.game.replace(/\.exe$/i, "") + " · " : ""}Replay ready: last ${status.bufferSec}s${status.matchRecording ? " · saving match ●" : ""}${status.micMuted ? " · mic muted" : ""}${status.error ? " · ⚠ " + status.error : ""}`
       : status.mode === "off" ? "Recording off" : waiting ? "Waiting for a game" : `Not recording${status.error ? ": " + status.error : ""}`;
+    // something that isn't a known game or one of yours started a recording: one click to say "not a game"
+    if (status.running && status.game && !KNOWN_GAMES.some(([, exe]) => exe.toLowerCase() === status.game.toLowerCase()) &&
+        !customList().some((x) => x.toLowerCase() === status.game.toLowerCase())) {
+      const g = status.game;
+      $("#statusText").append(" ", h("button", { class: "btn ghost small", title: `Stop recording ${g} and never treat it as a game`, onclick: () => {
+        markNotGame(g);
+        toast(`${g.replace(/\.exe$/i, "")} won't be treated as a game. Undo it on the Games page.`, 4000);
+        if (page === "games") renderPage();
+      } }, "Not a game?"));
+    }
     // recording turned off: say so loudly and offer a one-click fix
     if (status.mode === "off" && !status.running) {
       $("#statusText").innerHTML = "";
