@@ -36,7 +36,7 @@ target_compile_options(ezgg-recorder PRIVATE $<$<CONFIG:Release>:/O2 /GL>)
 target_link_options(ezgg-recorder PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)
 
 target_link_libraries(ezgg-recorder PRIVATE
-  d3d11 dxgi mmdevapi
+  d3d11 dxgi d3dcompiler mmdevapi
   mfplat mfuuid mfreadwrite mf wmcodecdspuuid
   ole32 oleaut32 propsys shell32 user32 gdi32 winmm windowscodecs dbghelp ws2_32
   windowsapp

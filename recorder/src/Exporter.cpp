@@ -23,6 +23,20 @@
 #include "Settings.h"
 
 #include <wincodec.h>
+#include <ppl.h>
+#include "GpuFx.h"
+#include <atomic>
+
+// ---- multi-core helper: run f(from, to) over [0, n) in bands, one per CPU core ----
+static std::atomic<bool> g_multicore{true};
+static std::mutex g_rendM;
+static std::string g_renderer;  // what drew the last export, shown in the app
+template <class F> static void ParRows(int n, F&& f) {
+  static const int cores = std::max(1u, std::thread::hardware_concurrency());
+  if (!g_multicore || n < 64 || cores == 1) { f(0, n); return; }
+  const int parts = std::min(cores * 2, n / 16);
+  concurrency::parallel_for(0, parts, [&](int i) { f(int(int64_t(n) * i / parts), int(int64_t(n) * (i + 1) / parts)); });
+}
 
 using namespace winrt::Windows::Data::Json;
 
@@ -153,6 +167,7 @@ struct Spec {
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
   std::vector<FxRegion> fxRegions;
+  std::string render = "auto";  // effects on: "auto" (GPU, CPU if it fails), "gpu", "cpu"
   std::vector<double> pulses;  // output seconds of music beats (zoom bump)
   double pulseAmt = 0;
 };
@@ -450,6 +465,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() == JsonValueType::Number) s.pulses.push_back(v.GetNumber());
   std::sort(s.pulses.begin(), s.pulses.end());
   s.pulseAmt = std::clamp(Num(o, L"pulseAmount", 0), 0.0, 1.0);
+  { const std::wstring r = Str(o, L"render"); s.render = r == L"cpu" ? "cpu" : r == L"gpu" ? "gpu" : "auto"; }
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
   s.duck = boolOf(o, L"duck");
@@ -950,9 +966,10 @@ struct Painter {
   // box blur along x (horizontal) or y, radius r, in place
   void BlurDir(uint8_t* img, bool horizontal, int r) {
     const int len = horizontal ? ow : oh, lines = horizontal ? oh : ow;
+    ParRows(lines, [&](int l0, int l1) {
     std::vector<uint32_t> acc(size_t(len + 1) * 3);
     std::vector<uint8_t> line(size_t(len) * 4);
-    for (int l = 0; l < lines; ++l) {
+    for (int l = l0; l < l1; ++l) {
       auto at = [&](int i) -> uint8_t* { return horizontal ? img + (size_t(l) * ow + i) * 4 : img + (size_t(i) * ow + l) * 4; };
       for (int i = 0; i < len; ++i) {
         const uint8_t* q = at(i);
@@ -964,6 +981,7 @@ struct Painter {
       }
       for (int i = 0; i < len; ++i) memcpy(at(i), &line[size_t(i) * 4], 3);
     }
+    });
   }
 
   std::map<int, HFONT> fonts;
@@ -1050,7 +1068,8 @@ struct Painter {
       bgSmall.swap(t2);
     }
     // bilinear upscale into the canvas, darkened
-    for (int y = 0; y < oh; ++y) {
+    ParRows(oh, [&](int ya, int yb) {
+    for (int y = ya; y < yb; ++y) {
       const float fy = std::clamp((y + 0.5f) * sh / oh - 0.5f, 0.f, float(sh - 1));
       const int y0 = int(fy), y1 = std::min(sh - 1, y0 + 1);
       const float wy = fy - y0;
@@ -1067,6 +1086,7 @@ struct Painter {
         out[x * 4 + 3] = 255;
       }
     }
+    });
   }
 
   // colour grade + dip-to-colour fade (CSS-like: brightness multiplies, contrast around mid-grey)
@@ -1077,8 +1097,9 @@ struct Painter {
     for (int v = 0; v < 256; ++v) lut[v] = uint8_t(std::clamp((v * bright - 128) * contrast + 128, 0.0, 255.0));
     const int s256 = int(sat * 256), a256 = int(std::clamp(fadeA, 0.0, 1.0) * 256);
     const int fr = GetRValue(fc), fg = GetGValue(fc), fb = GetBValue(fc);
-    uint8_t* p = bits;
-    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
+    ParRows(oh, [&](int y0, int y1) {
+    uint8_t* p = bits + size_t(y0) * ow * 4;
+    for (size_t i = 0, n = size_t(ow) * (y1 - y0); i < n; ++i, p += 4) {
       int b = lut[p[0]], g = lut[p[1]], r = lut[p[2]];
       if (s256 != 256) {
         const int y = (r * 77 + g * 150 + b * 29) >> 8;
@@ -1093,6 +1114,7 @@ struct Painter {
       }
       p[0] = uint8_t(b); p[1] = uint8_t(g); p[2] = uint8_t(r);
     }
+    });
   }
 
   // ---- colour page: per-channel curves (same maths as the app preview) + saturation / vibrance ----
@@ -1119,8 +1141,9 @@ struct Painter {
   void ApplyLut(const GradeLut& L) {
     if (L.identity) return;
     GdiFlush();
-    uint8_t* p = bits;
-    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
+    ParRows(oh, [&](int y0, int y1) {
+    uint8_t* p = bits + size_t(y0) * ow * 4;
+    for (size_t i = 0, n = size_t(ow) * (y1 - y0); i < n; ++i, p += 4) {
       int b = L.c[0][p[0]], g = L.c[1][p[1]], r = L.c[2][p[2]];
       if (L.sat != 1 || L.vib != 0) {
         const int mx = std::max({r, g, b}), mn = std::min({r, g, b});
@@ -1132,6 +1155,7 @@ struct Painter {
       }
       p[0] = uint8_t(b); p[1] = uint8_t(g); p[2] = uint8_t(r);
     }
+    });
   }
 
   // ---- effects (current surface) ----
@@ -1170,10 +1194,12 @@ struct Painter {
     BlurDir(fxTmp.data(), true, 1);
     BlurDir(fxTmp.data(), false, 1);
     const int k = int(amt * 2.0 * 256);
-    for (size_t i = 0, n = size_t(ow) * oh * 4; i < n; ++i) {
-      if ((i & 3) == 3) continue;
-      bits[i] = uint8_t(std::clamp(int(bits[i]) + (((int(bits[i]) - fxTmp[i]) * k) >> 8), 0, 255));
-    }
+    ParRows(oh, [&](int y0, int y1) {
+      for (size_t i = size_t(y0) * ow * 4, n = size_t(y1) * ow * 4; i < n; ++i) {
+        if ((i & 3) == 3) continue;
+        bits[i] = uint8_t(std::clamp(int(bits[i]) + (((int(bits[i]) - fxTmp[i]) * k) >> 8), 0, 255));
+      }
+    });
   }
   void FxGlow(double amt) {  // bloom: bright parts bleed light
     if (amt <= 0) return;
@@ -1190,7 +1216,8 @@ struct Painter {
     BoxBlurF(fxSmall.data(), sw, sh, std::max(2, sh / 40));
     BoxBlurF(fxSmall.data(), sw, sh, std::max(2, sh / 40));
     const float a = float(amt * 1.6);
-    for (int y = 0; y < oh; ++y) {
+    ParRows(oh, [&](int ya, int yb) {
+    for (int y = ya; y < yb; ++y) {
       const float fy = std::clamp((y + 0.5f) / 4 - 0.5f, 0.f, float(sh - 1));
       const int y0 = int(fy), y1 = std::min(sh - 1, y0 + 1);
       const float wy = fy - y0;
@@ -1206,13 +1233,15 @@ struct Painter {
         }
       }
     }
+    });
   }
   void FxChroma(double amt) {  // red / blue split towards the edges
     if (amt <= 0) return;
     GdiFlush();
     const double d = amt * ow * 0.008, cx = ow / 2.0;
+    ParRows(oh, [&](int ya, int yb) {
     std::vector<uint8_t> row(size_t(ow) * 4);
-    for (int y = 0; y < oh; ++y) {
+    for (int y = ya; y < yb; ++y) {
       uint8_t* p = bits + size_t(y) * ow * 4;
       memcpy(row.data(), p, row.size());
       for (int x = 0; x < ow; ++x) {
@@ -1222,6 +1251,7 @@ struct Painter {
         p[x * 4 + 0] = row[size_t(xb) * 4 + 0];
       }
     }
+    });
   }
   void FxPosterize(double amt) {  // fewer colour levels: comic / poster look
     if (amt <= 0) return;
@@ -1229,14 +1259,17 @@ struct Painter {
     const int n = std::max(2, int(std::lround(16 - amt * 13)));
     uint8_t lut[256];
     for (int v = 0; v < 256; ++v) lut[v] = uint8_t(std::min(255, int(std::floor(v / 256.0 * n)) * 255 / (n - 1)));
-    uint8_t* p = bits;
-    for (size_t i = 0, c = size_t(ow) * oh; i < c; ++i, p += 4) { p[0] = lut[p[0]]; p[1] = lut[p[1]]; p[2] = lut[p[2]]; }
+    ParRows(oh, [&](int y0, int y1) {
+      uint8_t* p = bits + size_t(y0) * ow * 4;
+      for (size_t i = 0, c = size_t(ow) * (y1 - y0); i < c; ++i, p += 4) { p[0] = lut[p[0]]; p[1] = lut[p[1]]; p[2] = lut[p[2]]; }
+    });
   }
   void FxPixelate(double amt) {  // big square blocks (censor / retro)
     if (amt <= 0) return;
     GdiFlush();
     const int b = std::max(2, int(amt * oh / 30));
-    for (int y0 = 0; y0 < oh; y0 += b)
+    ParRows((oh + b - 1) / b, [&](int r0, int r1) {
+    for (int y0 = r0 * b; y0 < std::min(oh, r1 * b); y0 += b)
       for (int x0 = 0; x0 < ow; x0 += b) {
         const int y1 = std::min(oh, y0 + b), x1 = std::min(ow, x0 + b);
         unsigned sum[3] = {0, 0, 0}, n = 0;
@@ -1249,15 +1282,19 @@ struct Painter {
           for (int x = x0; x < x1; ++x, q += 4) { q[0] = c0; q[1] = c1; q[2] = c2; }
         }
       }
+    });
   }
   uint32_t grainSeed = 0x9E3779B9u;
   void FxGrain(double amt) {  // fresh film grain every frame
     if (amt <= 0) return;
     GdiFlush();
     const int k = int(amt * 70);
-    uint32_t r = grainSeed = grainSeed * 1664525u + 1013904223u;
-    uint8_t* p = bits;
-    for (size_t i = 0, c = size_t(ow) * oh; i < c; ++i, p += 4) {
+    const uint32_t seed = grainSeed = grainSeed * 1664525u + 1013904223u;
+    ParRows(oh, [&](int y0, int y1) {
+    uint32_t r = seed ^ (uint32_t(y0 + 1) * 2654435761u);
+    if (!r) r = 1;
+    uint8_t* p = bits + size_t(y0) * ow * 4;
+    for (size_t i = 0, c = size_t(ow) * (y1 - y0); i < c; ++i, p += 4) {
       r ^= r << 13; r ^= r >> 17; r ^= r << 5;
       const int d = int(r & 255) - 128;
       const int off = (d * k) >> 7;
@@ -1265,6 +1302,7 @@ struct Painter {
       p[1] = uint8_t(std::clamp(p[1] + off, 0, 255));
       p[2] = uint8_t(std::clamp(p[2] + off, 0, 255));
     }
+    });
   }
   void FxLetterbox(double amt) {  // cinema bars top and bottom
     if (amt <= 0) return;
@@ -1301,7 +1339,9 @@ struct Painter {
     const size_t n = size_t(ow) * oh * 4;
     if (prev.size() != n) { prev.assign(bits, bits + n); return; }
     const int a = int(amt * 0.8 * 256);
-    for (size_t i = 0; i < n; ++i) bits[i] = prev[i] = uint8_t(bits[i] + (((int(prev[i]) - bits[i]) * a) >> 8));
+    ParRows(oh, [&](int y0, int y1) {
+      for (size_t i = size_t(y0) * ow * 4, e = size_t(y1) * ow * 4; i < e; ++i) bits[i] = prev[i] = uint8_t(bits[i] + (((int(prev[i]) - bits[i]) * a) >> 8));
+    });
   }
   // radial blur streaking out from the centre (the crosshair)
   void FxZoomBlur(double amt) {
@@ -1310,7 +1350,8 @@ struct Painter {
     fxTmp.assign(bits, bits + size_t(ow) * oh * 4);
     const double cx = ow / 2.0, cy = oh / 2.0, st = amt * 0.035;
     constexpr int N = 6;
-    for (int y = 0; y < oh; ++y) {
+    ParRows(oh, [&](int ya, int yb) {
+    for (int y = ya; y < yb; ++y) {
       uint8_t* o = bits + size_t(y) * ow * 4;
       for (int x = 0; x < ow; ++x) {
         int acc[3] = {0, 0, 0};
@@ -1323,21 +1364,36 @@ struct Painter {
         o[x * 4] = uint8_t(acc[0] / N); o[x * 4 + 1] = uint8_t(acc[1] / N); o[x * 4 + 2] = uint8_t(acc[2] / N);
       }
     }
+    });
   }
   // digital glitch: torn horizontal strips, colour split, bursts
-  void FxGlitch(double amt, int64_t frame) {
-    if (amt <= 0) return;
-    GdiFlush();
+  // where the glitch tears the picture this frame (the same plan drives the CPU and GPU versions)
+  struct GlitchStrip { int y0, h, off, cs; };
+  struct GlitchPlan { std::vector<GlitchStrip> strips; double chroma = 0; };
+  static GlitchPlan PlanGlitch(double amt, int64_t frame, int ow, int oh) {
+    GlitchPlan g;
     uint32_t r = uint32_t(frame / 2) * 2654435761u + 12345u;
     auto rnd = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return (r & 0xFFFF) / 65535.0; };
     const double burst = rnd() < 0.3 + amt * 0.5 ? 1.0 : 0.25;
     const double k = amt * burst;
     const int strips = 2 + int(rnd() * (3 + amt * 6));
-    std::vector<uint8_t> row(size_t(ow) * 4);
     for (int i = 0; i < strips; ++i) {
-      const int y0 = int(rnd() * oh), hgt = std::max(2, int(oh * (0.01 + rnd() * 0.07)));
-      const int off = int((rnd() - 0.5) * 2 * ow * 0.08 * k);
-      const int cs = int(ow * 0.006 * k) + 1;
+      GlitchStrip st;
+      st.y0 = int(rnd() * oh); st.h = std::max(2, int(oh * (0.01 + rnd() * 0.07)));
+      st.off = int((rnd() - 0.5) * 2 * ow * 0.08 * k);
+      st.cs = int(ow * 0.006 * k) + 1;
+      g.strips.push_back(st);
+    }
+    if (burst > 0.5 && rnd() < amt * 0.25) g.chroma = k * 0.8;  // occasional full-frame split
+    return g;
+  }
+  void FxGlitch(double amt, int64_t frame) {
+    if (amt <= 0) return;
+    GdiFlush();
+    const GlitchPlan plan = PlanGlitch(amt, frame, ow, oh);
+    std::vector<uint8_t> row(size_t(ow) * 4);
+    for (const auto& st : plan.strips) {
+      const int y0 = st.y0, hgt = st.h, off = st.off, cs = st.cs;
       for (int y = y0; y < std::min(oh, y0 + hgt); ++y) {
         uint8_t* p = bits + size_t(y) * ow * 4;
         memcpy(row.data(), p, row.size());
@@ -1350,14 +1406,15 @@ struct Painter {
         }
       }
     }
-    if (burst > 0.5 && rnd() < amt * 0.25) FxChroma(k * 0.8);  // occasional full-frame split
+    if (plan.chroma > 0) FxChroma(plan.chroma);
   }
   // keep one colour, everything else goes black and white
   void FxColorPop(double amt, double hue) {
     if (amt <= 0) return;
     GdiFlush();
-    uint8_t* p = bits;
-    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
+    ParRows(oh, [&](int y0, int y1) {
+    uint8_t* p = bits + size_t(y0) * ow * 4;
+    for (size_t i = 0, n = size_t(ow) * (y1 - y0); i < n; ++i, p += 4) {
       const int b = p[0], g = p[1], r = p[2];
       const int mx = std::max({r, g, b}), mn = std::min({r, g, b}), c = mx - mn;
       double keep = 0;
@@ -1374,15 +1431,18 @@ struct Painter {
       const double y = r * 0.299 + g * 0.587 + b * 0.114;
       p[2] = uint8_t(r + (y - r) * k); p[1] = uint8_t(g + (y - g) * k); p[0] = uint8_t(b + (y - b) * k);
     }
+    });
   }
   // VHS / CRT: wobble, colour bleed, scanlines, a rolling tracking band, a bit of noise
   void FxVhs(double amt, double t) {
     if (amt <= 0) return;
     GdiFlush();
-    std::vector<uint8_t> row(size_t(ow) * 4);
     const int band = int(std::fmod(t * 0.35, 1.2) * oh) - oh / 10;
-    uint32_t r = uint32_t(t * 1000) * 2246822519u + 7u;
-    for (int y = 0; y < oh; ++y) {
+    ParRows(oh, [&](int ya, int yb) {
+    std::vector<uint8_t> row(size_t(ow) * 4);
+    uint32_t r = (uint32_t(t * 1000) * 2246822519u + 7u) ^ (uint32_t(ya + 1) * 2654435761u);
+    if (!r) r = 1;
+    for (int y = ya; y < yb; ++y) {
       uint8_t* p = bits + size_t(y) * ow * 4;
       memcpy(row.data(), p, row.size());
       const bool inBand = y >= band && y < band + oh / 40;
@@ -1399,6 +1459,7 @@ struct Painter {
         p[x * 4 + 0] = uint8_t(std::clamp(int(B * scan), 0, 255));
       }
     }
+    });
   }
   void FxVignette(double amt) {
     if (amt <= 0) return;
@@ -1406,19 +1467,23 @@ struct Painter {
     if (vigAmt != amt || vigMask.size() != size_t(ow) * oh) {
       vigAmt = amt;
       vigMask.resize(size_t(ow) * oh);
-      for (int y = 0; y < oh; ++y)
+      ParRows(oh, [&](int ya, int yb) {
+      for (int y = ya; y < yb; ++y)
         for (int x = 0; x < ow; ++x) {
           const double dx = (x + 0.5 - ow / 2.0) / (ow / 2.0), dy = (y + 0.5 - oh / 2.0) / (oh / 2.0);
           const double r = std::sqrt(dx * dx + dy * dy) / 1.4142 * 1.25;
           const double t = std::clamp((r - 0.45) / 0.6, 0.0, 1.0);
           vigMask[size_t(y) * ow + x] = uint16_t((1 - amt * 0.9 * t * t * (3 - 2 * t)) * 256);
         }
+      });
     }
-    uint8_t* p = bits;
-    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
-      const int m = vigMask[i];
-      p[0] = uint8_t((p[0] * m) >> 8); p[1] = uint8_t((p[1] * m) >> 8); p[2] = uint8_t((p[2] * m) >> 8);
-    }
+    ParRows(oh, [&](int y0, int y1) {
+      uint8_t* p = bits + size_t(y0) * ow * 4;
+      for (size_t i = size_t(y0) * ow, n = size_t(y1) * ow; i < n; ++i, p += 4) {
+        const int m = vigMask[i];
+        p[0] = uint8_t((p[0] * m) >> 8); p[1] = uint8_t((p[1] * m) >> 8); p[2] = uint8_t((p[2] * m) >> 8);
+      }
+    });
   }
 
   // ---- titles (Studio): fonts, styles, animations ----
@@ -1797,6 +1862,17 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 
   Painter painter;
   if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; return false; }
+  // heavy effects: on the graphics card unless the user picked CPU (or the GPU can't); everything else on all CPU cores
+  g_multicore = true;
+  GpuFx gpu;
+  bool useGpu = s.render != "cpu" && gpu.Init(ow, oh);
+  {
+    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    std::lock_guard lk(g_rendM);
+    g_renderer = useGpu ? "GPU · " + gpu.adapter : "CPU · " + std::to_string(cores) + " threads";
+    if (s.render != "cpu" && !useGpu) g_renderer += " (GPU unavailable: " + gpu.error() + ")";
+  }
+  Log("export renderer: %s", g_renderer.c_str());
 
   auto writeAudio = [&](const std::vector<int16_t>& pcm, int64_t t0) {
     const size_t frames = pcm.size() / 2;
@@ -2204,10 +2280,34 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     painter.FxChroma(G.chroma);
     painter.FxPosterize(G.posterize);
     painter.FxPixelate(G.pixelate);
-    painter.FxZoomBlur(G.zblur);
-    painter.FxColorPop(G.pop, G.popHue);
-    painter.FxGlitch(G.glitch, int64_t(t * 60));
-    painter.FxVhs(G.vhs, t);
+    bool gpuDone = false;
+    if (useGpu && (G.zblur > 0 || G.pop > 0 || G.glitch > 0 || G.vhs > 0)) {
+      std::vector<GpuFx::Pass> passes;
+      if (G.zblur > 0) { GpuFx::Pass q; q.kind = GpuFx::Zoom; q.zst = float(G.zblur * 0.035); passes.push_back(q); }
+      if (G.pop > 0) { GpuFx::Pass q; q.kind = GpuFx::Pop; q.amt = float(G.pop); q.hue = float(G.popHue); passes.push_back(q); }
+      if (G.glitch > 0) {
+        const auto plan = Painter::PlanGlitch(G.glitch, int64_t(t * 60), ow, oh);
+        GpuFx::Pass q; q.kind = GpuFx::Glitch;
+        for (const auto& st : plan.strips) q.strips.push_back({st.y0, st.h, st.off, st.cs});
+        passes.push_back(q);
+        if (plan.chroma > 0) { GpuFx::Pass c; c.kind = GpuFx::Chroma; c.chroma = float(plan.chroma); passes.push_back(c); }
+      }
+      if (G.vhs > 0) { GpuFx::Pass q; q.kind = GpuFx::Vhs; q.amt = float(G.vhs); q.t = float(t); passes.push_back(q); }
+      GdiFlush();
+      gpuDone = gpu.Run(painter.bits, passes);
+      if (!gpuDone) {  // the GPU gave up mid-export: finish on the CPU
+        useGpu = false;
+        Log("export: %s, continuing on the CPU", gpu.error().c_str());
+        std::lock_guard lk(g_rendM);
+        g_renderer = "CPU (GPU stopped: " + gpu.error() + ")";
+      }
+    }
+    if (!gpuDone) {
+      painter.FxZoomBlur(G.zblur);
+      painter.FxColorPop(G.pop, G.popHue);
+      painter.FxGlitch(G.glitch, int64_t(t * 60));
+      painter.FxVhs(G.vhs, t);
+    }
     painter.FxVignette(G.vignette);
     painter.FxGrain(G.grain);
     painter.FxLetterbox(G.letterbox);
@@ -2795,7 +2895,7 @@ std::string Exporter::Status() {
   std::ostringstream o;
   o << "{\"running\":" << (running_ ? "true" : "false") << ",\"progress\":" << progress_.load()
     << ",\"lossless\":" << (lossless_ ? "true" : "false") << ",\"error\":\"" << JsonEscape(Wide(error_))
-    << "\",\"out\":\"" << JsonEscape(out_) << "\"}";
+    << "\",\"out\":\"" << JsonEscape(out_) << "\",\"renderer\":\"" << [] { std::lock_guard lk(g_rendM); return JsonEscape(Wide(g_renderer)); }() << "\"}";
   return o.str();
 }
 
