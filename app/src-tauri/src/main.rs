@@ -509,6 +509,81 @@ fn clip_inputs(path: String) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Studio: pick a music / media file
+#[tauri::command]
+async fn pick_media(kind: String) -> Option<String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut d = rfd::FileDialog::new();
+            d = if kind == "audio" {
+                d.add_filter("Audio", &["mp3", "m4a", "aac", "wav", "wma", "flac", "mp4"])
+            } else {
+                d.add_filter("Video", &["mp4", "mov", "mkv", "m4v"])
+            };
+            d.pick_file().map(|p| p.to_string_lossy().into_owned())
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = kind;
+        None
+    }
+}
+
+/// Studio projects live in %APPDATA%\EZGGClipper\projects\<name>.json
+fn projects_dir() -> PathBuf {
+    app_dir().join("projects")
+}
+fn safe_name(n: &str) -> String {
+    let s: String = n
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    if s.trim().is_empty() { "Untitled".into() } else { s.trim().to_string() }
+}
+#[tauri::command]
+fn studio_save(name: String, project: Value) -> Result<(), String> {
+    fs::create_dir_all(projects_dir()).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&project).map_err(|e| e.to_string())?;
+    fs::write(projects_dir().join(safe_name(&name) + ".json"), text).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn studio_load(name: String) -> Value {
+    fs::read_to_string(projects_dir().join(safe_name(&name) + ".json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null)
+}
+#[tauri::command]
+fn studio_list() -> Vec<Value> {
+    let mut v: Vec<(std::time::SystemTime, String)> = fs::read_dir(projects_dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().extension().map_or(false, |x| x == "json"))
+                .map(|e| {
+                    let m = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    (m, e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter()
+        .map(|(m, n)| {
+            let secs = m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            serde_json::json!({ "name": n, "modified": secs })
+        })
+        .collect()
+}
+#[tauri::command]
+fn studio_delete(name: String) -> Result<(), String> {
+    fs::remove_file(projects_dir().join(safe_name(&name) + ".json")).map_err(|e| e.to_string())
+}
+
 /// true if the recorder was quit on purpose from its tray menu
 #[tauri::command]
 fn user_quit() -> bool {
@@ -631,6 +706,11 @@ fn main() {
             show_in_folder,
             install_cs2,
             star_clip,
+            pick_media,
+            studio_save,
+            studio_load,
+            studio_list,
+            studio_delete,
             read_log,
             open_path,
             reset_settings,

@@ -712,6 +712,7 @@ function renderPage() {
   const view = $("#view");
   view.innerHTML = "";
   stopMeter();
+  if (typeof stStop === "function" && st) stStop();
   if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library") return renderLibrary();
   if (page === "editor") return renderEditor();

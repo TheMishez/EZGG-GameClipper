@@ -42,6 +42,8 @@ const needsEncode = () => {
 function renderEditor() {
   const view = $("#view");
   stopEdPlayback();
+  view.append(editorTabs());
+  if (edTab === "studio") return renderStudio(view);
   if (!ed || !ed.segs.length) {
     view.append(h("div", { class: "page" }, h("h1", {}, "Editor"), h("p", { class: "sub" }, "Pick a clip to start. You can add more clips to make a montage."), clipPicker((c) => openEditor([c]))));
     return;
