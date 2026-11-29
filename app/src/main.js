@@ -31,6 +31,44 @@ function set(path, val) {
   ks.slice(0, -1).forEach((k) => (o = o[k] ??= {}));
   o[ks.at(-1)] = val;
 }
+// in-app confirm dialog (instead of the browser's plain popup). Resolves true / false.
+// opts: { title, body, ok, cancel, danger, image, dontAsk: settings key to switch off with "Don't ask again" }
+function askConfirm(msg, opts = {}) {
+  if (typeof msg === "object") { opts = msg; msg = ""; }
+  let title = opts.title, body = opts.body;
+  if (!title) {  // "Delete X? More text." -> title "Delete X?", body the rest
+    const i = msg.indexOf("?");
+    title = i > 0 ? msg.slice(0, i + 1) : msg;
+    body ??= i > 0 ? msg.slice(i + 1).trim() : "";
+  }
+  const verb = (opts.ok || title.match(/^(Delete|Replace|Reset|Download|Remove|Re-split)/i)?.[1] || "OK");
+  const danger = opts.danger ?? /^(Delete|Reset|Remove)/i.test(verb);
+  return new Promise((resolve) => {
+    let dont = false;
+    const done = (v) => {
+      document.removeEventListener("keydown", onKey, true);
+      bg.classList.add("closing");
+      setTimeout(() => bg.remove(), 120);
+      if (v && dont && opts.dontAsk) { set(opts.dontAsk, false); changed(opts.dontAsk); }
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); }
+      else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); }
+    };
+    const okBtn = h("button", { class: "btn" + (danger ? " solid-danger" : ""), onclick: () => done(true) }, (danger && /^delete/i.test(verb) ? "🗑 " : "") + verb[0].toUpperCase() + verb.slice(1));
+    const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) done(false); } },
+      h("div", { class: "cf-box" + (danger ? " danger" : ""), role: "dialog" },
+        opts.image ? h("img", { class: "cf-img", src: opts.image, alt: "" }) : h("div", { class: "cf-icon" }, danger ? "🗑" : "?"),
+        h("h3", {}, title),
+        body ? h("p", { class: "muted" }, body) : null,
+        opts.dontAsk ? h("label", { class: "cf-dont" }, h("input", { type: "checkbox", onchange: (e) => (dont = e.target.checked) }), h("span", {}, "Don't ask me again")) : null,
+        h("div", { class: "cf-btns" }, h("button", { class: "btn ghost", onclick: () => done(false) }, opts.cancel || "Cancel"), okBtn)));
+    document.body.append(bg);
+    document.addEventListener("keydown", onKey, true);
+    okBtn.focus();
+  });
+}
 function toast(msg, ms = 2500) {
   const t = $("#toast");
   t.textContent = msg;
@@ -329,7 +367,7 @@ const PAGES = [
       ] },
       { title: "Defaults", rows: [
         { type: "button", label: "Reset all settings", desc: "Puts every page back the way the clipper starts.", text: "Reset", danger: true,
-          action: async () => { if (!confirm("Reset all settings?")) return; await invoke("reset_settings"); S = await invoke("get_settings"); renderPage(); toast("Settings reset"); } },
+          action: async () => { if (!(await askConfirm("Reset all settings?"))) return; await invoke("reset_settings"); S = await invoke("get_settings"); renderPage(); toast("Settings reset"); } },
       ] },
     ],
   },
@@ -955,7 +993,8 @@ async function libDeleteSelected() {
   const pick = clips.filter((c) => libSel?.has(c.path));
   if (!pick.length) return toast("Select some clips first");
   const starred = pick.filter((c) => c.starred).length;
-  if (!confirm(`Delete ${pick.length} clip${pick.length === 1 ? "" : "s"}?` + (starred ? ` ${starred} of them ${starred === 1 ? "is" : "are"} starred.` : "") + " This can't be undone.")) return;
+  if (!(await askConfirm({ title: `Delete ${pick.length} clip${pick.length === 1 ? "" : "s"}?`, ok: "Delete",
+    body: `${fmtSize(pick.reduce((a, c) => a + (c.size || 0), 0))} will be freed.` + (starred ? ` ${starred} of them ${starred === 1 ? "is" : "are"} starred.` : "") + " This can't be undone." }))) return;
   document.querySelectorAll("#grid video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); });
   let ok = 0, fail = 0;
   for (const c of pick) {
@@ -1041,7 +1080,7 @@ function renderGrid() {
         h("button", { title: "Open in editor", onclick: (e) => { e.stopPropagation(); openEditor([c]); } }, "✂")),
       h("button", { class: "qdel", title: "Delete clip", onclick: async (e) => {
         e.stopPropagation();
-        if (S.ui?.confirmDelete !== false && !confirm(`Delete ${c.name}?`)) return;
+        if (S.ui?.confirmDelete !== false && !(await askConfirm({ title: "Delete this clip?", body: `${c.name} · ${fmtSize(c.size)}. It's deleted from your PC and can't be undone.`, ok: "Delete", image: c.thumb ? convertFileSrc(c.thumb) : null, dontAsk: "ui.confirmDelete" }))) return;
         if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); vid.remove(); vid = null; }  // release the file first
         try {
           await invoke("delete_clip", { path: c.path });
@@ -1191,7 +1230,7 @@ $("#editClip").onclick = () => { if (!current) return; const c = current; closeP
 $("#showFile").onclick = () => current && invoke("show_in_folder", { path: current.path });
 $("#deleteClip").onclick = async () => {
   if (!current) return;
-  if (S.ui?.confirmDelete !== false && !confirm(`Delete ${current.name}?`)) return;
+  if (S.ui?.confirmDelete !== false && !(await askConfirm({ title: "Delete this clip?", body: `${current.name}. It's deleted from your PC and can't be undone.`, ok: "Delete", image: current.thumb ? convertFileSrc(current.thumb) : null, dontAsk: "ui.confirmDelete" }))) return;
   const p = current.path;
   closePlayer();
   try { await invoke("delete_clip", { path: p }); toast("Deleted"); } catch (e) { toast(String(e)); }
@@ -1268,7 +1307,7 @@ function subtitleSettings() {
         h("div", { class: "subm-t" }, h("b", {}, m.label), h("small", {}, SUB_NOTES[m.name] || "")),
         h("div", { class: "subm-r" }, status,
           dl.running ? h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })) :
-          m.present ? h("button", { class: "btn ghost small", onclick: async (e) => { e.preventDefault(); if (confirm(`Delete the ${m.label} model (${m.sizeMB} MB)?`)) { await invoke("delete_model", { name: m.name }); draw(); } } }, "Delete") :
+          m.present ? h("button", { class: "btn ghost small", onclick: async (e) => { e.preventDefault(); if (await askConfirm(`Delete the ${m.label} model (${m.sizeMB} MB)?`)) { await invoke("delete_model", { name: m.name }); draw(); } } }, "Delete") :
           h("button", { class: "btn small", onclick: async (e) => { e.preventDefault(); try { await invoke("download_model", { name: m.name }); } catch (er) { toast(String(er), 5000); } draw(); } }, "Download"))));
     }
     box.append(h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Language"), h("span", { class: "desc" }, "What's spoken in your clips. Automatic works for most.")),

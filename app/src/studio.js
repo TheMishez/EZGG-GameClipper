@@ -1844,7 +1844,7 @@ async function renderProjects() {
             toast(`Made a copy: ${name}`);
           } }, "Duplicate"),
           h("button", { class: "btn small danger", onclick: async () => {
-            if (!confirm(`Delete project "${p.name}"? Your clips are not touched.`)) return;
+            if (!(await askConfirm(`Delete project "${p.name}"? Your clips are not touched.`))) return;
             await invoke("studio_delete", { name: p.name });
             if (st && stUi.file === p.name) { st = null; stUi.file = ""; }
             list = list.filter((x) => x !== p); draw();
@@ -2021,9 +2021,9 @@ function stExportDialog() {
           for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k);
         } }, "+ Queue YouTube, Shorts & TikTok"),
         h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset) }, "+ Add to queue"),
-        h("button", { class: "btn", onclick: () => {
+        h("button", { class: "btn", onclick: async () => {
           const spec = stBuildSpec(nameIn.value, st.preset);
-          if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${spec.out.split("\\").pop()} already exists. Replace it?`)) return;
+          if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${spec.out.split("\\").pop()} already exists. Replace it?`))) return;
           stQueueAdd(nameIn.value, st.preset);
           stQueueRun();
         } }, "Export now")));
@@ -2593,7 +2593,7 @@ async function stEnsureModel(status) {
   let m = ms.find((x) => x.name === name);
   if (!m) return false;
   if (m.present) return true;
-  if (!m.download?.running && !confirm(`Subtitles need the ${m.label} speech model (${m.sizeMB} MB, one-time download). Download it now?`)) return false;
+  if (!m.download?.running && !(await askConfirm(`Subtitles need the ${m.label} speech model (${m.sizeMB} MB, one-time download). Download it now?`))) return false;
   await invoke("download_model", { name });
   for (;;) {
     await waitMs(800);
@@ -2607,7 +2607,7 @@ async function stEnsureModel(status) {
 }
 async function stGenerateSubs(source) {
   if (!st.clips.length) return toast("Add clips first");
-  if (st.subs.length && !confirm("Replace the subtitles you already have?")) return;
+  if (st.subs.length && !(await askConfirm("Replace the subtitles you already have?"))) return;
   const status = (msg) => { const el = $("#stSubStatus"); if (el) el.textContent = msg; };
   if (!(await ensureRecorder())) return;
   if (!(await stEnsureModel(status))) { status(""); return; }
@@ -2676,7 +2676,7 @@ function stSubStylePanel() {
     ss.mode === "phrase" ? h("span", { class: "muted small" }, "Word being said") : null,
     ss.mode === "phrase" ? swatches(() => ss.hl, (v) => (ss.hl = v)) : null,
     stSlider("Line length", 10, 60, 1, () => ss.maxChars, (v) => (ss.maxChars = v), (v) => v + " chars"),
-    st.subWords?.length ? h("button", { class: "btn ghost small", onclick: () => { if (!confirm("Re-split the lines? Word fixes you made are lost.")) return; stPush(); st.subs = stGroupSubs(st.subWords); stChanged(true); } }, "Re-split lines") : null,
+    st.subWords?.length ? h("button", { class: "btn ghost small", onclick: async () => { if (!(await askConfirm("Re-split the lines? Word fixes you made are lost."))) return; stPush(); st.subs = stGroupSubs(st.subWords); stChanged(true); } }, "Re-split lines") : null,
     h("p", { class: "muted small" }, "Drag the subtitles in the preview to move them (for Shorts, a bit above the middle works best)."));
 }
 // preview: the line at time t, current word highlighted
@@ -2850,7 +2850,7 @@ function stAutoEditDialog() {
           if (cur) parts.push(cur);
         }
         if (!parts.length) return toast("No kills or markers found in those clips", 4000);
-        if (st.clips.length && !confirm(`Replace the timeline with ${parts.length} highlight moment(s)?`)) return;
+        if (st.clips.length && !(await askConfirm(`Replace the timeline with ${parts.length} highlight moment(s)?`))) return;
         stPush();
         st.clips = parts.map((p) => {
           const c = mkClip(p.path, p.name, p.dur, p.a, p.b);
