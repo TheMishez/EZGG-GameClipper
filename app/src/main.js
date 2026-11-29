@@ -1237,7 +1237,7 @@ async function sendToDiscord(c) {
       toast("Shrinking for Discord…", 60000);
       const out = await invoke("temp_file", { name: c.name.replace(/[^\w.-]/g, "_") + "_discord.mp4" });
       const dur = await new Promise((res) => { const v = document.createElement("video"); v.preload = "metadata"; v.onloadedmetadata = () => res(v.duration); v.onerror = () => res(0); v.src = convertFileSrc(c.path); });
-      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true }));
+      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true, inputs: S.ui?.showInputs !== false }));
       if (!r.ok) throw r.error;
       for (;;) {
         await new Promise((r) => setTimeout(r, 400));
@@ -1460,6 +1460,7 @@ const WHATS_NEW = [
     "Studio: new Effects tab: drag an effect straight onto the FX track",
     "Studio: ⤢ Fit (Shift+Z), 🧲 snapping on/off, ⚡ smooth preview for heavy edits",
     "“Export done” and “Clip saved” messages with Play / Edit / Copy buttons",
+    "Exports keep your inputs: the ⌨ Inputs button now also decides what goes into exports and Discord copies",
   ]],
   ["0.1.70", [
     "Exports page: exported videos have their own place (and an Exports folder)",

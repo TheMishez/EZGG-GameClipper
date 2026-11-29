@@ -538,8 +538,7 @@ function stRenderInspectorInner() {
         h("span", {}, "Music fades with the video", h("small", {}, "Off = music keeps playing through the fade."))),
       h("p", { class: "muted small" }, "The whole video fades from and to black, sound included.")),
     panel("Options",
-      h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.burnInputs, onchange: (e) => { st.burnInputs = e.target.checked; stChanged(); } }),
-        h("span", {}, "Burn input overlay into the export", h("small", {}, "Keys, mouse and spray trail on every clip that recorded them.")))),
+      inputsCheck("Show my inputs in the export", "Keys, mouse and spray trail, same as the ⌨ Inputs button on the preview.")),
       panel("Export", h("p", { class: "muted small" }, (ST_PRESETS[st.preset] || ST_PRESETS.yt1080).label), h("button", { class: "btn", style: "width:100%", onclick: stExportDialog }, "⬆ Export video")));
     return;
   }
@@ -1999,7 +1998,7 @@ function stBuildSpec(fileName, presetKey) {
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
-    inputs: !!st.burnInputs, exact: true,
+    inputs: S.ui?.showInputs !== false, exact: true,
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
 }
@@ -2107,7 +2106,7 @@ function stExportDialog() {
     const suffix = { shorts: "_shorts", tiktok: "_tiktok", reels: "_reels", x: "_x", discord10: "_discord", discord50: "_discord", yt1440: "_1440p", yt4k: "_4k" }[st.preset] || "";
     nameIn = h("input", { type: "text", value: st.name + suffix, style: "flex:1" });
     body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
-      h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.burnInputs, onchange: (e) => { st.burnInputs = e.target.checked; stChanged(); } }), h("span", {}, "Burn input overlay (keys + mouse)")),
+      inputsCheck("Show my inputs (keys + mouse)"),
       h("div", { class: "st-row end" },
         h("button", { class: "btn ghost", onclick: () => {
           stUi.vLayout ??= "crop";

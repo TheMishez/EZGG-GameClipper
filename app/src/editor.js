@@ -26,6 +26,16 @@ function newProject(clipList) {
 function openEditor(clipList) {
   ed = newProject(clipList);
   go("editor");
+  edCheckInputs();
+}
+// does any clip in the edit have recorded keys / mouse? (then "show my inputs" burns them in)
+async function edCheckInputs() {
+  const e = ed;
+  if (!e) return false;
+  const r = await Promise.all(e.segs.map((g) => loadInputs(g.src).catch(() => null)));
+  e.hasInputs = r.some(Boolean);
+  if (ed === e && typeof updateMode === "function") try { updateMode(); } catch {}
+  return e.hasInputs;
 }
 
 const segOut = (g) => ((g.end ?? 0) - g.start) / g.speed;
@@ -34,7 +44,7 @@ const outStartOf = (i) => ed.segs.slice(0, i).reduce((a, g) => a + segOut(g), 0)
 const frontTrimmed = () => ed.segs.some((g) => g.start > 0.05);
 const needsEncode = () => {
   const p = ED_PRESETS[ed.preset];
-  return ed.burnInputs || (ed.exact && frontTrimmed()) || ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
+  return (S.ui?.showInputs !== false && ed.hasInputs) || (ed.exact && frontTrimmed()) || ed.segs.some((g) => g.src !== ed.segs[0].src || g.speed !== 1) || ed.aspect !== "original" || ed.text.trim() ||
     ed.gameVolume !== 100 || ed.micVolume !== 100 || p.size || p.targetMB || p.maxFps || p.forceEncode;
 };
 
@@ -98,8 +108,7 @@ function renderEditor() {
         h("p", { class: "muted small", id: "edPresetNote" }, ED_PRESETS[ed.preset].note),
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ed.exact, onchange: (e) => { ed.exact = e.target.checked; updateMode(); } }),
           h("span", {}, "Frame-exact cuts", h("small", {}, "Lossless export can only cut on keyframes (about every second). On = the clip starts exactly where you trimmed it (re-encodes)."))),
-        h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ed.burnInputs, onchange: (e) => { ed.burnInputs = e.target.checked; updateMode(); } }),
-          h("span", {}, "Burn input overlay into the video", h("small", {}, "Your keys, mouse and spray trail, drawn on the exported clip so everyone sees them."))),
+        inputsCheck("Show my inputs in the video", "Your keys, mouse and spray trail, same as the ⌨ Inputs button on the preview.", () => updateMode()),
         h("button", { class: "btn", id: "edExportBtn", style: "width:100%", onclick: doExport }, "Export"),
         h("div", { class: "ed-progress hidden", id: "edProg" }, h("div", { id: "edProgBar" })),
         h("div", { class: "muted small", id: "edExportMsg" })),
@@ -492,6 +501,7 @@ function updateMode() {
 // ---------------- export ----------------
 async function doExport() {
   stopEdPlayback();
+  await edCheckInputs();
   const p = ED_PRESETS[ed.preset];
   const dir = exportsDir(ed.segs[0].src);
   const name = (ed.name || "clip_edit").replace(/[\\/:*?"<>|]/g, "_");
@@ -501,7 +511,7 @@ async function doExport() {
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
-    inputs: !!ed.burnInputs,
+    inputs: S.ui?.showInputs !== false && !!ed.hasInputs,
     size: p.size, maxFps: p.maxFps, targetMB: p.targetMB, bitrateKbps: p.forceEncode ? Math.round(S.video?.bitrateKbps || 40000) : 0,
   };
   if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${name}.mp4 already exists. Replace it?`))) return;

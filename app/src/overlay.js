@@ -109,15 +109,28 @@ async function loadInputs(path) {
   inputCache.set(path, v);
   return v;
 }
+// checkbox version of the same setting (export panels); keeps every ⌨ Inputs button in step
+function inputsCheck(label, sub, after) {
+  return h("label", { class: "ed-check" }, h("input", { type: "checkbox", class: "inputs-check", checked: S.ui?.showInputs !== false, onchange: (e) => {
+      set("ui.showInputs", e.target.checked);
+      changed("ui.showInputs");
+      document.querySelectorAll(".iov-toggle").forEach((b) => { b.classList.toggle("on", e.target.checked); b._ov?.setVisible(e.target.checked); });
+      after?.();
+    } }),
+    h("span", {}, label, sub ? h("small", {}, sub) : null));
+}
 function inputsToggle(ov) {
   const on = () => S.ui?.showInputs !== false;
-  const b = h("button", { class: "btn ghost small iov-toggle" + (on() ? " on" : ""), title: "Show your keys and mouse on the video" }, "⌨ Inputs");
+  const b = h("button", { class: "btn ghost small iov-toggle" + (on() ? " on" : ""), title: "Show your keys and mouse on the video (and in exports)" }, "⌨ Inputs");
+  b._ov = ov;
   b.onclick = (e) => {
     e.stopPropagation();
     set("ui.showInputs", !on());
     changed("ui.showInputs");
     b.classList.toggle("on", on());
     ov.setVisible(on());
+    document.querySelectorAll(".iov-toggle").forEach((x) => x.classList.toggle("on", on()));
+    document.querySelectorAll("input.inputs-check").forEach((x) => (x.checked = on()));
     if (!ov.hasData() && on()) toast("This clip has no input data (Settings → Recording → Record keys & mouse)");
   };
   return b;
