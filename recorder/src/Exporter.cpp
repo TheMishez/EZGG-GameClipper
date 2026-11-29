@@ -36,12 +36,23 @@ struct Segment {
   COLORREF fadeColor = RGB(0, 0, 0);
   double zoom = 1, panX = -1, panY = 0.5;  // panX < 0 = use the global cropX
   double bright = 1, contrast = 1, sat = 1;
+  // colour page
+  double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, splitAmt = 0;
+  double splitSh[3] = {0, 0, 0}, splitHi[3] = {0, 0, 0};  // tint offsets per channel (B, G, R order)
+  // effects
+  double blur = 0, sharpen = 0, vignette = 0, shake = 0, glow = 0, chroma = 0;
+  bool flash = false, punch = false;
+  std::vector<double> kills;  // source seconds of kills (for flash / punch)
+  bool FxPlain() const {
+    return exposure == 0 && temp == 0 && tint == 0 && hi == 0 && sh == 0 && vib == 0 && splitAmt == 0 && blur == 0 &&
+           sharpen == 0 && vignette == 0 && shake == 0 && glow == 0 && chroma == 0 && !flash && !punch;
+  }
   std::vector<std::pair<double, double>> ramp;  // speed keyframes: (source seconds, speed)
   std::string trType;                           // transition into the NEXT segment ("" = cut)
   double trDur = 0;
   std::string trEase = "inout";
   bool Plain() const {
-    return ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && bright == 1 &&
+    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && bright == 1 &&
            contrast == 1 && sat == 1;
   }
 };
@@ -49,10 +60,17 @@ struct Segment {
 struct Title {
   std::wstring text;
   double start = 0, end = 0;  // output seconds
-  std::string pos = "bottom";
+  std::string pos = "bottom";  // top | center | bottom | custom (x, y)
   double size = 7;
   COLORREF color = RGB(255, 255, 255);
   bool box = false;
+  std::string style = "outline";  // outline | box | shadow | plain | killfeed | card
+  std::wstring font = L"Segoe UI";
+  bool bold = true;
+  double x = 0.5, y = 0.5;
+  COLORREF outline = RGB(0, 0, 0), boxColor = RGB(0, 0, 0);
+  double outlineW = 1, boxAlpha = 0.6;
+  std::string animIn = "none", animOut = "none";
 };
 
 struct AudioItem {  // music / sound effects, placed on the output timeline
@@ -185,6 +203,39 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
           if (a.Size() >= 2) g.ramp.push_back({a.GetNumberAt(0), std::clamp(a.GetNumberAt(1), 0.1, 8.0)});
         }
       std::sort(g.ramp.begin(), g.ramp.end());
+      if (so.HasKey(L"color") && so.GetNamedValue(L"color").ValueType() == JsonValueType::Object) {
+        auto c = so.GetNamedObject(L"color");
+        g.exposure = std::clamp(Num(c, L"exposure", 0), -3.0, 3.0);
+        g.temp = std::clamp(Num(c, L"temp", 0), -1.0, 1.0);
+        g.tint = std::clamp(Num(c, L"tint", 0), -1.0, 1.0);
+        g.hi = std::clamp(Num(c, L"highlights", 0), -1.0, 1.0);
+        g.sh = std::clamp(Num(c, L"shadows", 0), -1.0, 1.0);
+        g.vib = std::clamp(Num(c, L"vibrance", 0), -1.0, 1.0);
+        g.splitAmt = std::clamp(Num(c, L"splitAmount", 0), 0.0, 1.0);
+        auto offs = [&](const wchar_t* k, double* o) {  // colour -> offset from its own grey
+          const std::wstring hx = Str(c, k);
+          if (hx.size() != 7) return;
+          const unsigned v = std::wcstoul(hx.c_str() + 1, nullptr, 16);
+          const double r = ((v >> 16) & 255) / 255.0, gg = ((v >> 8) & 255) / 255.0, b = (v & 255) / 255.0, m = (r + gg + b) / 3;
+          o[0] = b - m; o[1] = gg - m; o[2] = r - m;
+        };
+        offs(L"splitShadows", g.splitSh);
+        offs(L"splitHighlights", g.splitHi);
+      }
+      if (so.HasKey(L"fx") && so.GetNamedValue(L"fx").ValueType() == JsonValueType::Object) {
+        auto f = so.GetNamedObject(L"fx");
+        g.blur = std::clamp(Num(f, L"blur", 0), 0.0, 1.0);
+        g.sharpen = std::clamp(Num(f, L"sharpen", 0), 0.0, 1.0);
+        g.vignette = std::clamp(Num(f, L"vignette", 0), 0.0, 1.0);
+        g.shake = std::clamp(Num(f, L"shake", 0), 0.0, 1.0);
+        g.glow = std::clamp(Num(f, L"glow", 0), 0.0, 1.0);
+        g.chroma = std::clamp(Num(f, L"chroma", 0), 0.0, 1.0);
+        g.flash = f.HasKey(L"flash") && f.GetNamedValue(L"flash").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"flash");
+        g.punch = f.HasKey(L"punch") && f.GetNamedValue(L"punch").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"punch");
+      }
+      if (so.HasKey(L"kills") && so.GetNamedValue(L"kills").ValueType() == JsonValueType::Array)
+        for (auto kv : so.GetNamedArray(L"kills"))
+          if (kv.ValueType() == JsonValueType::Number) g.kills.push_back(kv.GetNumber());
       if (so.HasKey(L"transition") && so.GetNamedValue(L"transition").ValueType() == JsonValueType::Object) {
         auto t = so.GetNamedObject(L"transition");
         g.trType = Utf8(Str(t, L"type"));
@@ -228,7 +279,19 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       t.pos = Utf8(Str(to, L"pos"));
       t.size = std::clamp(Num(to, L"size", 7), 2.0, 25.0);
       t.color = hexColor(Str(to, L"color"));
-      t.box = Str(to, L"style") == L"box";
+      t.style = Utf8(Str(to, L"style"));
+      if (t.style.empty()) t.style = "outline";
+      t.box = t.style == "box";
+      if (!Str(to, L"font").empty()) t.font = Str(to, L"font");
+      t.bold = !(to.HasKey(L"bold") && to.GetNamedValue(L"bold").ValueType() == JsonValueType::Boolean && !to.GetNamedBoolean(L"bold"));
+      t.x = std::clamp(Num(to, L"x", 0.5), 0.0, 1.0);
+      t.y = std::clamp(Num(to, L"y", 0.5), 0.0, 1.0);
+      if (Str(to, L"outline").size() == 7) t.outline = hexColor(Str(to, L"outline"));
+      if (Str(to, L"boxColor").size() == 7) t.boxColor = hexColor(Str(to, L"boxColor"));
+      t.outlineW = std::clamp(Num(to, L"outlineW", 1), 0.0, 4.0);
+      t.boxAlpha = std::clamp(Num(to, L"boxAlpha", 0.6), 0.0, 1.0);
+      t.animIn = Utf8(Str(to, L"animIn"));
+      t.animOut = Utf8(Str(to, L"animOut"));
       if (!t.text.empty() && t.end > t.start) s.titles.push_back(t);
     }
   if (o.HasKey(L"audio") && o.GetNamedValue(L"audio").ValueType() == JsonValueType::Array)
@@ -579,6 +642,7 @@ struct Painter {
   }
   ~Painter() {
     for (auto& [k, f] : fonts) if (f) DeleteObject(f);
+    for (auto& [k, f] : tfonts) if (f) DeleteObject(f);
     if (font) DeleteObject(font);
     for (auto& sf : surf) {
       if (sf.dc && sf.old) SelectObject(sf.dc, sf.old);
@@ -862,42 +926,272 @@ struct Painter {
     }
   }
 
-  // timed title (Studio)
-  void DrawTitle(const Title& t) {
-    const int px = std::max(8, int(oh * t.size / 100));
-    HFONT& f = fonts[px];
-    if (!f) f = CreateFontW(-px, 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+  // ---- colour page: per-channel curves (same maths as the app preview) + saturation / vibrance ----
+  struct GradeLut { uint8_t c[3][256]; double sat = 1, vib = 0; bool identity = true; };
+  static GradeLut MakeLut(const Segment& g) {
+    GradeLut L;
+    const double gain[3] = {1 - 0.12 * g.temp + 0.04 * g.tint, 1 - 0.08 * g.tint, 1 + 0.12 * g.temp + 0.04 * g.tint};  // B, G, R
+    auto smooth = [](double a, double b, double v) { const double t = std::clamp((v - a) / (b - a), 0.0, 1.0); return t * t * (3 - 2 * t); };
+    for (int ch = 0; ch < 3; ++ch)
+      for (int v = 0; v < 256; ++v) {
+        double x = v / 255.0 * g.bright * std::pow(2.0, g.exposure) * gain[ch];
+        x += g.hi * 0.25 * smooth(0.5, 1.0, x);
+        x += g.sh * 0.25 * (1 - smooth(0.0, 0.5, x));
+        x = (x - 0.5) * g.contrast + 0.5;
+        x += g.splitAmt * 0.6 * (g.splitSh[ch] * (1 - x) * (1 - x) + g.splitHi[ch] * x * x);
+        L.c[ch][v] = uint8_t(std::clamp(x, 0.0, 1.0) * 255 + 0.5);
+        if (L.c[ch][v] != v) L.identity = false;
+      }
+    L.sat = g.sat;
+    L.vib = g.vib;
+    if (g.sat != 1 || g.vib != 0) L.identity = false;
+    return L;
+  }
+  void ApplyLut(const GradeLut& L) {
+    if (L.identity) return;
     GdiFlush();
-    HGDIOBJ old = SelectObject(dc, f);
+    uint8_t* p = bits;
+    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
+      int b = L.c[0][p[0]], g = L.c[1][p[1]], r = L.c[2][p[2]];
+      if (L.sat != 1 || L.vib != 0) {
+        const int mx = std::max({r, g, b}), mn = std::min({r, g, b});
+        const double s = std::max(0.0, L.sat * (1 + L.vib * (1 - (mx - mn) / 255.0)));
+        const double y = r * 0.299 + g * 0.587 + b * 0.114;
+        r = std::clamp(int(y + (r - y) * s), 0, 255);
+        g = std::clamp(int(y + (g - y) * s), 0, 255);
+        b = std::clamp(int(y + (b - y) * s), 0, 255);
+      }
+      p[0] = uint8_t(b); p[1] = uint8_t(g); p[2] = uint8_t(r);
+    }
+  }
+
+  // ---- effects (current surface) ----
+  std::vector<uint8_t> fxTmp;
+  std::vector<float> fxSmall;
+  std::vector<uint16_t> vigMask;
+  double vigAmt = -1;
+  static void BoxBlurF(float* img, int w, int h, int r) {  // 3-channel float, in place
+    std::vector<float> line(size_t(std::max(w, h)) * 3), acc(size_t(std::max(w, h) + 1) * 3);
+    for (int pass = 0; pass < 2; ++pass) {
+      const bool horiz = pass == 0;
+      const int len = horiz ? w : h, lines = horiz ? h : w;
+      for (int l = 0; l < lines; ++l) {
+        auto at = [&](int i) -> float* { return horiz ? img + (size_t(l) * w + i) * 3 : img + (size_t(i) * w + l) * 3; };
+        for (int i = 0; i < len; ++i)
+          for (int c = 0; c < 3; ++c) acc[size_t(i + 1) * 3 + c] = acc[size_t(i) * 3 + c] + at(i)[c];
+        for (int i = 0; i < len; ++i) {
+          const int a = std::max(0, i - r), b = std::min(len, i + r + 1);
+          for (int c = 0; c < 3; ++c) line[size_t(i) * 3 + c] = (acc[size_t(b) * 3 + c] - acc[size_t(a) * 3 + c]) / (b - a);
+        }
+        for (int i = 0; i < len; ++i) memcpy(at(i), &line[size_t(i) * 3], 3 * sizeof(float));
+      }
+    }
+  }
+  void FxBlur(double amt) {
+    const int r = int(amt * oh / 60);
+    if (r < 1) return;
+    GdiFlush();
+    BlurDir(bits, true, r);
+    BlurDir(bits, false, r);
+  }
+  void FxSharpen(double amt) {
+    if (amt <= 0) return;
+    GdiFlush();
+    fxTmp.assign(bits, bits + size_t(ow) * oh * 4);
+    BlurDir(fxTmp.data(), true, 1);
+    BlurDir(fxTmp.data(), false, 1);
+    const int k = int(amt * 2.0 * 256);
+    for (size_t i = 0, n = size_t(ow) * oh * 4; i < n; ++i) {
+      if ((i & 3) == 3) continue;
+      bits[i] = uint8_t(std::clamp(int(bits[i]) + (((int(bits[i]) - fxTmp[i]) * k) >> 8), 0, 255));
+    }
+  }
+  void FxGlow(double amt) {  // bloom: bright parts bleed light
+    if (amt <= 0) return;
+    GdiFlush();
+    const int sw = std::max(4, ow / 4), sh = std::max(4, oh / 4);
+    fxSmall.assign(size_t(sw) * sh * 3, 0.f);
+    for (int y = 0; y < sh; ++y)
+      for (int x = 0; x < sw; ++x) {
+        const uint8_t* p = bits + (size_t(std::min(oh - 1, y * 4 + 1)) * ow + std::min(ow - 1, x * 4 + 1)) * 4;
+        const float l = (p[2] * 0.299f + p[1] * 0.587f + p[0] * 0.114f) / 255.f;
+        const float k = std::max(0.f, (l - 0.55f) / 0.45f);
+        for (int c = 0; c < 3; ++c) fxSmall[(size_t(y) * sw + x) * 3 + c] = p[c] * k;
+      }
+    BoxBlurF(fxSmall.data(), sw, sh, std::max(2, sh / 40));
+    BoxBlurF(fxSmall.data(), sw, sh, std::max(2, sh / 40));
+    const float a = float(amt * 1.6);
+    for (int y = 0; y < oh; ++y) {
+      const float fy = std::clamp((y + 0.5f) / 4 - 0.5f, 0.f, float(sh - 1));
+      const int y0 = int(fy), y1 = std::min(sh - 1, y0 + 1);
+      const float wy = fy - y0;
+      uint8_t* row = bits + size_t(y) * ow * 4;
+      for (int x = 0; x < ow; ++x) {
+        const float fx = std::clamp((x + 0.5f) / 4 - 0.5f, 0.f, float(sw - 1));
+        const int x0 = int(fx), x1 = std::min(sw - 1, x0 + 1);
+        const float wx = fx - x0;
+        for (int c = 0; c < 3; ++c) {
+          const float v = (fxSmall[(size_t(y0) * sw + x0) * 3 + c] * (1 - wx) + fxSmall[(size_t(y0) * sw + x1) * 3 + c] * wx) * (1 - wy) +
+                          (fxSmall[(size_t(y1) * sw + x0) * 3 + c] * (1 - wx) + fxSmall[(size_t(y1) * sw + x1) * 3 + c] * wx) * wy;
+          row[x * 4 + c] = uint8_t(std::min(255.f, row[x * 4 + c] + v * a));
+        }
+      }
+    }
+  }
+  void FxChroma(double amt) {  // red / blue split towards the edges
+    if (amt <= 0) return;
+    GdiFlush();
+    const double d = amt * ow * 0.008, cx = ow / 2.0;
+    std::vector<uint8_t> row(size_t(ow) * 4);
+    for (int y = 0; y < oh; ++y) {
+      uint8_t* p = bits + size_t(y) * ow * 4;
+      memcpy(row.data(), p, row.size());
+      for (int x = 0; x < ow; ++x) {
+        const double k = (x - cx) / cx * d;
+        const int xr = std::clamp(int(x - k), 0, ow - 1), xb = std::clamp(int(x + k), 0, ow - 1);
+        p[x * 4 + 2] = row[size_t(xr) * 4 + 2];
+        p[x * 4 + 0] = row[size_t(xb) * 4 + 0];
+      }
+    }
+  }
+  void FxVignette(double amt) {
+    if (amt <= 0) return;
+    GdiFlush();
+    if (vigAmt != amt || vigMask.size() != size_t(ow) * oh) {
+      vigAmt = amt;
+      vigMask.resize(size_t(ow) * oh);
+      for (int y = 0; y < oh; ++y)
+        for (int x = 0; x < ow; ++x) {
+          const double dx = (x + 0.5 - ow / 2.0) / (ow / 2.0), dy = (y + 0.5 - oh / 2.0) / (oh / 2.0);
+          const double r = std::sqrt(dx * dx + dy * dy) / 1.4142 * 1.25;
+          const double t = std::clamp((r - 0.45) / 0.6, 0.0, 1.0);
+          vigMask[size_t(y) * ow + x] = uint16_t((1 - amt * 0.9 * t * t * (3 - 2 * t)) * 256);
+        }
+    }
+    uint8_t* p = bits;
+    for (size_t i = 0, n = size_t(ow) * oh; i < n; ++i, p += 4) {
+      const int m = vigMask[i];
+      p[0] = uint8_t((p[0] * m) >> 8); p[1] = uint8_t((p[1] * m) >> 8); p[2] = uint8_t((p[2] * m) >> 8);
+    }
+  }
+
+  // ---- titles (Studio): fonts, styles, animations ----
+  std::map<std::wstring, HFONT> tfonts;
+  HFONT TitleFont(const Title& t, int px) {
+    const std::wstring key = t.font + L"|" + std::to_wstring(px) + (t.bold ? L"b" : L"");
+    HFONT& f = tfonts[key];
+    if (!f) f = CreateFontW(-px, 0, 0, 0, t.bold ? FW_HEAVY : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, t.font.c_str());
+    return f;
+  }
+  void DarkenRect(int x0, int y0, int x1, int y1, COLORREF col, double a) {
+    x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(ow, x1); y1 = std::min(oh, y1);
+    const int a256 = int(std::clamp(a, 0.0, 1.0) * 256), cb = GetBValue(col), cg = GetGValue(col), cr = GetRValue(col);
+    for (int y = y0; y < y1; ++y) {
+      uint8_t* p = bits + (size_t(y) * ow + x0) * 4;
+      for (int x = x0; x < x1; ++x, p += 4) {
+        p[0] = uint8_t(p[0] + (((cb - p[0]) * a256) >> 8));
+        p[1] = uint8_t(p[1] + (((cg - p[1]) * a256) >> 8));
+        p[2] = uint8_t(p[2] + (((cr - p[2]) * a256) >> 8));
+      }
+    }
+  }
+  // tNow = output seconds; kf = index among kill-feed lines on screen (stacking)
+  void DrawTitle(const Title& t, double tNow, int kf) {
+    const double lt = tNow - t.start, d = t.end - t.start;
+    auto ease3 = [](double p) { return 1 - std::pow(1 - std::clamp(p, 0.0, 1.0), 3); };
+    double a = 1, sc = 1, dx = 0, dy = 0;
+    size_t nChars = t.text.size();
+    const double ein = std::clamp(lt / 0.35, 0.0, 1.0);
+    if (t.animIn == "fade") a = ein;
+    else if (t.animIn == "pop") {
+      const double p = ein, c1 = 1.70158, c3 = c1 + 1;
+      sc = 0.4 + 0.6 * (1 + c3 * std::pow(p - 1, 3) + c1 * std::pow(p - 1, 2));
+      a = std::min(1.0, ein * 2.5);
+    } else if (t.animIn == "slide_up") { dy = (1 - ease3(ein)) * 0.08 * oh; a = ein; }
+    else if (t.animIn == "slide_left") { dx = (1 - ease3(ein)) * 0.25 * ow; a = ein; }
+    else if (t.animIn == "bounce") {
+      const double p = std::min(1.0, lt / 0.7);
+      dy = -std::sin(p * 3.14159 * 3) * (1 - p) * 0.06 * oh;
+      a = std::min(1.0, lt / 0.12);
+    } else if (t.animIn == "typewriter")
+      nChars = size_t(t.text.size() * std::clamp(lt / std::max(0.3, t.text.size() * 0.035), 0.0, 1.0));
+    const double eo = std::clamp((d - lt) / 0.3, 0.0, 1.0);
+    if (t.animOut == "fade") a *= eo;
+    else if (t.animOut == "slide_down") { dy += (1 - eo) * 0.08 * oh; a *= eo; }
+    else if (t.animOut == "pop") { sc *= 0.5 + 0.5 * eo; a *= eo; }
+    if (a <= 0.004 || nChars == 0) return;
+    // partly transparent: draw on a copy, then blend it back
+    const bool blend = a < 0.996;
+    if (blend) {
+      GdiFlush();
+      memcpy(surf[1].bits, surf[0].bits, size_t(ow) * oh * 4);
+      Use(1);
+    }
+    const std::wstring text = t.text.substr(0, nChars);
+    const bool kfStyle = t.style == "killfeed";
+    const int px = std::max(8, int(oh * (kfStyle ? t.size * 0.55 : t.size) / 100 * sc));
+    GdiFlush();
+    HGDIOBJ old = SelectObject(dc, TitleFont(t, px));
     SetBkMode(dc, TRANSPARENT);
     RECT r{int(ow * 0.05), 0, int(ow * 0.95), oh};
     RECT m = r;
-    DrawTextW(dc, t.text.c_str(), -1, &m, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+    DrawTextW(dc, t.text.c_str(), -1, &m, DT_CENTER | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);  // full text: no jumping while typing
     const int th = m.bottom - m.top, tw = m.right - m.left;
-    r.top = t.pos == "top" ? int(oh * 0.07) : t.pos == "center" ? (oh - th) / 2 : oh - th - int(oh * 0.1);
-    r.bottom = r.top + th;
-    if (t.box) {
-      const int pad = px / 3;
-      const int x0 = std::max(0, (ow - tw) / 2 - pad), x1 = std::min(ow, (ow + tw) / 2 + pad);
-      const int y0 = std::max(0, int(r.top) - pad / 2), y1 = std::min(oh, int(r.bottom) + pad / 2);
-      for (int y = y0; y < y1; ++y) {
-        uint8_t* p = bits + (size_t(y) * ow + x0) * 4;
-        for (int x = x0; x < x1; ++x, p += 4) { p[0] = p[0] * 2 / 5; p[1] = p[1] * 2 / 5; p[2] = p[2] * 2 / 5; }
-      }
+    UINT align = DT_CENTER;
+    if (kfStyle) {
+      const int pad = px / 2, bh = th + pad, gap = px / 3;
+      const int x1 = int(ow * 0.975), x0 = x1 - tw - pad * 2, y0 = int(oh * 0.05) + kf * (bh + gap);
+      GdiFlush();
+      DarkenRect(x0, y0, x1, y0 + bh, RGB(0, 0, 0), 0.55);
+      HPEN pen = CreatePen(PS_SOLID, std::max(2, oh / 360), RGB(235, 50, 50));
+      HGDIOBJ op = SelectObject(dc, pen), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+      Rectangle(dc, x0, y0, x1, y0 + bh);
+      SelectObject(dc, op); SelectObject(dc, ob); DeleteObject(pen);
+      r = {x0 + int(dx), y0 + pad / 2 + int(dy), x1 + int(dx), y0 + bh};
     } else {
-      const int o = std::max(2, px / 14);
+      int cy;
+      if (t.pos == "custom") cy = int(t.y * oh) - th / 2;
+      else cy = t.pos == "top" ? int(oh * 0.07) : t.pos == "center" ? (oh - th) / 2 : oh - th - int(oh * 0.1);
+      if (t.style == "card") { GdiFlush(); DarkenRect(0, 0, ow, oh, t.boxColor, t.boxAlpha); cy = (oh - th) / 2; }
+      int cx = t.pos == "custom" && t.style != "card" ? int(t.x * ow) : ow / 2;
+      const int half = std::max(tw / 2 + px, int(ow * 0.45));
+      r = {cx - half + int(dx), cy + int(dy), cx + half + int(dx), cy + th + int(dy)};
+      if (t.style == "box") {
+        const int pad = px / 3;
+        GdiFlush();
+        DarkenRect(cx - tw / 2 - pad + int(dx), r.top - pad / 2, cx + tw / 2 + pad + int(dx), r.bottom + pad / 2, t.boxColor, t.boxAlpha);
+      }
+    }
+    const UINT fl = align | DT_WORDBREAK | DT_NOPREFIX;
+    if (t.style == "outline" || t.style == "card") {
+      const int o = std::max(1, int(px / 14 * t.outlineW));
+      if (t.outlineW > 0) {
+        SetTextColor(dc, t.outline);
+        for (int ox = -o; ox <= o; ox += o)
+          for (int oy = -o; oy <= o; oy += o) {
+            if (!ox && !oy) continue;
+            RECT rr = r;
+            OffsetRect(&rr, ox, oy);
+            DrawTextW(dc, text.c_str(), -1, &rr, fl);
+          }
+      }
+    } else if (t.style == "shadow") {
+      const int o = std::max(2, px / 12);
+      RECT rr = r;
+      OffsetRect(&rr, o, o);
       SetTextColor(dc, RGB(0, 0, 0));
-      for (int dx = -o; dx <= o; dx += o)
-        for (int dy = -o; dy <= o; dy += o) {
-          RECT rr = r;
-          OffsetRect(&rr, dx, dy);
-          DrawTextW(dc, t.text.c_str(), -1, &rr, DT_CENTER | DT_WORDBREAK);
-        }
+      DrawTextW(dc, text.c_str(), -1, &rr, fl);
     }
     SetTextColor(dc, t.color);
-    DrawTextW(dc, t.text.c_str(), -1, &r, DT_CENTER | DT_WORDBREAK);
+    DrawTextW(dc, text.c_str(), -1, &r, fl);
     SelectObject(dc, old);
     GdiFlush();
+    if (blend) {
+      Use(0);
+      const int a256 = int(a * 256);
+      const uint8_t* src = surf[1].bits;
+      for (size_t i = 0, n = size_t(ow) * oh * 4; i < n; ++i) bits[i] = uint8_t(bits[i] + (((int(src[i]) - bits[i]) * a256) >> 8));
+    }
   }
 
   // input overlay: same layout as the app (overlay.js). t = seconds in the clip.
@@ -1068,6 +1362,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     bool opened = false, closed = false;
     InputData inputs;
     RECT crop{}, dst{};
+    Painter::GradeLut lut;
   };
   std::vector<Track> tr(s.segs.size());
   for (size_t i = 0; i < tr.size(); ++i) {
@@ -1253,6 +1548,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       else t.a.push_back(nullptr);
     }
     if (s.inputs) t.inputs = LoadInputs(t.g->src);
+    t.lut = Painter::MakeLut(*t.g);
     return true;
   };
   auto closeTrack = [&](Track& t) { t.v.reset(); t.a.clear(); t.closed = true; };
@@ -1393,12 +1689,43 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) locked2d = true;
     else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(T.v->w * 4); }
     else return false;
-    painter.Draw(scan0, pitch, T.crop, T.dst, s.fill == "blur");
+    // camera shake / kill punch-in: move and tighten the crop for this frame
+    RECT crop = T.crop;
+    const Segment& G = *T.g;
+    double zx = 1, ox = 0, oy = 0, flash = 0;
+    if (G.shake > 0) {
+      const double A = G.shake * 0.025;
+      ox = A * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;
+      oy = A * (std::sin(t * 11.3 + 0.7) + 0.5 * std::sin(t * 23.9 + 2.4) + 0.25 * std::sin(t * 47.1)) / 1.75;
+      zx *= 1 + 2.2 * A;
+    }
+    for (double k : G.kills) {
+      const double dk = src - k;
+      if (dk < 0 || dk > 0.4) continue;
+      if (G.punch) { const double p = 1 - dk / 0.4; zx *= 1 + 0.12 * p * p; }
+      if (G.flash && dk < 0.25) flash = std::max(flash, 0.65 * std::pow(1 - dk / 0.25, 2));
+    }
+    if (zx > 1.0001 || ox != 0 || oy != 0) {
+      const LONG cw = crop.right - crop.left, ch = crop.bottom - crop.top;
+      const LONG nw = std::max<LONG>(16, LONG(cw / zx)) & ~1, nh = std::max<LONG>(16, LONG(ch / zx)) & ~1;
+      LONG l = crop.left + (cw - nw) / 2 + LONG(ox * cw), tp = crop.top + (ch - nh) / 2 + LONG(oy * ch);
+      l = std::clamp<LONG>(l, 0, LONG(T.v->w) - nw) & ~1;
+      tp = std::clamp<LONG>(tp, 0, LONG(T.v->h) - nh) & ~1;
+      crop = {l, tp, l + nw, tp + nh};
+    }
+    painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
     if (locked2d) b2->Unlock2D(); else buf->Unlock();
+    painter.ApplyLut(T.lut);
+    painter.FxBlur(G.blur);
+    painter.FxSharpen(G.sharpen);
+    painter.FxGlow(G.glow);
+    painter.FxChroma(G.chroma);
+    painter.FxVignette(G.vignette);
+    if (flash > 0) painter.Grade(1, 1, 1, flash, RGB(255, 255, 255));
     double fa = 0;
-    if (T.g->fadeIn > 0 && lt < T.g->fadeIn) fa = std::max(fa, 1 - lt / T.g->fadeIn);
-    if (T.g->fadeOut > 0 && lt > T.dur - T.g->fadeOut) fa = std::max(fa, (lt - (T.dur - T.g->fadeOut)) / T.g->fadeOut);
-    painter.Grade(T.g->bright, T.g->contrast, T.g->sat, fa, T.g->fadeColor);
+    if (G.fadeIn > 0 && lt < G.fadeIn) fa = std::max(fa, 1 - lt / G.fadeIn);
+    if (G.fadeOut > 0 && lt > T.dur - G.fadeOut) fa = std::max(fa, (lt - (T.dur - G.fadeOut)) / G.fadeOut);
+    if (fa > 0) painter.Grade(1, 1, 1, fa, G.fadeColor);
     return true;
   };
 
@@ -1438,8 +1765,11 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     painter.Use(0);
     drawOverlays(t);
     painter.Text(s.text, s.textPos);
-    for (auto& tt : s.titles)
-      if (t >= tt.start && t < tt.end) painter.DrawTitle(tt);
+    {
+      int kf = 0;
+      for (auto& tt : s.titles)
+        if (t >= tt.start && t < tt.end) painter.DrawTitle(tt, t, tt.style == "killfeed" ? kf++ : 0);
+    }
     if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc);
     painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything
 
