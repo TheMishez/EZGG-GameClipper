@@ -392,6 +392,49 @@ const PAGES = [
     ],
   },
   {
+    id: "stream", icon: "📺", title: "Streaming", sub: "Clips from your Twitch chat and your voice while you stream, and the best moments of the whole stream afterwards.",
+    sections: [
+      { rows: [
+        { k: "streamer.enabled", type: "toggle", label: "Streamer mode", desc: () => !get("streamer.enabled") ? "Off." :
+          !get("streamer.channel") ? "Type your Twitch channel below." :
+          status?.chatConnected ? `✓ Reading #${status.chatChannel} chat · ${status.chatPerMin} messages in the last minute${status?.streamSession ? " · recording this stream for highlights" : ""}` :
+          "Connecting to chat… (it works while the recorder runs, live or not)" },
+        { k: "streamer.channel", type: "text", label: "Twitch channel", placeholder: "yourname", show: () => get("streamer.enabled"),
+          desc: "Just your channel name. Chat is read like a viewer who isn't logged in, so no password or account link is needed." },
+      ] },
+      { title: "Clip while you stream", show: () => get("streamer.enabled"), desc: "Saved like any clip, a few seconds after the moment so the reactions are in it.", rows: [
+        { k: "streamer.liveClips", type: "toggle", label: "Live clips" },
+        { k: "streamer.command", type: "text", label: "Chat command", placeholder: "!clip", show: () => get("streamer.liveClips"),
+          desc: "When someone types this in chat, a clip is saved." },
+        { k: "streamer.commandWho", type: "seg", label: "Who can use it", show: () => get("streamer.liveClips"),
+          options: [["everyone", "Everyone"], ["subs", "Subs"], ["vips", "VIPs"], ["mods", "Mods"]] },
+        { k: "streamer.chatSpikes", type: "toggle", label: "Chat goes crazy", desc: "Clips when chat suddenly gets much busier than normal for your stream.", show: () => get("streamer.liveClips") },
+        { k: "streamer.hypeWords", type: "toggle", label: "Hype words", desc: "Clips when lots of people spam words like W, LUL, POG or CLIP IT.", show: () => get("streamer.liveClips") },
+        { k: "streamer.words", type: "text", label: "Hype word list", show: () => get("streamer.liveClips") && get("streamer.hypeWords"), desc: "Comma separated. Emotes work too." },
+        { k: "streamer.chatSens", type: "seg", label: "Chat sensitivity", show: () => get("streamer.liveClips") && (get("streamer.chatSpikes") || get("streamer.hypeWords")),
+          options: [[1, "Low"], [2, "Normal"], [3, "High"]] },
+        { k: "streamer.micSpikes", type: "toggle", label: "You shout or laugh", desc: "Clips when your mic gets much louder than you normally talk.", show: () => get("streamer.liveClips") },
+        { k: "streamer.micSens", type: "seg", label: "Mic sensitivity", show: () => get("streamer.liveClips") && get("streamer.micSpikes"),
+          options: [[1, "Low"], [2, "Normal"], [3, "High"]] },
+        { k: "streamer.cooldownSec", type: "select", label: "Time between clips", show: () => get("streamer.liveClips"),
+          options: [[15, "15 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"]] },
+        { k: "streamer.clipSec", type: "select", label: "Clip length", show: () => get("streamer.liveClips"),
+          options: [[20, "20 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"]] },
+      ] },
+      { title: "Highlights after the stream", show: () => get("streamer.enabled"), desc: "Records your whole session, then picks the moments where chat, your voice and the game went off, and saves them as clips when you close the game.", rows: [
+        { k: "streamer.highlights", type: "toggle", label: "Make highlights", desc: () => get("streamer.highlights")
+          ? `Uses about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour of disk space while you stream.` + (status?.highlightsBusy ? " · Making highlights now…" : "") : "Off." },
+        { k: "streamer.highlightCount", type: "select", label: "How many", show: () => get("streamer.highlights"),
+          options: [[5, "Top 5"], [10, "Top 10"], [20, "Top 20"]] },
+        { k: "streamer.keepRecording", type: "toggle", label: "Keep the full recording", show: () => get("streamer.highlights"),
+          desc: "Off: deleted once the highlights are saved. On: kept in the Streams folder next to your clips." },
+      ] },
+      { title: "Scan a video", desc: "Already have a stream or an OBS recording? Pick it and the clipper finds the loudest, most sudden moments and saves them as clips.", rows: [
+        { type: "custom", render: scanCard },
+      ] },
+    ],
+  },
+  {
     id: "hotkeys", icon: "⌨", title: "Hotkeys", sub: "Keys that work while you play.",
     sections: [
       { title: "In game", rows: [
@@ -633,6 +676,44 @@ function monitorPicker() {
   draw();
   rec("monitors").then((m) => { monitors = m; draw(); }).catch(() => {});
   return h("div", { class: "row block", style: "position:relative" }, h("div", { style: "position:relative;width:600px;margin:0 auto" }, box));
+}
+
+// "Scan a video" for highlights (any recording: a VOD, an OBS file)
+function scanCard() {
+  const count = h("select", {}, [[5, "Top 5"], [10, "Top 10"], [20, "Top 20"]].map(([v, l]) => h("option", { value: v, selected: v === 10 }, l)));
+  const bar = h("div", { class: "scanbar hidden" }, h("i"));
+  const msg = h("span", { class: "desc" }, "MP4 and MKV work. The video isn't changed; new clips go to your library.");
+  const btn = h("button", { class: "btn small" }, "Choose a video…");
+  const stop = h("button", { class: "btn ghost small hidden" }, "Cancel");
+  let timer = null;
+  const poll = async () => {
+    let s;
+    try { s = await rec("scan_status"); } catch { return; }
+    bar.classList.toggle("hidden", !s.running);
+    bar.firstChild.style.width = Math.round((s.progress || 0) * 100) + "%";
+    btn.disabled = s.running;
+    stop.classList.toggle("hidden", !s.running);
+    if (s.running) { msg.textContent = `Listening through ${String(s.file).split(/[\\/]/).pop()}… ${Math.round((s.progress || 0) * 100)}%`; timer = setTimeout(poll, 700); return; }
+    if (timer === null) return; // first look and nothing running
+    msg.textContent = s.error ? s.error : `✓ ${s.made} highlight${s.made === 1 ? "" : "s"} saved to your library`;
+    if (s.made) { loadClips().catch(() => {}); actionToast(`${s.made} highlights saved`, "From " + String(s.file).split(/[\\/]/).pop(), [["▶ Open library", () => go("library")]]); }
+    timer = null;
+  };
+  btn.onclick = async () => {
+    const p = await invoke("pick_media", { kind: "video" }).catch(() => null);
+    if (!p) return;
+    try {
+      const r = await rec("scan\t" + p + "\t" + count.value);
+      if (!r.ok) return toast(r.error || "Couldn't start the scan", 4000);
+    } catch (e) { return toast("Couldn't start the scan: " + e, 4000); }
+    timer = 0;
+    poll();
+  };
+  stop.onclick = () => rec("scan_cancel").catch(() => {});
+  rec("scan_status").then((s) => { if (s.running) { timer = 0; poll(); } }).catch(() => {});
+  return h("div", { class: "row block" },
+    h("div", { class: "lbl" }, h("b", {}, "Find highlights in a video"), msg, bar),
+    h("div", { class: "ctl" }, count, btn, stop));
 }
 
 let cameras = null; // webcams Windows can see, from the recorder
@@ -1084,7 +1165,7 @@ function renderLibrary() {
     h("div", { class: "toolbar" },
       h("input", { type: "text", placeholder: page === "exports" ? "Search exports" : "Search clips", value: filterText, oninput: (e) => { filterText = e.target.value; renderGrid(); } }),
       page === "exports" ? null : h("select", { onchange: (e) => { filterKind = e.target.value; renderGrid(); } },
-        [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["manual", "Hotkey clips"], ["recordings", "Recordings"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
+        [["", "All clips"], ["starred", "Starred"], ["auto", "Auto-clips"], ["stream", "Stream clips"], ["manual", "Hotkey clips"], ["recordings", "Recordings"]].map(([v, l]) => h("option", { value: v, selected: v === filterKind }, l))),
       h("select", { title: "Sort", onchange: (e) => { libSort = e.target.value; renderGrid(); } },
         [["new", "Newest first"], ["old", "Oldest first"], ["big", "Biggest first"], ["kills", "Most kills"], ["name", "Name A–Z"]].map(([v, l]) => h("option", { value: v, selected: v === libSort }, l))),
       h("span", { class: "muted spacer", id: "clipCount" }),
@@ -1118,7 +1199,8 @@ function libShown() {
   const q = filterText.toLowerCase();
   const shown = clips.filter((c) => !!c.exported === (page === "exports") && (!q || c.name.toLowerCase().includes(q)) &&
     (fk !== "starred" || c.starred) && (fk !== "auto" || c.name.includes("_CS2_")) &&
-    (fk !== "manual" || (!c.name.includes("_CS2_") && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
+    (fk !== "stream" || /_(Stream_|Highlight_)/.test(c.name)) &&
+    (fk !== "manual" || (!c.name.includes("_CS2_") && !/_(Stream_|Highlight_)/.test(c.name) && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
   const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, big: (a, b) => b.size - a.size,
     kills: (a, b) => killsOf(b) - killsOf(a) || b.modified - a.modified, name: (a, b) => a.name.localeCompare(b.name) }[libSort];
   return shown.sort(by);
@@ -1354,7 +1436,7 @@ async function checkUpdate(manual) {
 // ---------------- player ----------------
 const video = $("#video");
 let current = null, trim = { start: 0, end: 0 };
-const EV_ICON = { kill: "💀", death: "☠", mvp: "★", plant: "💣", defuse: "✂", roundwin: "🏆", mark: "🚩" };
+const EV_ICON = { kill: "💀", death: "☠", mvp: "★", plant: "💣", defuse: "✂", roundwin: "🏆", mark: "🚩", stream: "📺" };
 let playerOv = null;
 async function attachPlayerOverlay(c) {
   if (!playerOv) {
@@ -1548,6 +1630,12 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.93", [
+    "Streamer mode (Settings → Streaming): clips when chat types !clip, goes crazy or spams hype words, or when you shout or laugh",
+    "Stream highlights: records your whole session and saves the best moments as clips when you close the game",
+    "Scan a video: pick any stream or OBS recording and get its best moments as clips",
+    "New “Stream clips” filter in the library",
+  ]],
   ["0.1.90", [
     "Webcam recording: Settings → Recording → Webcam. Your face cam is saved with every clip",
     "Clips with a webcam show it in the corner of the player, and the Studio adds it as an overlay, already lined up",

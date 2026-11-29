@@ -82,6 +82,27 @@ struct WebcamSettings {
   uint32_t fps = 30;
 };
 
+// Streaming: clips from Twitch chat and your voice while you stream, and the best moments of the whole stream after
+struct StreamerSettings {
+  bool enabled = false;
+  std::wstring channel;                 // Twitch channel name (chat is read anonymously, no login)
+  bool liveClips = true;                // clip while streaming
+  std::wstring command = L"!clip";      // chat command
+  std::wstring commandWho = L"everyone";  // everyone | subs | vips | mods
+  bool chatSpikes = true;               // chat suddenly gets busy
+  bool hypeWords = true;                // lots of hype words in a few seconds
+  std::wstring words = L"W,LUL,LOL,LMAO,KEKW,OMEGALUL,POG,POGGERS,POGCHAMP,CLIP,CLIP IT,HOLY,WTF,NO WAY,INSANE";
+  uint32_t chatSens = 2;                // 1 low .. 3 high
+  bool micSpikes = false;               // you shout or laugh
+  uint32_t micSens = 2;
+  uint32_t cooldownSec = 30;
+  uint32_t delaySec = 6;                // keep recording this long after the trigger (reactions)
+  uint32_t clipSec = 30;
+  bool highlights = true;               // record the whole session, then cut the best moments
+  uint32_t highlightCount = 10;
+  bool keepRecording = false;           // keep the full session file after highlights are made
+};
+
 struct Settings {
   std::wstring hotkey = L"Alt+F10";   // save clip
   std::wstring markHotkey = L"F7";    // drop a mark on the timeline
@@ -108,6 +129,7 @@ struct Settings {
   StorageSettings storage;
   SoundSettings sounds;
   WebcamSettings webcam;
+  StreamerSettings streamer;
 };
 
 std::wstring AppDataDir();

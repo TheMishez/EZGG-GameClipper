@@ -5,6 +5,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <sstream>
 #include <algorithm>
+#include <cmath>
 
 static com_ptr<IMFMediaType> PcmType() {
   com_ptr<IMFMediaType> t;
@@ -235,6 +236,16 @@ void AudioTrack::Feed(const BYTE* pcm, UINT32 frames) {
         monoBuf[i * 2] = monoBuf[i * 2 + 1] = int16_t((int(s[i * 2]) + s[i * 2 + 1]) / 2);
       pcm = reinterpret_cast<const BYTE*>(monoBuf.data());
     }
+  }
+  if (levelCb_) {
+    float rms = 0;
+    if (pcm) {
+      auto sp = reinterpret_cast<const int16_t*>(pcm);
+      double acc = 0;
+      for (size_t i = 0; i < size_t(frames) * 2; ++i) acc += double(sp[i]) * sp[i];
+      rms = float(std::sqrt(acc / (double(frames) * 2)) / 32768.0 * gain_);
+    }
+    levelCb_(QpcNow(), rms);
   }
   if (writeBus_) {  // mic -> bus, nothing else
     writeBus_->Write(AbsPos(recv_), reinterpret_cast<const int16_t*>(pcm), frames, gain_);

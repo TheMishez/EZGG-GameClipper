@@ -52,6 +52,8 @@ class AudioTrack {
   void Start();
   void Stop();
   com_ptr<IMFMediaType> OutputType();
+  // loudness (RMS, 0..1) of each chunk as it arrives; set before Start (used for stream highlights)
+  void SetLevelCb(std::function<void(int64_t qpc, float rms)> cb) { levelCb_ = std::move(cb); }
 
  private:
   bool OpenClient();  // (re)opens the WASAPI client for src_
@@ -83,6 +85,7 @@ class AudioTrack {
   int64_t recv_ = 0;              // frames received (incl. filled silence)
   int64_t fed_ = 0;               // frames sent to the encoder / bus
   std::vector<int16_t> pending_;  // received but not yet mixed+encoded
+  std::function<void(int64_t, float)> levelCb_;
 };
 
 // {"outputs":[{"id","name","default"}...],"inputs":[...]} for the settings UI

@@ -184,6 +184,26 @@ Settings LoadSettings() {
     s.webcam.height = Num(w, L"height", s.webcam.height, 240, 1080);
     s.webcam.fps = Num(w, L"fps", s.webcam.fps, 15, 60);
   }
+  if (auto st = Obj(root, L"streamer")) {
+    auto& t = s.streamer;
+    t.enabled = Bool(st, L"enabled", t.enabled);
+    t.channel = Str(st, L"channel", t.channel);
+    t.liveClips = Bool(st, L"liveClips", t.liveClips);
+    t.command = Str(st, L"command", t.command);
+    t.commandWho = Str(st, L"commandWho", t.commandWho);
+    t.chatSpikes = Bool(st, L"chatSpikes", t.chatSpikes);
+    t.hypeWords = Bool(st, L"hypeWords", t.hypeWords);
+    t.words = Str(st, L"words", t.words);
+    t.chatSens = Num(st, L"chatSens", t.chatSens, 1, 3);
+    t.micSpikes = Bool(st, L"micSpikes", t.micSpikes);
+    t.micSens = Num(st, L"micSens", t.micSens, 1, 3);
+    t.cooldownSec = Num(st, L"cooldownSec", t.cooldownSec, 5, 600);
+    t.delaySec = Num(st, L"delaySec", t.delaySec, 0, 20);
+    t.clipSec = Num(st, L"clipSec", t.clipSec, 10, 120);
+    t.highlights = Bool(st, L"highlights", t.highlights);
+    t.highlightCount = Num(st, L"highlightCount", t.highlightCount, 1, 50);
+    t.keepRecording = Bool(st, L"keepRecording", t.keepRecording);
+  }
   if (auto st = Obj(root, L"storage")) {
     s.storage.limitGB = Num(st, L"limitGB", s.storage.limitGB, 0, 100000);
     s.storage.deleteAfterDays = Num(st, L"deleteAfterDays", s.storage.deleteAfterDays, 0, 3650);

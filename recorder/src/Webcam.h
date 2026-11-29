@@ -12,6 +12,7 @@ std::string ListCamerasJson();
 class Webcam {
  public:
   // deviceId empty = first camera. height 480 / 720 / 1080.
+  ~Webcam() { Stop(); }
   bool Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11Device* dev, IMFDXGIDeviceManager* mgr,
              UINT vendor, const VideoSettings& base, VideoEncoder::PacketCb cb);
   void Stop();

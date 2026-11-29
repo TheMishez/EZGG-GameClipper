@@ -833,3 +833,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 ::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background: #444; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Streaming: scan progress */
+.scanbar { height: 6px; border-radius: 99px; background: var(--well); border: 1px solid var(--line); overflow: hidden; margin-top: 8px; max-width: 360px; }
+.scanbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }

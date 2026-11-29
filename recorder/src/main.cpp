@@ -9,6 +9,7 @@
 #include <shellapi.h>
 #include <dbghelp.h>
 #include <sstream>
+#include <cmath>
 #include <winrt/Windows.Foundation.h>
 
 #include "AudioTrack.h"
@@ -27,6 +28,7 @@
 #include "VideoCapture.h"
 #include "VideoEncoder.h"
 #include "Webcam.h"
+#include "Streamer.h"
 
 constexpr UINT WM_APP_RELOAD = WM_APP + 1;
 constexpr UINT WM_APP_SAVE = WM_APP + 2;
@@ -65,6 +67,12 @@ class Recorder {
   void OnCs2State(const Cs2State& s);
   void BeginMatch();
   void EndMatch(bool wait);
+  // streaming
+  void SyncChat();
+  void OnChat(const ChatMsg& m);
+  void QueueStreamClip(const std::wstring& tag, int64_t now);
+  void BeginSession();
+  void EndSession();
 
   Settings s_;
   std::wstring outDir_;
@@ -76,6 +84,23 @@ class Recorder {
   Webcam cam_;
   ReplayBuffer camBuf_;
   bool camOn_ = false;
+  // streaming: Twitch chat + mic loudness -> live clips; whole session -> best moments afterwards
+  TwitchChat chat_;
+  std::wstring chatFor_;
+  std::mutex chatCfgMtx_;
+  std::string chatCmd_, chatWho_;
+  std::vector<std::string> chatWords_;
+  bool chatLive_ = true;
+  StreamSignals sig_;
+  std::atomic<bool> streamOn_{false};
+  MatchWriter sw_;          // whole stream session
+  std::mutex streamMtx_;
+  bool spPending_ = false;
+  int64_t spAt_ = 0, lastStreamClip_ = 0;
+  std::atomic<uint32_t> spCooldown_{30}, spDelay_{6};
+  std::wstring spTag_;
+  std::atomic<int> highlightsMade_{0};
+  std::atomic<bool> highlightsBusy_{false};
   bool deskOn_ = false, micOn_ = false, micMixed_ = false, discordOn_ = false;
   MixBus bus_, discordBus_;
   AudioTrack discord_;
@@ -126,6 +151,7 @@ bool Recorder::Start() {
   s_ = LoadSettings();
   outDir_ = ResolveOutputDir(s_);
   nextDetect_ = 0;
+  SyncChat();
   if (s_.recordMode == L"off") {
     Log("Recording is off");
     return true;
@@ -197,6 +223,7 @@ bool Recorder::StartPipeline(HWND window) {
   auto push = [this](PacketPtr p) {
     if (mw_.Active()) mw_.Push(p);
     if (recw_.Active()) recw_.Push(p);
+    if (sw_.Active()) sw_.Push(p);
     buf_.Push(std::move(p));
   };
 
@@ -305,6 +332,7 @@ bool Recorder::StartPipeline(HWND window) {
                         cap_.AdapterVendor(), s_.video, [this](PacketPtr p) { camBuf_.Push(std::move(p)); });
     if (!camOn_) Log("Webcam not recording: %s", cam_.Error().c_str());  // the game recording carries on
   }
+  if (micOn_) mic_.SetLevelCb([this](int64_t t, float r) { if (streamOn_) sig_.Level(t, r); });
   if (micOn_) mic_.Start();
   if (discordOn_) discord_.Start();
   for (int i = 0; i < kExtra; ++i)
@@ -329,6 +357,7 @@ bool Recorder::StartPipeline(HWND window) {
   }
 
   running_ = true;
+  if (s_.streamer.enabled) BeginSession();
   if (s_.notify.recordingStarted)
     g_toast.Show(game_.exe.empty() ? L"Recording" : L"Recording " + game_.exe.substr(0, game_.exe.size() - 4),
                  s_.hotkey + L" saves the last " + std::to_wstring(s_.clipSeconds) + L"s", s_.notify.position);
@@ -339,6 +368,7 @@ bool Recorder::StartPipeline(HWND window) {
 void Recorder::StopPipeline() {
   gsi_.Stop();
   EndMatch(true);   // finalize a running match recording before the encoder goes away
+  EndSession();     // same for a stream session, then cut its best moments
   FinishManual();
   g_inputs.Stop();
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
@@ -472,6 +502,8 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
 
 void Recorder::OnEvent(const std::string& type, int count, const std::wstring& map) {
   const int64_t now = QpcNow();
+  if (streamOn_)
+    for (int i = 0; i < std::max(1, count); ++i) sig_.Event(now, type);
   {
     std::lock_guard lk(evMtx_);
     for (int i = 0; i < std::max(1, count); ++i) events_.push_back({now, type});
@@ -502,12 +534,276 @@ void Recorder::OnEvent(const std::string& type, int count, const std::wstring& m
 
 void Recorder::Mark() {
   if (!running_) return;
+  if (streamOn_) sig_.Event(QpcNow(), "mark");
   {
     std::lock_guard lk(evMtx_);
     events_.push_back({QpcNow(), "mark"});
   }
   if (s_.sounds.marks) PlayCue(Cue::Mark, s_.sounds.volume);
   if (s_.notify.marks) g_toast.Show(L"Marked", L"It'll show on the clip timeline", s_.notify.position);
+}
+
+// ---------------------------------------------------------------------------
+// Streaming
+// ---------------------------------------------------------------------------
+static std::string UpperAscii(std::string s) {
+  for (auto& c : s) c = (char)toupper((unsigned char)c);
+  return s;
+}
+
+void Recorder::SyncChat() {
+  const auto& st = s_.streamer;
+  {
+    std::lock_guard lk(chatCfgMtx_);
+    chatCmd_ = UpperAscii(Utf8(st.command));
+    while (!chatCmd_.empty() && chatCmd_.back() == ' ') chatCmd_.pop_back();
+    chatWho_ = Utf8(st.commandWho);
+    chatLive_ = st.liveClips;
+    chatWords_.clear();
+    std::stringstream ss(UpperAscii(Utf8(st.words)));
+    std::string w;
+    while (std::getline(ss, w, ',')) {
+      while (!w.empty() && w.front() == ' ') w.erase(0, 1);
+      while (!w.empty() && w.back() == ' ') w.pop_back();
+      if (!w.empty()) chatWords_.push_back(w);
+    }
+  }
+  spCooldown_ = st.cooldownSec;
+  spDelay_ = st.delaySec;
+  const std::wstring want = st.enabled ? st.channel : L"";
+  if (want == chatFor_) return;
+  chat_.Stop();
+  chatFor_ = want;
+  if (!want.empty()) chat_.Start(Utf8(want), [this](const ChatMsg& m) { OnChat(m); });
+}
+
+void Recorder::OnChat(const ChatMsg& m) {
+  if (!streamOn_) return;
+  const int64_t now = QpcNow();
+  const std::string up = UpperAscii(m.text);
+  std::vector<std::string> tokens;
+  {
+    std::stringstream ss(up);
+    std::string t;
+    while (ss >> t) {
+      while (!t.empty() && !isalnum((unsigned char)t.back())) t.pop_back();  // "W!" -> "W"
+      if (!t.empty()) tokens.push_back(t);
+    }
+  }
+  bool hype = false, cmd = false, live = true;
+  {
+    std::lock_guard lk(chatCfgMtx_);
+    live = chatLive_;
+    if (!chatCmd_.empty() && up.rfind(chatCmd_, 0) == 0 && (up.size() == chatCmd_.size() || up[chatCmd_.size()] == ' ')) {
+      cmd = m.broadcaster || chatWho_ == "everyone" || (chatWho_ == "subs" && (m.sub || m.vip || m.mod)) ||
+            (chatWho_ == "vips" && (m.vip || m.mod)) || (chatWho_ == "mods" && m.mod);
+    }
+    for (auto& w : chatWords_) {
+      if (w.find(' ') != std::string::npos) hype = up.find(w) != std::string::npos;
+      else hype = std::find(tokens.begin(), tokens.end(), w) != tokens.end();
+      if (hype) break;
+    }
+  }
+  sig_.Chat(now, hype, cmd);
+  if (cmd && live) QueueStreamClip(L"clip_" + SafeName(Wide(m.user)), now);
+}
+
+void Recorder::QueueStreamClip(const std::wstring& tag, int64_t now) {
+  {
+    std::lock_guard lk(streamMtx_);
+    if (spPending_) return;  // one is already on its way; it covers this moment too
+    if (lastStreamClip_ && now - lastStreamClip_ < int64_t(spCooldown_.load()) * 10'000'000) return;
+    spPending_ = true;
+    spAt_ = now + int64_t(spDelay_.load()) * 10'000'000;  // let the reactions play out
+    spTag_ = tag;
+    lastStreamClip_ = now;
+  }
+  std::lock_guard lk(evMtx_);
+  events_.push_back({now, "stream"});
+}
+
+// Cuts a short clip around each moment out of a long video (no re-encode) and saves it like any
+// other clip. secOffset turns a moment's second into a second of the video. Returns how many it made.
+static int CutHighlights(const std::wstring& src, double secOffset, const std::vector<std::pair<int, double>>& picks,
+                         const std::vector<std::pair<int64_t, std::string>>& ev, int64_t fileBase, const std::wstring& outDir,
+                         const std::wstring& game, const std::wstring& tag, std::atomic<float>* progress = nullptr,
+                         float p0 = 0, float p1 = 1) {
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  int made = 0, rank = 0;
+  for (auto& [sec, score] : picks) {
+    ++rank;
+    const double center = sec + secOffset;
+    const double a = std::max(0.0, center - 20.0), b = center + 8.0;
+    wchar_t name[160];
+    swprintf_s(name, L"EZClip_%04d-%02d-%02d_%02d-%02d-%02d_%s_%d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+               tag.c_str(), rank);
+    const std::wstring out = outDir + L"\\" + name + L".mp4";
+    if (ClipWriter::Trim(src, out, a, b)) {
+      std::ostringstream js;
+      js << "{\n  \"game\": \"" << JsonEscape(game) << "\",\n  \"tag\": \"" << JsonEscape(tag) << "\",\n  \"duration\": " << (b - a)
+         << ",\n  \"starred\": false,\n  \"highlight\": " << score << ",\n  \"events\": [";
+      bool first = true;
+      for (auto& [qpc, type] : ev) {
+        const double fs = double(qpc - fileBase) / 1e7;
+        if (fs < a || fs > b) continue;
+        js << (first ? "" : ",") << "\n    {\"t\": " << fs - a << ", \"type\": \"" << type << "\"}";
+        first = false;
+      }
+      js << "\n  ]\n}\n";
+      const std::string side = js.str();
+      if (FILE* f = _wfopen((out.substr(0, out.size() - 4) + L".json").c_str(), L"wb")) {
+        fwrite(side.data(), 1, side.size(), f);
+        fclose(f);
+      }
+      MakeThumbnail(out, ThumbPath(out));
+      made++;
+    } else {
+      Log("Highlight %d couldn't be cut", rank);
+    }
+    if (progress) *progress = p0 + (p1 - p0) * float(rank) / float(picks.size());
+  }
+  return made;
+}
+
+void Recorder::BeginSession() {
+  sig_.Reset(QpcNow());
+  {
+    std::lock_guard lk(streamMtx_);
+    spPending_ = false;
+    lastStreamClip_ = 0;
+  }
+  streamOn_ = true;
+  if (!s_.streamer.highlights || sw_.Active()) return;
+  const std::wstring dir = outDir_ + L"\\Streams";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  wchar_t name[96];
+  swprintf_s(name, L"Stream_%04d-%02d-%02d_%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+  std::vector<com_ptr<IMFMediaType>> types(3);
+  types[0] = enc_.OutputType();
+  if (deskOn_) types[1] = desk_.OutputType();
+  if (micOn_ && !micMixed_) types[2] = mic_.OutputType();
+  if (sw_.Open(dir + L"\\" + name + L".mp4", types)) Log("Stream session recording for highlights");
+  else Log("Stream session recording couldn't start");
+}
+
+void Recorder::EndSession() {
+  if (!streamOn_) return;
+  streamOn_ = false;
+  {
+    std::lock_guard lk(streamMtx_);
+    spPending_ = false;
+  }
+  if (!sw_.Active()) return;
+  const int64_t fileBase = sw_.Base(), sigBase = sig_.Base();
+  const std::wstring path = sw_.Path();
+  const double lenSec = double(QpcNow() - (fileBase < 0 ? sigBase : fileBase)) / 1e7;
+  sw_.Close();
+  auto picks = sig_.Highlights((int)s_.streamer.highlightCount, 45);
+  std::sort(picks.begin(), picks.end(), [](auto& a, auto& b) { return a.second > b.second; });
+  std::vector<std::pair<int64_t, std::string>> ev;
+  {
+    std::lock_guard lk(evMtx_);
+    ev.assign(events_.begin(), events_.end());
+  }
+  const std::wstring outDir = outDir_, game = game_.exe, notifyPos = s_.notify.position;
+  const bool keep = s_.streamer.keepRecording;
+  const double secOffset = fileBase < 0 ? 0.0 : double(sigBase - fileBase) / 1e7;
+  highlightsBusy_ = true;
+  std::thread([this, path, picks = std::move(picks), ev = std::move(ev), outDir, game, notifyPos, keep, secOffset, fileBase, lenSec]() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    const int made = picks.empty() ? 0 : CutHighlights(path, secOffset, picks, ev, fileBase, outDir, game, L"Stream_highlight");
+    Log("Stream session over (%.0f min): %d highlight(s) saved", lenSec / 60, made);
+    // the full session is only kept if asked, or if nothing stood out (so nothing is lost)
+    if (!keep && (made > 0 || lenSec < 120)) {
+      DeleteFileW(path.c_str());
+      DeleteFileW((path.substr(0, path.size() - 4) + L".json").c_str());
+    }
+    highlightsMade_ += made;
+    highlightsBusy_ = false;
+    if (made) g_toast.Show(L"Stream highlights ready", std::to_wstring(made) + L" clips in your library", notifyPos);
+    CoUninitialize();
+  }).detach();
+}
+
+// "Scan a video": find the loud, sudden moments in any video (an OBS recording, a downloaded VOD) and cut them
+struct ScanJob {
+  std::thread th;
+  std::atomic<bool> running{false}, cancel{false};
+  std::atomic<float> progress{0};
+  std::atomic<int> made{0};
+  std::mutex m;
+  std::string error;
+  std::wstring file;
+};
+static ScanJob g_scan;
+
+static std::string ScanStart(const std::string& args, const std::wstring& outDir) {
+  // args: <path>\t<count>
+  const size_t tab = args.find('\t');
+  const std::wstring path = Wide(args.substr(0, tab));
+  const int count = tab == std::string::npos ? 10 : std::clamp(atoi(args.c_str() + tab + 1), 1, 50);
+  if (g_scan.running) return "{\"ok\":false,\"error\":\"A scan is already running\"}";
+  if (g_scan.th.joinable()) g_scan.th.join();
+  g_scan.cancel = false;
+  g_scan.progress = 0;
+  g_scan.made = 0;
+  {
+    std::lock_guard lk(g_scan.m);
+    g_scan.error.clear();
+    g_scan.file = path;
+  }
+  g_scan.running = true;
+  g_scan.th = std::thread([path, count, outDir] {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    std::vector<float> L;
+    if (!AudioLoudnessPerSecond(path, L, &g_scan.progress, &g_scan.cancel)) {
+      std::lock_guard lk(g_scan.m);
+      g_scan.error = g_scan.cancel ? "Cancelled" : "Couldn't read the sound in that video";
+    } else {
+      // loud compared with this video's normal level, and sudden jumps (a shout, a flash, a kill sound)
+      std::vector<float> sorted = L;
+      std::sort(sorted.begin(), sorted.end());
+      const float med = sorted[sorted.size() / 2];
+      std::vector<float> dev(L.size());
+      for (size_t i = 0; i < L.size(); ++i) dev[i] = std::fabs(L[i] - med);
+      std::sort(dev.begin(), dev.end());
+      const double mad = dev[dev.size() / 2] * 1.4826 + 1e-4;
+      std::vector<double> score(L.size(), 0);
+      for (size_t i = 3; i < L.size(); ++i) {
+        const double lvl = std::max(0.0, (L[i] - med) / mad);
+        const double jump = std::max(0.0, (L[i] - (L[i - 3] + L[i - 2]) / 2.0) / mad);
+        score[i] = lvl + 1.5 * jump;
+      }
+      auto picks = PickPeaks(score, count, 45, 25.0);
+      std::stable_sort(picks.begin(), picks.end(), [](auto& a, auto& b) { return a.second > b.second; });
+      std::wstring stem = path.substr(path.find_last_of(L"\\/") + 1);
+      stem = stem.substr(0, stem.find_last_of(L'.'));
+      g_scan.made = CutHighlights(path, 0, picks, {}, 0, outDir, L"", L"Highlight", &g_scan.progress, 0.85f, 1.0f);
+      if (!g_scan.made) {
+        std::lock_guard lk(g_scan.m);
+        g_scan.error = "No moments stood out in that video";
+      }
+      Log("Scanned %s: %d highlight(s)", Utf8(stem).c_str(), g_scan.made.load());
+    }
+    g_scan.progress = 1;
+    g_scan.running = false;
+    CoUninitialize();
+  });
+  return "{\"ok\":true}";
+}
+
+static std::string ScanStatus() {
+  std::lock_guard lk(g_scan.m);
+  std::ostringstream o;
+  o << "{\"running\":" << (g_scan.running ? "true" : "false") << ",\"progress\":" << g_scan.progress.load()
+    << ",\"made\":" << g_scan.made.load() << ",\"error\":\"" << JsonEscape(Wide(g_scan.error)) << "\",\"file\":\""
+    << JsonEscape(g_scan.file) << "\"}";
+  return o.str();
 }
 
 void Recorder::ToggleMute() {
@@ -676,6 +972,23 @@ void Recorder::Tick() {
     }
     if (due) EndMatch(false);
   }
+  if (streamOn_ && running_) {
+    const int64_t now = QpcNow();
+    const auto& st = s_.streamer;
+    if (st.liveClips) {
+      StreamTuning tu;
+      tu.chatSens = (int)st.chatSens;
+      tu.micSens = (int)st.micSens;
+      const std::string trig = sig_.LiveTrigger(now, tu, st.chatSpikes && chat_.Connected(), st.hypeWords && chat_.Connected(), st.micSpikes && micOn_);
+      if (!trig.empty()) QueueStreamClip(Wide(trig), now);
+    }
+    std::wstring tag;
+    {
+      std::lock_guard lk(streamMtx_);
+      if (spPending_ && now >= spAt_) { spPending_ = false; tag = spTag_; }
+    }
+    if (!tag.empty()) SaveClip((int)std::min(st.clipSec, s_.bufferSeconds), L"Stream_" + tag);
+  }
   int seconds = 0;
   std::wstring tag;
   {
@@ -734,6 +1047,9 @@ std::string Recorder::Status() {
     << ",\"manualSec\":" << (recw_.Active() ? int((QpcNow() - manualStart_) / 10'000'000) : 0)
     << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"bufferOnDisk\":" << (buf_.OnDisk() ? "true" : "false") << ",\"bufferDiskError\":\"" << JsonEscape(buf_.DiskError()) << "\""
     << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage()
+    << ",\"chatConnected\":" << (chat_.Connected() ? "true" : "false") << ",\"chatPerMin\":" << chat_.MessagesLastMinute()
+    << ",\"chatChannel\":\"" << JsonEscape(Wide(chat_.Channel())) << "\",\"streamSession\":" << (sw_.Active() ? "true" : "false")
+    << ",\"highlightsBusy\":" << (highlightsBusy_ ? "true" : "false") << ",\"highlightsMade\":" << highlightsMade_.load()
     << ",\"webcam\":" << (camOn_ && cam_.Running() ? "true" : "false") << ",\"webcamName\":\"" << JsonEscape(Wide(cam_.Name()))
     << "\",\"webcamError\":\"" << JsonEscape(Wide(s_.webcam.enabled ? cam_.Error() : std::string())) << "\"" << [] {
       double cpu = 0, ram = 0;
@@ -829,6 +1145,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd.rfind("meter", 0) == 0) return g_meter.Poll(cmd.size() > 6 ? Wide(cmd.substr(6)) : L"");
     if (cmd.rfind("export\t", 0) == 0) return g_export.Start(cmd.substr(7));
     if (cmd == "export_status") return g_export.Status();
+    if (cmd.rfind("scan\t", 0) == 0) return ScanStart(cmd.substr(5), rec.OutDir());
+    if (cmd == "scan_status") return ScanStatus();
+    if (cmd == "scan_cancel") { g_scan.cancel = true; return "{\"ok\":true}"; }
     if (cmd == "export_cancel") { g_export.Cancel(); return "{\"ok\":true}"; }
     if (cmd == "mark") { PostThreadMessageW(mainThread, WM_APP_MARK, 0, 0); return "{\"ok\":true}"; }
     if (cmd == "save") { PostThreadMessageW(mainThread, WM_APP_SAVE, 0, 0); return "{\"ok\":true}"; }
@@ -905,6 +1224,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
   pipe.Stop();
   rec.Stop();
+  g_scan.cancel = true;
+  if (g_scan.th.joinable()) g_scan.th.join();
   g_meter.Stop();
   g_toast.Stop();
   MFShutdown();

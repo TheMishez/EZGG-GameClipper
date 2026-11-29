@@ -27,6 +27,7 @@ add_executable(ezgg-recorder WIN32
   src/Match.cpp
   src/Inputs.cpp
   src/Webcam.cpp
+  src/Streamer.cpp
   res/recorder.rc
 )
 
