@@ -376,7 +376,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .edtabs + .editor { margin-top: 0; }
 
 /* ---------- studio ---------- */
-.studio { display: grid; grid-template-rows: auto minmax(0, 1fr) 210px; gap: 10px; height: calc(100vh - 170px); min-height: 560px; }
+.studio { display: grid; grid-template-rows: auto minmax(0, 1fr) clamp(240px, 36vh, 380px); gap: 10px; height: calc(100vh - 170px); min-height: 560px; }
 .st-top { display: flex; align-items: center; gap: 8px; }
 .st-top .title-input { max-width: 280px; }
 .st-top select { width: auto; }
@@ -414,7 +414,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-transport { display: flex; align-items: center; gap: 8px; padding-top: 8px; flex-wrap: wrap; }
 .st-tl { background: var(--panel); border-radius: 10px; overflow: auto; position: relative; user-select: none; }
 .st-inner { position: relative; min-height: 100%; }
-.st-lbl { position: sticky; left: 0; z-index: 4; width: 90px; flex-shrink: 0; height: 100%; display: flex; align-items: center; padding-left: 10px; font-size: 11.5px; color: var(--muted); background: var(--panel); border-right: 1px solid var(--line); }
+.st-lbl { position: sticky; left: 0; z-index: 4; width: 120px; gap: 4px; justify-content: space-between; padding-right: 6px; flex-shrink: 0; height: 100%; display: flex; align-items: center; padding-left: 10px; font-size: 11.5px; color: var(--muted); background: var(--panel); border-right: 1px solid var(--line); }
 .st-ruler { position: relative; height: 26px; display: flex; border-bottom: 1px solid var(--line); cursor: text; background: var(--panel2); position: sticky; top: 0; z-index: 5; }
 .st-ruler .st-lbl { background: var(--panel2); }
 .st-tick { position: absolute; top: 0; bottom: 0; font-size: 10.5px; color: var(--dim); padding: 6px 0 0 4px; border-left: 1px solid var(--line); pointer-events: none; }
@@ -509,3 +509,53 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-bin > .seg.wide button { padding: 6px 2px; font-size: 11.5px; }
 .st-insp .ed-slider { grid-template-columns: 58px minmax(0, 1fr) 50px; }
 .st-insp .ed-slider .val { font-size: 12px; text-align: right; }
+
+/* ---------- studio stage 2: tracks, overlays, mixer, tools ---------- */
+.st-track { height: 44px; }
+.st-track.k-title { height: 36px; }
+.st-track.k-ov { height: 42px; background: rgba(76,195,255,.025); }
+.st-track.k-clip { height: 62px; }
+.st-track.k-aud { height: 38px; background: rgba(61,220,132,.025); }
+.st-track.k-music { height: 44px; }
+.st-track.k-clip { border-bottom: 2px solid var(--line); }
+.st-block.k-ov { background: #18303d center / auto 100% repeat-x; border-color: #2f6b87; }
+.st-block.k-aud { background: #15241c; border-color: #23402f; cursor: pointer; top: 3px; bottom: 3px; }
+.st-block.k-aud.muted { opacity: .45; }
+.st-block.k-music { background-color: #1d3326; background-image: none; }
+.st-block.k-music .st-wave { opacity: .55; }
+.st-wave { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 100%; height: 30px; pointer-events: none; }
+.st-noaud { position: absolute; left: 8px; top: 9px; color: var(--dim); font-size: 10.5px; white-space: nowrap; }
+.st-lblbtns { display: flex; gap: 3px; }
+.st-ms { width: 20px; height: 18px; padding: 0; border-radius: 4px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); font: 700 10px/1 inherit; cursor: pointer; }
+.st-ms.m { background: var(--danger); color: #fff; border-color: var(--danger); }
+.st-ms.s { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.st-mixrow { display: grid; grid-template-columns: 44px minmax(0, 1fr) 40px 22px 22px; gap: 6px; align-items: center; font-size: 12px; }
+.st-mixrow input { width: 100%; }
+.st-mixrow .val { font-size: 11.5px; text-align: right; color: var(--muted); }
+.st-marker { position: absolute; top: 2px; z-index: 6; transform: translateX(-1px); cursor: pointer; height: 22px; border-left: 2px solid #4cc3ff; }
+.st-marker::before { content: ""; position: absolute; left: 0; top: 0; border: 5px solid transparent; border-left: 8px solid #4cc3ff; border-top-width: 5px; }
+.st-marker span { position: absolute; left: 10px; top: 6px; font-size: 10px; color: #4cc3ff; white-space: nowrap; pointer-events: none; }
+.st-ovs { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.st-ov { position: absolute; overflow: hidden; pointer-events: auto; cursor: move; }
+.st-ov video, .st-ov img { width: 100%; height: 100%; object-fit: fill; display: block; pointer-events: none; }
+.st-ovborder { position: absolute; inset: 0; pointer-events: none; }
+.st-ovhandle { position: absolute; right: 2px; bottom: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); border: 2px solid #000; cursor: nwse-resize; display: none; }
+.st-ov.sel { outline: 2px dashed var(--accent); outline-offset: 2px; overflow: visible; }
+.st-ov.sel .st-ovhandle { display: block; }
+.st-ov.sel video, .st-ov.sel img { border-radius: inherit; }
+.st-titles { z-index: 5; }
+.st-stage .iov { z-index: 6; }
+#stGFade { z-index: 7; }
+.st-posgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; width: 96px; }
+.st-posgrid button { height: 18px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel2); cursor: pointer; }
+.st-posgrid button:hover { background: var(--accent); }
+.st-tools button { font-size: 14px; padding: 3px 9px; }
+.st-tl[data-tool="blade"] .st-block { cursor: crosshair; }
+.st-tl[data-tool="slip"] .st-block { cursor: ew-resize; }
+.st-tl[data-tool="slide"] .st-block.k-clip { cursor: col-resize; }
+.st-add.ghost { background: var(--panel); color: var(--accent); border: 1px solid var(--line); }
+.st-ruler .st-lbl span { font-size: 10px; }
+.st-block.k-ov .st-bbody, .st-block.k-music .st-bbody, .st-block.k-title .st-bbody { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
+.st-block.k-ov .st-bbody small, .st-block.k-music .st-bbody small { flex-shrink: 0; }
+.st-mixrow { grid-template-columns: 40px minmax(50px, 1fr) 36px 20px 20px; gap: 4px; }
+.st-mixrow .val { width: auto; min-width: 0; font-size: 11px; }

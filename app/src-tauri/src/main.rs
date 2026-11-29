@@ -518,6 +518,8 @@ async fn pick_media(kind: String) -> Option<String> {
             let mut d = rfd::FileDialog::new();
             d = if kind == "audio" {
                 d.add_filter("Audio", &["mp3", "m4a", "aac", "wav", "wma", "flac", "mp4"])
+            } else if kind == "image" {
+                d.add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
             } else {
                 d.add_filter("Video", &["mp4", "mov", "mkv", "m4v"])
             };
