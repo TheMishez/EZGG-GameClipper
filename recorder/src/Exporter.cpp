@@ -75,6 +75,12 @@ struct Title {
   COLORREF hlColor = RGB(254, 206, 18);
 };
 
+struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
+  double start = 0, end = 0, rampIn = 0.2, rampOut = 0.2;
+  double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1;
+  double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, contrast = 1, sat = 1;
+};
+
 struct AudioItem {  // music / sound effects, placed on the output timeline
   std::wstring src;
   double at = 0, from = 0, dur = 0, vol = 1, fadeIn = 0, fadeOut = 0;
@@ -118,6 +124,7 @@ struct Spec {
   bool duck = false;
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
+  std::vector<FxRegion> fxRegions;
 };
 
 // key/mouse timeline from a clip's sidecar json (same data the app's overlay uses)
@@ -342,6 +349,32 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (!x.src.empty() && x.dur > 0.05) s.overlays.push_back(x);
     }
   std::stable_sort(s.overlays.begin(), s.overlays.end(), [](const Overlay& a, const Overlay& b) { return a.layer < b.layer; });
+  if (o.HasKey(L"fxRegions") && o.GetNamedValue(L"fxRegions").ValueType() == JsonValueType::Array)
+    for (auto v : o.GetNamedArray(L"fxRegions")) {
+      if (v.ValueType() != JsonValueType::Object) continue;
+      auto r = v.as<JsonObject>();
+      FxRegion x;
+      x.start = Num(r, L"start", 0);
+      x.end = Num(r, L"end", 0);
+      x.rampIn = std::clamp(Num(r, L"rampIn", 0.2), 0.0, 10.0);
+      x.rampOut = std::clamp(Num(r, L"rampOut", 0.2), 0.0, 10.0);
+      x.blur = std::clamp(Num(r, L"blur", 0), 0.0, 1.0);
+      x.sharpen = std::clamp(Num(r, L"sharpen", 0), 0.0, 1.0);
+      x.glow = std::clamp(Num(r, L"glow", 0), 0.0, 1.0);
+      x.vignette = std::clamp(Num(r, L"vignette", 0), 0.0, 1.0);
+      x.shake = std::clamp(Num(r, L"shake", 0), 0.0, 1.0);
+      x.chroma = std::clamp(Num(r, L"chroma", 0), 0.0, 1.0);
+      x.zoom = std::clamp(Num(r, L"zoom", 1), 1.0, 3.0);
+      x.exposure = std::clamp(Num(r, L"exposure", 0), -3.0, 3.0);
+      x.temp = std::clamp(Num(r, L"temp", 0), -1.0, 1.0);
+      x.tint = std::clamp(Num(r, L"tint", 0), -1.0, 1.0);
+      x.hi = std::clamp(Num(r, L"highlights", 0), -1.0, 1.0);
+      x.sh = std::clamp(Num(r, L"shadows", 0), -1.0, 1.0);
+      x.vib = std::clamp(Num(r, L"vibrance", 0), -1.0, 1.0);
+      x.contrast = std::clamp(Num(r, L"contrast", 1), 0.0, 3.0);
+      x.sat = std::clamp(Num(r, L"saturation", 1), 0.0, 3.0);
+      if (x.end > x.start + 0.02) s.fxRegions.push_back(x);
+    }
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
   s.duck = boolOf(o, L"duck");
@@ -360,7 +393,7 @@ bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
-      !s.overlays.empty() || s.cutFade > 0) return false;
+      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty()) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -1707,10 +1740,38 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) locked2d = true;
     else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(T.v->w * 4); }
     else return false;
+    // effect regions (A -> B) on top of the clip's own settings, eased in / out
+    Segment Gm;
+    bool regioned = false;
+    double regionZoom = 1;
+    for (const auto& r : s.fxRegions) {
+      if (t < r.start || t >= r.end) continue;
+      double k = 1;
+      if (r.rampIn > 0) k = std::min(k, (t - r.start) / r.rampIn);
+      if (r.rampOut > 0) k = std::min(k, (r.end - t) / r.rampOut);
+      k = std::clamp(k, 0.0, 1.0);
+      k = k * k * (3 - 2 * k);
+      if (!regioned) { Gm = *T.g; regioned = true; }
+      Gm.blur = std::min(1.0, Gm.blur + r.blur * k);
+      Gm.sharpen = std::min(1.0, Gm.sharpen + r.sharpen * k);
+      Gm.glow = std::min(1.0, Gm.glow + r.glow * k);
+      Gm.vignette = std::min(1.0, Gm.vignette + r.vignette * k);
+      Gm.shake = std::min(1.0, Gm.shake + r.shake * k);
+      Gm.chroma = std::min(1.0, Gm.chroma + r.chroma * k);
+      Gm.exposure += r.exposure * k;
+      Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
+      Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
+      Gm.hi = std::clamp(Gm.hi + r.hi * k, -1.0, 1.0);
+      Gm.sh = std::clamp(Gm.sh + r.sh * k, -1.0, 1.0);
+      Gm.vib = std::clamp(Gm.vib + r.vib * k, -1.0, 1.0);
+      Gm.contrast *= 1 + (r.contrast - 1) * k;
+      Gm.sat *= 1 + (r.sat - 1) * k;
+      regionZoom *= 1 + (r.zoom - 1) * k;
+    }
     // camera shake / kill punch-in: move and tighten the crop for this frame
     RECT crop = T.crop;
-    const Segment& G = *T.g;
-    double zx = 1, ox = 0, oy = 0, flash = 0;
+    const Segment& G = regioned ? Gm : *T.g;
+    double zx = regionZoom, ox = 0, oy = 0, flash = 0;
     if (G.shake > 0) {
       const double A = G.shake * 0.025;
       ox = A * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;
@@ -1745,7 +1806,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       painter.Draw(scan0, pitch, RECT{zl, zt, zl + zw, zt + zh}, RECT{0, topH, ow, oh}, false, false);
     } else painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
     if (locked2d) b2->Unlock2D(); else buf->Unlock();
-    painter.ApplyLut(T.lut);
+    if (regioned) painter.ApplyLut(Painter::MakeLut(G));
+    else painter.ApplyLut(T.lut);
     painter.FxBlur(G.blur);
     painter.FxSharpen(G.sharpen);
     painter.FxGlow(G.glow);

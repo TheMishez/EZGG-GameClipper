@@ -618,3 +618,11 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-vlpic.blur { background: linear-gradient(#2b3540, #2b3540); justify-content: center; } .st-vlpic.blur span:first-child { flex: 0 0 34%; background: #4a6b8a; } .st-vlpic.blur span:last-child { display: none; }
 .btn.small.on { border-color: var(--accent); color: var(--accent); }
 .st-sub { white-space: nowrap; }
+/* effect regions */
+.st-track.k-fxr { height: 34px; background: rgba(170,120,255,.04); }
+.st-block.k-fxr { background: #2a1f3d; border-color: #6b4fa8; top: 4px; bottom: 4px; }
+.st-block.k-fxr .st-bbody { flex-direction: row; align-items: center; justify-content: flex-start; }
+.st-flag { position: absolute; top: 1px; z-index: 7; transform: translateX(-50%); background: #b07cff; color: #120a1f; font: 800 10px/1 inherit; padding: 3px 5px; border-radius: 4px; pointer-events: none; }
+.st-flagspan { position: absolute; top: 0; height: 26px; background: rgba(176,124,255,.22); pointer-events: none; z-index: 1; }
+.st-abbox { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.st-abbox p { margin: 0; }
