@@ -497,10 +497,11 @@ function stCollapsePanels() {
     const body = h("div", { class: "ed-pbody" });
     [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
     p.append(body);
-    const open = stUi.open[key] ?? i === 0;
+    const active = stPanelActive(title, it, kind);
+    const open = active || (stUi.open[key] ?? i === 0);
     p.classList.toggle("closed", !open);
     h3.classList.add("fold");
-    if (stPanelActive(title, it, kind)) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
+    if (active) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
     h3.onclick = () => {
       const now = p.classList.toggle("closed");
       stUi.open[key] = !now;
@@ -2893,7 +2894,7 @@ const ST_FXR_PRESETS = [
   ["Hit shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }],
   ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }],
   ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }],
-  ["Dreamy", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }],
+  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }],
   ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }],
   ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }],
   ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }],
@@ -2976,6 +2977,16 @@ function stEffClip(c, t) {
   }
   return { c: e, zoom, panX: clamp(panX, -1, 1), panY: clamp(panY, -1, 1) };
 }
+// what this region does, at a glance (each one jumps to its slider)
+function stFxrSummary(r) {
+  const names = { zoom: "Zoom", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
+    letterbox: "Cinema bars", pixelate: "Pixelate", posterize: "Posterize", motionBlur: "Motion blur", zoomBlur: "Zoom blur", glitch: "Glitch", vhs: "VHS", colorPop: "Color pop",
+    exposure: "Exposure", temp: "Temp", tint: "Tint", hi: "Highlights", sh: "Shadows", vib: "Vibrance", contrast: "Contrast", sat: "Saturation", splitAmt: "Split tone" };
+  const on = Object.entries(names).filter(([k]) => (k === "zoom" || k === "contrast" || k === "sat") ? (r[k] ?? 1) !== 1 : !!r[k])
+    .map(([k, n]) => [n, k === "zoom" ? r[k].toFixed(2) + "×" : (k === "contrast" || k === "sat") ? Math.round(r[k] * 100) + "%" : k === "exposure" ? (r[k] > 0 ? "+" : "") + r[k].toFixed(1) : Math.round(r[k] * 100)]);
+  return h("div", { class: "st-fxsum" }, h("small", { class: "muted" }, on.length ? "In this region:" : "Nothing set yet. Pick a preset or move the sliders below."),
+    on.map(([n, v]) => h("span", { class: "st-chip" }, n, " ", h("b", {}, v))));
+}
 function stFxrPanel(r) {
   const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
   return [
@@ -2987,7 +2998,8 @@ function stFxrPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start (A) at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End (B) at playhead")),
       h("p", { class: "muted small" }, "Works on whatever video is under it. Drag the purple block to move it, drag its ends, or use the buttons / I and O keys while it's selected."),
-      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
+      stFxrSummary(r),
+      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { class: Object.entries(v).every(([k, x]) => r[k] === x) ? "on" : "", onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
       S2("Ease in", 0, 3, 0.05, "rampIn", (v) => v.toFixed(2) + "s"),
       S2("Ease out", 0, 3, 0.05, "rampOut", (v) => v.toFixed(2) + "s")),
     panel("Zoom & position",
