@@ -503,7 +503,7 @@ async function doExport() {
   };
   if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !confirm(`${name}.mp4 already exists. Replace it?`)) return;
   let r;
-  try { r = await rec("export\t" + JSON.stringify(spec)); } catch (e) { return toast("Recorder isn't running: " + e); }
+  try { r = await rec("export\t" + JSON.stringify(spec)); } catch (e) { return toast("Couldn't start the recorder, so the export can't run. Check Settings → Logs. (" + e + ")", 6000); }
   if (!r.ok) return toast("Export failed: " + r.error, 5000);
   $("#edExportBtn").disabled = true;
   $("#edProg").classList.remove("hidden");

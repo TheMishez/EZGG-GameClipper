@@ -41,10 +41,21 @@ function toast(msg, ms = 2500) {
 const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(0) + " MB");
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const fmtDate = (sec) => new Date(sec * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-async function rec(cmd) { return JSON.parse(await invoke("recorder", { cmd })); }
+// talk to the background recorder; real actions (export, thumbnails, clips…) start it first if it isn't running
+const REC_PASSIVE = /^(status|meter\t|devices|monitors|encoders|storage|quit|reload)/;
+async function rec(cmd) {
+  try {
+    return JSON.parse(await invoke("recorder", { cmd }));
+  } catch (e) {
+    if (REC_PASSIVE.test(cmd) || !/not running/i.test(String(e))) throw e;
+    if (!(await ensureRecorder())) throw e;
+    return JSON.parse(await invoke("recorder", { cmd }));
+  }
+}
 // make sure the background recorder is running (start it and wait up to ~6 s)
 async function ensureRecorder() {
   try { await rec("status"); return true; } catch {}
+  toast("Starting the recorder…", 2000);
   try { await invoke("start_recorder"); } catch (e) { toast("Couldn't start the recorder: " + e, 6000); return false; }
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 200));
