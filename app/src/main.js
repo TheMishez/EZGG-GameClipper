@@ -158,7 +158,7 @@ const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFi
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const fmtDate = (sec) => new Date(sec * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 // talk to the background recorder; real actions (export, thumbnails, clips…) start it first if it isn't running
-const REC_PASSIVE = /^(status|meter\t|devices|monitors|encoders|storage|quit|reload)/;
+const REC_PASSIVE = /^(status|meter\t|devices|monitors|encoders|cameras|storage|quit|reload)/;
 async function rec(cmd) {
   try {
     return JSON.parse(await invoke("recorder", { cmd }));
@@ -270,6 +270,18 @@ const PAGES = [
         { type: "custom", render: monitorPicker, show: () => get("captureTarget") === "monitor" || get("recordMode") === "always" },
         { k: "video.captureCursor", type: "toggle", label: "Show the mouse cursor", desc: "Off is cleaner for FPS games." },
         { k: "recordInputs", type: "toggle", label: "Record keys & mouse (input overlay)", desc: "Works in every game. Saves your game keys (WASD, Space, Shift, Ctrl, Q E R F G C, 1-3, Tab) and mouse with each clip, so you can show them with ⌨ Inputs. Typing in chat is never recorded." },
+      ] },
+      { title: "Webcam", desc: "Record your face cam next to every clip. In the Studio it drops onto an overlay track by itself, already lined up, so you can move it, resize it or delete it.", rows: [
+        { k: "webcam.enabled", type: "toggle", label: "Record my webcam", desc: () => !get("webcam.enabled")
+          ? "Off: no camera is used."
+          : status?.webcamError ? "⚠ " + status.webcamError
+          : status?.webcam ? `✓ Recording ${status.webcamName || "your webcam"} while the replay is on.`
+          : "Starts with the replay, so the camera light is on only while it records." },
+        { type: "custom", render: cameraPicker, show: () => get("webcam.enabled") },
+        { k: "webcam.height", type: "seg", label: "Webcam quality", desc: "720p looks sharp as a corner overlay.", show: () => get("webcam.enabled"),
+          options: [[480, "480p"], [720, "720p"], [1080, "1080p"]] },
+        { k: "webcam.fps", type: "seg", label: "Webcam frame rate", show: () => get("webcam.enabled"),
+          options: [[30, "30"], [60, "60"]] },
       ] },
       { title: "Whole CS2 matches", desc: "Separate from clips. Only turn this on if you want full games saved, warmup to final scoreboard, with rounds and stats in the Matches tab.", rows: [
         { k: "cs2.recordMatches", type: "toggle", label: "Save whole CS2 matches to disk", desc: () => get("cs2.recordMatches")
@@ -621,6 +633,24 @@ function monitorPicker() {
   draw();
   rec("monitors").then((m) => { monitors = m; draw(); }).catch(() => {});
   return h("div", { class: "row block", style: "position:relative" }, h("div", { style: "position:relative;width:600px;margin:0 auto" }, box));
+}
+
+let cameras = null; // webcams Windows can see, from the recorder
+function cameraPicker() {
+  const sel = h("select", { onchange: (e) => { set("webcam.device", e.target.value); changed("webcam.device"); } });
+  const fill = () => {
+    sel.innerHTML = "";
+    const list = cameras || [];
+    sel.append(h("option", { value: "", selected: !get("webcam.device") }, list.length ? `Default (${list[0].name})` : "Default camera"));
+    for (const c of list) sel.append(h("option", { value: c.id, selected: get("webcam.device") === c.id }, c.name));
+    if (cameras && !cameras.length) sel.append(h("option", { disabled: true }, "No webcam found"));
+  };
+  fill();
+  rec("cameras").then((c) => { cameras = c; fill(); }).catch(() => {});
+  return h("div", { class: "row" },
+    h("div", { class: "lbl" }, h("b", {}, "Camera"),
+      h("span", { class: "desc" }, "If another app (Discord, OBS) is using the camera, some webcams can't be shared. Windows Settings › Privacy › Camera must allow desktop apps.")),
+    h("div", { class: "ctl" }, sel));
 }
 
 function cs2Events() {
@@ -1336,9 +1366,23 @@ async function attachPlayerOverlay(c) {
   const inp = await loadInputs(c.path);
   if (current === c) playerOv.setData(inp);
 }
+// webcam recorded with the clip, shown in the corner and kept in step with the clip
+const camPip = $("#camPip");
+function syncCam(force) {
+  if (!current?.webcam || camPip.classList.contains("hidden")) return;
+  const t = video.currentTime - (Number(current.webcam.offset) || 0);
+  camPip.style.visibility = t < 0 || t > (camPip.duration || 1e9) ? "hidden" : "visible";
+  if (force || Math.abs(camPip.currentTime - t) > 0.25) camPip.currentTime = Math.max(0, t);
+  camPip.playbackRate = video.playbackRate;
+  if (video.paused !== camPip.paused) video.paused ? camPip.pause() : camPip.play().catch(() => {});
+}
+for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCam(ev === "seeked"));
+video.addEventListener("timeupdate", () => syncCam(false));
 function openPlayer(c) {
   current = c;
   attachPlayerOverlay(c);
+  if (c.webcam?.path) { camPip.src = convertFileSrc(c.webcam.path); camPip.classList.remove("hidden"); camPip.style.visibility = "hidden"; }
+  else { camPip.classList.add("hidden"); camPip.removeAttribute("src"); camPip.load(); }
   $("#clipName").value = c.name;
   $("#starBtn").classList.toggle("on", !!c.starred);
   $("#starBtn").textContent = c.starred ? "★" : "☆";
@@ -1362,6 +1406,10 @@ function closePlayer() {
   video.pause();
   video.removeAttribute("src");
   video.load(); // release the file so it can be renamed/deleted
+  camPip.pause();
+  camPip.removeAttribute("src");
+  camPip.load();
+  camPip.classList.add("hidden");
   $("#player").classList.add("hidden");
   current = null;
 }
@@ -1500,6 +1548,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.90", [
+    "Webcam recording: Settings → Recording → Webcam. Your face cam is saved with every clip",
+    "Clips with a webcam show it in the corner of the player, and the Studio adds it as an overlay, already lined up",
+    "New look: the same colours as EZ Reticle",
+  ]],
   ["0.1.82", [
     "Replay on an SSD: Recording → “Keep the replay in” → SSD frees the replay's RAM (RAM stays the default)",
     "New “Balanced” quality preset: native resolution at 60 fps with about 40% less RAM than High",

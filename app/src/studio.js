@@ -369,11 +369,25 @@ function stRenderBin() {
 async function stAddClip(src, name, at = null) {
   const dur = await probeDur(src);
   if (!dur) return toast("Couldn't read that clip (HEVC clips need the free HEVC Video Extensions to preview)", 5000);
+  // recorded with the webcam on? it comes along as a face cam overlay, already lined up
+  const cam = (typeof clips !== "undefined" ? clips.find((x) => x.path === src)?.webcam : null) || null;
+  const camInfo = cam?.path ? await probeMedia(cam.path, "video").catch(() => null) : null;
   stPush();
   const c = mkClip(src, name, dur);
   let i = st.clips.length;
   if (at !== null) { i = 0; while (i < st.clips.length && cStart(i) + cOut(st.clips[i]) / 2 < at) i++; }
   st.clips.splice(i, 0, c);
+  if (camInfo?.dur) {
+    const off = Number(cam.offset) || 0;           // webcam start relative to the clip
+    const from = Math.max(0, -off);
+    const odur = Math.min(camInfo.dur - from, dur - Math.max(0, off));
+    if (odur > 0.3) {
+      const layer = st.overlays.some((o) => o.layer === 2 && o.at < cStart(i) + dur && o.at + o.dur > cStart(i)) ? 3 : 2;
+      st.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at: cStart(i) + Math.max(0, off), from, srcDur: camInfo.dur, dur: odur,
+        aspect: camInfo.h / Math.max(1, camInfo.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
+        vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id });
+    }
+  }
   stUi.sel = { kind: "clip", id: c.id };
   stChanged(true);
 }

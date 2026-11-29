@@ -178,6 +178,12 @@ Settings LoadSettings() {
   } else {
     s.sounds.clipSaved = s.saveSound;  // older settings files
   }
+  if (auto w = Obj(root, L"webcam")) {
+    s.webcam.enabled = Bool(w, L"enabled", s.webcam.enabled);
+    s.webcam.device = Str(w, L"device", s.webcam.device);
+    s.webcam.height = Num(w, L"height", s.webcam.height, 240, 1080);
+    s.webcam.fps = Num(w, L"fps", s.webcam.fps, 15, 60);
+  }
   if (auto st = Obj(root, L"storage")) {
     s.storage.limitGB = Num(st, L"limitGB", s.storage.limitGB, 0, 100000);
     s.storage.deleteAfterDays = Num(st, L"deleteAfterDays", s.storage.deleteAfterDays, 0, 3650);

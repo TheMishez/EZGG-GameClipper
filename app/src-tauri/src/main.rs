@@ -67,7 +67,8 @@ fn default_settings() -> Value {
         "subtitles": { "model": "small", "lang": "auto" },
         "replayStorage": "ram",
         "replayDiskDir": "",
-        "export": { "render": "auto" }
+        "export": { "render": "auto" },
+        "webcam": { "enabled": false, "device": "", "height": 720, "fps": 30 }
     })
 }
 
@@ -251,6 +252,10 @@ fn list_clips(dir: String) -> Vec<Value> {
             {
                 continue;
             }
+            // <clip>_cam.mp4 is the webcam recorded with <clip>.mp4, not a clip of its own
+            if p.file_stem().and_then(|s| s.to_str()).map_or(false, |s| s.to_lowercase().ends_with("_cam")) {
+                continue;
+            }
             let meta = match e.metadata() {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -285,6 +290,13 @@ fn list_clips(dir: String) -> Vec<Value> {
                 "game": side.get("game").cloned().unwrap_or(json!("")),
                 "starred": side.get("starred").cloned().unwrap_or(json!(false)),
                 "events": side.get("events").cloned().unwrap_or(json!([])),
+                "webcam": {
+                    let cam = cam_path(&p);
+                    if cam.exists() {
+                        json!({ "path": cam.display().to_string(),
+                                "offset": side.get("webcam").and_then(|w| w.get("offset")).cloned().unwrap_or(json!(0)) })
+                    } else { Value::Null }
+                },
                 "exported": exported
             }));
         }
@@ -294,12 +306,19 @@ fn list_clips(dir: String) -> Vec<Value> {
     out
 }
 
+/// <clip>_cam.mp4: the webcam recorded alongside <clip>.mp4
+fn cam_path(clip: &std::path::Path) -> PathBuf {
+    let stem = clip.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    clip.with_file_name(format!("{stem}_cam.mp4"))
+}
+
 #[tauri::command]
 fn delete_clip(path: String) -> Result<(), String> {
     if !path.to_lowercase().ends_with(".mp4") {
         return Err("not a clip".into());
     }
     let _ = fs::remove_file(PathBuf::from(&path).with_extension("json"));
+    let _ = fs::remove_file(cam_path(&PathBuf::from(&path)));
     fs::remove_file(path).map_err(|e| e.to_string())
 }
 
@@ -840,6 +859,7 @@ fn rename_clip(path: String, name: String) -> Result<String, String> {
     }
     fs::rename(&p, &np).map_err(|e| e.to_string())?;
     let _ = fs::rename(p.with_extension("json"), np.with_extension("json"));
+    let _ = fs::rename(cam_path(&p), cam_path(&np));
     Ok(np.display().to_string())
 }
 

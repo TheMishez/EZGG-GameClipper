@@ -26,6 +26,7 @@
 #include "Settings.h"
 #include "VideoCapture.h"
 #include "VideoEncoder.h"
+#include "Webcam.h"
 
 constexpr UINT WM_APP_RELOAD = WM_APP + 1;
 constexpr UINT WM_APP_SAVE = WM_APP + 2;
@@ -71,6 +72,10 @@ class Recorder {
   VideoCapture cap_;
   VideoEncoder enc_;
   AudioTrack desk_, mic_;
+  // webcam (optional): its own encoder + replay buffer, saved as <clip>_cam.mp4
+  Webcam cam_;
+  ReplayBuffer camBuf_;
+  bool camOn_ = false;
   bool deskOn_ = false, micOn_ = false, micMixed_ = false, discordOn_ = false;
   MixBus bus_, discordBus_;
   AudioTrack discord_;
@@ -292,6 +297,14 @@ bool Recorder::StartPipeline(HWND window) {
       deskOn_ = desk_.Init(gameSrc, 1, a.bitrateKbps, deskGain, push, nullptr, mixIns);
     }
   }
+  camOn_ = false;
+  if (s_.webcam.enabled) {
+    camBuf_.Clear();
+    camBuf_.Configure(s_.bufferSeconds, size_t(512) << 20);
+    camOn_ = cam_.Start(s_.webcam.device, s_.webcam.height, s_.webcam.fps, cap_.Device(), cap_.Manager(),
+                        cap_.AdapterVendor(), s_.video, [this](PacketPtr p) { camBuf_.Push(std::move(p)); });
+    if (!camOn_) Log("Webcam not recording: %s", cam_.Error().c_str());  // the game recording carries on
+  }
   if (micOn_) mic_.Start();
   if (discordOn_) discord_.Start();
   for (int i = 0; i < kExtra; ++i)
@@ -333,6 +346,9 @@ void Recorder::StopPipeline() {
   if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
   hotkeyOn_ = markOn_ = muteOn_ = false;
   cap_.Stop();
+  if (camOn_) cam_.Stop();
+  camOn_ = false;
+  camBuf_.Clear();
   enc_.Stop();
   if (deskOn_) desk_.Stop();
   if (micOn_) mic_.Stop();
@@ -359,6 +375,18 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   if (!buf_.Snapshot(seconds, snap)) {
     Log("Save requested but buffer is empty");
     return;
+  }
+  // webcam for the same moment, written as its own small file next to the clip
+  std::vector<ClipWriter::Track> camTracks;
+  int64_t camStart = 0;
+  if (camOn_ && cam_.Running()) {
+    ClipSnapshot cs;
+    if (camBuf_.Snapshot(seconds, cs) && !cs.streams[0].empty()) {
+      camTracks.resize(1);
+      camTracks[0].type = cam_.OutputType();
+      camTracks[0].packets = std::move(cs.streams[0]);
+      camStart = cs.start;
+    }
   }
   std::vector<ClipWriter::Track> tracks(3);
   tracks[0].type = enc_.OutputType();
@@ -398,13 +426,27 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   std::string sidecar = js.str();
 
   saving_++;
-  std::thread([this, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag,
-               tracks = std::move(tracks)]() mutable {
+  std::thread([this, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart,
+               tracks = std::move(tracks), camTracks = std::move(camTracks)]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // low priority: muxing must never steal frames from the game
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     bool ok = ClipWriter::Write(path, tracks, start);
     Log("%s %s", ok ? "Saved" : "FAILED to save", Utf8(path).c_str());
+    if (ok && !camTracks.empty()) {
+      const std::wstring camPath = path.substr(0, path.size() - 4) + L"_cam.mp4";
+      if (ClipWriter::Write(camPath, camTracks, camStart)) {
+        // where the facecam starts on the clip's timeline (it starts on its own keyframe)
+        const size_t at = sidecar.rfind("\n}");
+        const std::wstring camName = camPath.substr(camPath.find_last_of(L'\\') + 1);
+        char off[64];
+        snprintf(off, sizeof(off), "%.3f", double(camStart - start) / 1e7);
+        if (at != std::string::npos)
+          sidecar.insert(at, ",\n  \"webcam\": {\"file\": \"" + JsonEscape(camName) + "\", \"offset\": " + off + "}");
+      } else {
+        Log("Webcam file failed to save (the clip itself is fine)");
+      }
+    }
     if (ok) {
       std::wstring jsPath = path.substr(0, path.size() - 4) + L".json";
       if (FILE* f = _wfopen(jsPath.c_str(), L"wb")) {
@@ -691,7 +733,9 @@ std::string Recorder::Status() {
     << "\",\"manualRecording\":" << (recw_.Active() ? "true" : "false")
     << ",\"manualSec\":" << (recw_.Active() ? int((QpcNow() - manualStart_) / 10'000'000) : 0)
     << ",\"recordHotkey\":\"" << JsonEscape(s_.recordHotkey) << "\"" << ",\"matchesSaved\":" << matchesSaved_.load() << ",\"matchRecording\":" << (mw_.Active() ? "true" : "false") << ",\"clipSeconds\":" << s_.clipSeconds << ",\"micMuted\":" << (micMuted_ ? "true" : "false") << ",\"bufferOnDisk\":" << (buf_.OnDisk() ? "true" : "false") << ",\"bufferDiskError\":\"" << JsonEscape(buf_.DiskError()) << "\""
-    << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage() << [] {
+    << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage()
+    << ",\"webcam\":" << (camOn_ && cam_.Running() ? "true" : "false") << ",\"webcamName\":\"" << JsonEscape(Wide(cam_.Name()))
+    << "\",\"webcamError\":\"" << JsonEscape(Wide(s_.webcam.enabled ? cam_.Error() : std::string())) << "\"" << [] {
       double cpu = 0, ram = 0;
       ProcessLoad(cpu, ram);
       char b[96];
@@ -772,6 +816,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "devices") return ListAudioDevicesJson();
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
+    if (cmd == "cameras") return ListCamerasJson();
     if (cmd == "record") { PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0); return "{\"ok\":true}"; }
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));

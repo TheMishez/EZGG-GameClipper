@@ -75,6 +75,13 @@ struct StorageSettings {
   uint32_t deleteAfterDays = 0;  // 0 = never
 };
 
+struct WebcamSettings {
+  bool enabled = false;      // record the webcam next to every clip (off by default: privacy + camera light)
+  std::wstring device;       // symbolic link; empty = first camera
+  uint32_t height = 720;     // 480 | 720 | 1080
+  uint32_t fps = 30;
+};
+
 struct Settings {
   std::wstring hotkey = L"Alt+F10";   // save clip
   std::wstring markHotkey = L"F7";    // drop a mark on the timeline
@@ -100,6 +107,7 @@ struct Settings {
   NotifySettings notify;
   StorageSettings storage;
   SoundSettings sounds;
+  WebcamSettings webcam;
 };
 
 std::wstring AppDataDir();

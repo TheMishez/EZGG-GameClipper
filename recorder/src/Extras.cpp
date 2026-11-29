@@ -282,6 +282,22 @@ static bool IsStarred(const fs::path& mp4) {
   return p != std::string::npos && t.find("true", p) < t.find_first_of(",}", p);
 }
 
+// <clip>_cam.mp4 = the webcam recorded with <clip>.mp4
+static bool IsCamFile(const fs::path& p) {
+  const std::wstring st = p.stem().wstring();
+  return st.size() > 4 && !_wcsicmp(st.c_str() + st.size() - 4, L"_cam");
+}
+static fs::path CamPath(const fs::path& clip) {
+  fs::path c = clip;
+  c.replace_filename(clip.stem().wstring() + L"_cam.mp4");
+  return c;
+}
+static uintmax_t CamSize(const fs::path& clip) {
+  std::error_code ec;
+  auto n = fs::file_size(CamPath(clip), ec);
+  return ec ? 0 : n;
+}
+
 void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   if (!limitGB && !days) return;
   struct Item { fs::path p; uintmax_t size; fs::file_time_type t; };
@@ -290,7 +306,9 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   std::error_code ec;
   for (auto& e : fs::directory_iterator(dir, ec)) {
     if (!e.is_regular_file() || _wcsicmp(e.path().extension().c_str(), L".mp4")) continue;
+    if (IsCamFile(e.path())) continue;  // a clip's webcam file goes with its clip
     Item it{e.path(), e.file_size(ec), e.last_write_time(ec)};
+    it.size += CamSize(it.p);
     total += it.size;
     clips.push_back(it);
   }
@@ -307,6 +325,7 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
     if (fs::remove(c.p, ec)) {
       total -= c.size;
       fs::remove(js, ec);
+      fs::remove(CamPath(c.p), ec);
       Log("Storage cleanup: deleted %s", Utf8(c.p.filename().wstring()).c_str());
     }
   }
@@ -318,7 +337,7 @@ std::string StorageJson(const std::wstring& dir) {
   for (auto& e : fs::directory_iterator(dir, ec))
     if (e.is_regular_file() && !_wcsicmp(e.path().extension().c_str(), L".mp4")) {
       used += e.file_size(ec);
-      count++;
+      if (!IsCamFile(e.path())) count++;
     }
   ULARGE_INTEGER freeBytes{};
   GetDiskFreeSpaceExW(dir.c_str(), &freeBytes, nullptr, nullptr);

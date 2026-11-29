@@ -369,6 +369,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .iov-badge.moving { opacity: 1; background: rgba(255,92,108,.92); color: #fff; }
 .iov-toggle.on { border-color: var(--accent); color: var(--accent); }
 #playerHost video { width: 100%; }
+#playerHost #camPip { position: absolute; right: 14px; bottom: 5.2em; width: 22%; max-width: 280px; border-radius: 10px; border: 2px solid rgba(255,255,255,.85); box-shadow: 0 8px 24px rgba(0,0,0,.5); background: #000; pointer-events: none; }
 #playerHost .iov { bottom: 4.6em; }  /* clear the video's own controls */
 
 /* ---------- editor tabs ---------- */
