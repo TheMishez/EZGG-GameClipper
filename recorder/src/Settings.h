@@ -98,7 +98,8 @@ struct StreamerSettings {
   uint32_t cooldownSec = 30;
   uint32_t delaySec = 6;                // keep recording this long after the trigger (reactions)
   uint32_t clipSec = 30;
-  bool highlights = true;               // record the whole session, then cut the best moments
+  bool highlights = true;               // best moments of the stream, saved when you stop
+  std::wstring highlightMode = L"smart";  // smart = save candidate moments as they happen (little disk) | full = record the whole session
   uint32_t highlightCount = 10;
   bool keepRecording = false;           // keep the full session file after highlights are made
 };

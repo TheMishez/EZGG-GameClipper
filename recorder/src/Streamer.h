@@ -55,6 +55,11 @@ class StreamSignals {
   void Event(int64_t t, const std::string& type);
   // live checks, call about once a second; returns "chat" / "hype" / "loud" or ""
   std::string LiveTrigger(int64_t now, const StreamTuning& tu, bool useChat, bool useHype, bool useMic);
+  // a moment worth keeping as a highlight candidate just happened (call once a second, after LiveTrigger)
+  bool Candidate(int64_t now);
+  // how good each second of the session was (whole-session averages), smoothed like the highlight picker
+  std::vector<double> SmoothedScores() const;
+  int SecondOf(int64_t t) const { return int((t - base_) / 10'000'000); }
   // best moments, seconds from base: {peak second, score}, strongest first
   std::vector<std::pair<int, double>> Highlights(int count, int minGapSec) const;
   int64_t Base() const { return base_; }
@@ -67,7 +72,8 @@ class StreamSignals {
   std::vector<Sec> s_;
   float micAvg_ = 0.02f;   // long-term mic loudness
   float chatAvg_ = 0.2f;   // long-term chat messages per second
-  int64_t lastCur_ = -1;
+  int64_t lastCur_ = -1, lastCand_ = -1;
+  std::vector<double> RawScores() const;  // needs m_ held
 };
 
 // Score moments of any video file by its sound (for "Scan a video"): loud, sudden

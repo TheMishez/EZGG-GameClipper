@@ -10,6 +10,7 @@
 #include <dbghelp.h>
 #include <sstream>
 #include <cmath>
+#include <filesystem>
 #include <winrt/Windows.Foundation.h>
 
 #include "AudioTrack.h"
@@ -45,7 +46,9 @@ class Recorder {
  public:
   bool Start();
   void Stop();
-  void SaveClip(int seconds, const std::wstring& tag);
+  // dir set = a quiet save there (no sound, toast or library entry); done gets the saved path
+  void SaveClip(int seconds, const std::wstring& tag, const std::wstring& dir = L"",
+                std::function<void(const std::wstring&)> done = nullptr);
   void OnEvent(const std::string& type, int count, const std::wstring& map);
   void Mark();
   void ToggleMute();
@@ -101,6 +104,14 @@ class Recorder {
   std::wstring spTag_;
   std::atomic<int> highlightsMade_{0};
   std::atomic<bool> highlightsBusy_{false};
+  // "smart" highlights: candidate moments saved quietly as they happen; the best are kept at the end
+  struct Cand { std::wstring path; int sec = 0; };
+  std::wstring candDir_;
+  std::vector<Cand> cands_;
+  bool candPending_ = false;
+  int64_t candAt_ = 0, lastCand_ = 0;
+  int candSec_ = 0;
+  void AddCandidate(const std::wstring& path, int sec);
   bool deskOn_ = false, micOn_ = false, micMixed_ = false, discordOn_ = false;
   MixBus bus_, discordBus_;
   AudioTrack discord_;
@@ -399,7 +410,9 @@ static std::wstring SafeName(std::wstring s) {
   return s;
 }
 
-void Recorder::SaveClip(int seconds, const std::wstring& tag) {
+void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring& dir,
+                        std::function<void(const std::wstring&)> done) {
+  const bool quiet = !dir.empty();
   if (!running_) return;
   ClipSnapshot snap;
   if (!buf_.Snapshot(seconds, snap)) {
@@ -428,12 +441,12 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   GetLocalTime(&t);
   wchar_t name[128];
   swprintf_s(name, L"EZClip_%04d-%02d-%02d_%02d-%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-  std::wstring path = outDir_ + L"\\" + name + (tag.empty() ? L"" : L"_" + SafeName(tag)) + L".mp4";
+  std::wstring path = (quiet ? dir : outDir_) + L"\\" + name + (tag.empty() ? L"" : L"_" + SafeName(tag)) + L".mp4";
   const int64_t start = snap.start;
   const int64_t end = tracks[0].packets.empty() ? start : tracks[0].packets.back()->pts + tracks[0].packets.back()->dur;
-  const bool beep = s_.sounds.clipSaved;
+  const bool beep = s_.sounds.clipSaved && !quiet;
   const uint32_t soundVol = s_.sounds.volume;
-  const bool notify = s_.notify.clipSaved;
+  const bool notify = s_.notify.clipSaved && !quiet;
   const std::wstring notifyPos = s_.notify.position;
   const uint32_t limitGB = s_.storage.limitGB, days = s_.storage.deleteAfterDays;
 
@@ -456,8 +469,8 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
   std::string sidecar = js.str();
 
   saving_++;
-  std::thread([this, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart,
-               tracks = std::move(tracks), camTracks = std::move(camTracks)]() mutable {
+  std::thread([this, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart, quiet,
+               done = std::move(done), tracks = std::move(tracks), camTracks = std::move(camTracks)]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // low priority: muxing must never steal frames from the game
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -483,18 +496,21 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag) {
         fwrite(sidecar.data(), 1, sidecar.size(), f);
         fclose(f);
       }
-      {
-        std::lock_guard lk(clipMtx_);
-        lastClip_ = path;
-        saved_++;
+      if (!quiet) {
+        {
+          std::lock_guard lk(clipMtx_);
+          lastClip_ = path;
+          saved_++;
+        }
+        EnforceStorage(outDir_, limitGB, days);
+        MakeThumbnail(path, ThumbPath(path));  // library shows it instantly
       }
-      EnforceStorage(outDir_, limitGB, days);
-      MakeThumbnail(path, ThumbPath(path));  // library shows it instantly
+      if (done) done(path);
     }
     if (notify)
       g_toast.Show(ok ? L"Clip saved" : L"Clip failed to save", ok ? (tag.empty() ? L"EZGG Game Clipper" : tag) : L"See logs",
                    notifyPos);
-    if (beep || !ok) PlayCue(ok ? Cue::ClipSaved : Cue::ClipFailed, soundVol);
+    if (beep || (!ok && !quiet)) PlayCue(ok ? Cue::ClipSaved : Cue::ClipFailed, soundVol);
     saving_--;
     CoUninitialize();
   }).detach();
@@ -674,7 +690,21 @@ void Recorder::BeginSession() {
     lastStreamClip_ = 0;
   }
   streamOn_ = true;
+  candDir_.clear();
   if (!s_.streamer.highlights || sw_.Active()) return;
+  if (s_.streamer.highlightMode != L"full") {
+    candDir_ = outDir_ + L"\\.stream-moments";
+    CreateDirectoryW(candDir_.c_str(), nullptr);
+    SetFileAttributesW(candDir_.c_str(), FILE_ATTRIBUTE_HIDDEN);
+    std::error_code ec;  // leftovers from a session that never ended (crash, power cut)
+    for (auto& e : std::filesystem::directory_iterator(candDir_, ec)) std::filesystem::remove(e.path(), ec);
+    std::lock_guard lk(streamMtx_);
+    cands_.clear();
+    candPending_ = false;
+    lastCand_ = 0;
+    Log("Stream highlights: saving moments as they happen");
+    return;
+  }
   const std::wstring dir = outDir_ + L"\\Streams";
   CreateDirectoryW(dir.c_str(), nullptr);
   SYSTEMTIME t;
@@ -695,6 +725,56 @@ void Recorder::EndSession() {
   {
     std::lock_guard lk(streamMtx_);
     spPending_ = false;
+  }
+  if (!candDir_.empty()) {
+    for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);  // moments still being written
+    std::vector<Cand> cands;
+    {
+      std::lock_guard lk(streamMtx_);
+      cands.swap(cands_);
+      candPending_ = false;
+    }
+    const auto score = sig_.SmoothedScores();
+    std::vector<std::pair<double, Cand>> ranked;
+    for (auto& c : cands) ranked.push_back({c.sec >= 0 && c.sec < (int)score.size() ? score[c.sec] : 0.0, c});
+    std::sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    const std::wstring dir = candDir_, outDir = outDir_, notifyPos = s_.notify.position;
+    const int want = (int)s_.streamer.highlightCount;
+    candDir_.clear();
+    highlightsBusy_ = true;
+    std::thread([this, ranked = std::move(ranked), dir, outDir, notifyPos, want]() {
+      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+      auto del = [](const std::wstring& p) {
+        const std::wstring stem = p.substr(0, p.size() - 4);
+        DeleteFileW(p.c_str());
+        DeleteFileW((stem + L".json").c_str());
+        DeleteFileW((stem + L"_cam.mp4").c_str());
+      };
+      int made = 0;
+      for (auto& [sc, c] : ranked) {
+        if (made >= want || sc < 2.0) { del(c.path); continue; }
+        // into the library: EZClip_<time>_Stream_moment.mp4 -> EZClip_<time>_Stream_highlight.mp4
+        std::wstring name = c.path.substr(c.path.find_last_of(L'\\') + 1);
+        if (auto p = name.find(L"_Stream_moment"); p != std::wstring::npos) name.replace(p, 14, L"_Stream_highlight");
+        const std::wstring to = outDir + L"\\" + name, fromStem = c.path.substr(0, c.path.size() - 4), toStem = to.substr(0, to.size() - 4);
+        if (MoveFileExW(c.path.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) {
+          MoveFileExW((fromStem + L".json").c_str(), (toStem + L".json").c_str(), MOVEFILE_COPY_ALLOWED);
+          MoveFileExW((fromStem + L"_cam.mp4").c_str(), (toStem + L"_cam.mp4").c_str(), MOVEFILE_COPY_ALLOWED);
+          MakeThumbnail(to, ThumbPath(to));
+          made++;
+        } else {
+          del(c.path);
+        }
+      }
+      RemoveDirectoryW(dir.c_str());
+      Log("Stream over: kept %d of %zu moments as highlights", made, ranked.size());
+      highlightsMade_ += made;
+      highlightsBusy_ = false;
+      if (made) g_toast.Show(L"Stream highlights ready", std::to_wstring(made) + L" clips in your library", notifyPos);
+      CoUninitialize();
+    }).detach();
+    return;
   }
   if (!sw_.Active()) return;
   const int64_t fileBase = sw_.Base(), sigBase = sig_.Base();
@@ -727,6 +807,33 @@ void Recorder::EndSession() {
     if (made) g_toast.Show(L"Stream highlights ready", std::to_wstring(made) + L" clips in your library", notifyPos);
     CoUninitialize();
   }).detach();
+}
+
+// keeps the pool of candidate moments small: past the cap, the weakest one so far is deleted
+void Recorder::AddCandidate(const std::wstring& path, int sec) {
+  std::wstring drop;
+  {
+    std::lock_guard lk(streamMtx_);
+    if (candDir_.empty()) {  // the session already ended
+      drop = path;
+    } else {
+      cands_.push_back({path, sec});
+      const size_t cap = std::max<size_t>(12, size_t(s_.streamer.highlightCount) * 3);
+      if (cands_.size() > cap) {
+        const auto score = sig_.SmoothedScores();
+        auto at = [&](int s) { return s >= 0 && s < (int)score.size() ? score[s] : 0.0; };
+        auto worst = std::min_element(cands_.begin(), cands_.end(), [&](const Cand& a, const Cand& b) { return at(a.sec) < at(b.sec); });
+        drop = worst->path;
+        cands_.erase(worst);
+      }
+    }
+  }
+  if (!drop.empty()) {
+    const std::wstring stem = drop.substr(0, drop.size() - 4);
+    DeleteFileW(drop.c_str());
+    DeleteFileW((stem + L".json").c_str());
+    DeleteFileW((stem + L"_cam.mp4").c_str());
+  }
 }
 
 // "Scan a video": find the loud, sudden moments in any video (an OBS recording, a downloaded VOD) and cut them
@@ -975,12 +1082,30 @@ void Recorder::Tick() {
   if (streamOn_ && running_) {
     const int64_t now = QpcNow();
     const auto& st = s_.streamer;
-    if (st.liveClips) {
+    {
       StreamTuning tu;
       tu.chatSens = (int)st.chatSens;
       tu.micSens = (int)st.micSens;
       const std::string trig = sig_.LiveTrigger(now, tu, st.chatSpikes && chat_.Connected(), st.hypeWords && chat_.Connected(), st.micSpikes && micOn_);
-      if (!trig.empty()) QueueStreamClip(Wide(trig), now);
+      if (!trig.empty() && st.liveClips) QueueStreamClip(Wide(trig), now);
+    }
+    // smart highlights: keep a short clip of anything that might be a highlight
+    if (!candDir_.empty()) {
+      bool saveNow = false;
+      int sec = 0;
+      {
+        std::lock_guard lk(streamMtx_);
+        if (!candPending_ && sig_.Candidate(now) && now - lastCand_ >= 20 * 10'000'000LL) {
+          candPending_ = true;
+          candAt_ = now + 8 * 10'000'000LL;  // reactions come a few seconds later
+          candSec_ = sig_.SecondOf(now);
+          lastCand_ = now;
+        }
+        if (candPending_ && now >= candAt_) { candPending_ = false; saveNow = true; sec = candSec_; }
+      }
+      if (saveNow)
+        SaveClip(std::min(28, (int)s_.bufferSeconds), L"Stream_moment", candDir_,
+                 [this, sec](const std::wstring& path) { AddCandidate(path, sec); });
     }
     std::wstring tag;
     {

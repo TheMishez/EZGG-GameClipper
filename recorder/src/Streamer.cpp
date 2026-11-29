@@ -243,13 +243,43 @@ static void MeanStd(const std::vector<double>& v, double& mean, double& sd) {
   sd = v.size() > 1 ? std::sqrt(acc / (v.size() - 1)) : 0;
 }
 
+bool StreamSignals::Candidate(int64_t now) {
+  std::lock_guard lk(m_);
+  const int64_t cur = (now - base_) / 10'000'000 - 1;
+  if (cur < 6 || cur == lastCand_ || (size_t)cur >= s_.size()) return false;
+  lastCand_ = cur;
+  const auto& c = s_[size_t(cur)];
+  if (c.kills > 0 || c.other > 0 || c.cmd > 0) return true;
+  float c5 = 0, h5 = 0;
+  for (int64_t i = cur - 4; i <= cur; ++i) { c5 += s_[size_t(i)].chat; h5 += s_[size_t(i)].hype; }
+  // a lower bar than live clips: these are only candidates, the best ones win at the end
+  if (c5 >= std::max(4.f, chatAvg_ * 5 * 2.2f) || h5 >= 3) return true;
+  return c.mic >= 0.16f && s_[size_t(cur - 1)].mic >= 0.12f && c.mic >= micAvg_ * 3.2f;
+}
+
+std::vector<double> StreamSignals::SmoothedScores() const {
+  std::lock_guard lk(m_);
+  const auto raw = RawScores();
+  const int n = (int)raw.size();
+  std::vector<double> sm(n, 0);
+  for (int i = 0; i < n; ++i)
+    for (int j = std::max(0, i - 2); j <= std::min(n - 1, i + 6); ++j) sm[i] += raw[j];
+  return sm;
+}
+
 std::vector<std::pair<int, double>> StreamSignals::Highlights(int count, int minGapSec) const {
-  std::vector<Sec> s;
+  std::vector<double> score;
   {
     std::lock_guard lk(m_);
-    s = s_;
+    if (s_.size() < 30) return {};
+    score = RawScores();
   }
-  if (s.size() < 30) return {};
+  return PickPeaks(score, count, minGapSec, 4.0);
+}
+
+std::vector<double> StreamSignals::RawScores() const {
+  const auto& s = s_;
+  if (s.empty()) return {};
   std::vector<double> chat(s.size()), mic(s.size());
   for (size_t i = 0; i < s.size(); ++i) { chat[i] = s[i].chat; mic[i] = s[i].mic; }
   double cm, csd, mm, msd;
@@ -261,7 +291,7 @@ std::vector<std::pair<int, double>> StreamSignals::Highlights(int count, int min
     const double zm = msd > 0 ? std::max(0.0, (mic[i] - mm) / msd) : 0;
     score[i] = 1.0 * zc + 0.6 * s[i].hype + 0.8 * zm + 2.5 * s[i].kills + 1.0 * s[i].other + 5.0 * s[i].cmd;
   }
-  return PickPeaks(score, count, minGapSec, 4.0);
+  return score;
 }
 
 std::vector<std::pair<int, double>> PickPeaks(const std::vector<double>& score, int count, int minGapSec, double minScore) {

@@ -421,12 +421,15 @@ const PAGES = [
         { k: "streamer.clipSec", type: "select", label: "Clip length", show: () => get("streamer.liveClips"),
           options: [[20, "20 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"]] },
       ] },
-      { title: "Highlights after the stream", show: () => get("streamer.enabled"), desc: "Records your whole session, then picks the moments where chat, your voice and the game went off, and saves them as clips when you close the game.", rows: [
-        { k: "streamer.highlights", type: "toggle", label: "Make highlights", desc: () => get("streamer.highlights")
-          ? `Uses about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour of disk space while you stream.` + (status?.highlightsBusy ? " · Making highlights now…" : "") : "Off." },
+      { title: "Highlights after the stream", show: () => get("streamer.enabled"), desc: "When you close the game, the moments where chat, your voice and the game went off the most are saved as clips.", rows: [
+        { k: "streamer.highlights", type: "toggle", label: "Make highlights", desc: () => !get("streamer.highlights") ? "Off." : status?.highlightsBusy ? "Making highlights now…" : "On." },
+        { k: "streamer.highlightMode", type: "radio", show: () => get("streamer.highlights"), options: [
+          ["smart", "Save moments as they happen (recommended)", () => `Keeps a short clip of every moment that could be a highlight, about ${Math.round(get("video.bitrateKbps") * 28 / 8 / 1000)} MB each, and never more than ${Math.max(12, get("streamer.highlightCount") * 3)} at once. At the end the best ones go to your library and the rest are deleted. No full recording, so it needs very little space.`],
+          ["full", "Record the whole stream", () => `Most accurate: the whole session is recorded, then the best moments are cut out. Uses about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour while you stream.`],
+        ] },
         { k: "streamer.highlightCount", type: "select", label: "How many", show: () => get("streamer.highlights"),
           options: [[5, "Top 5"], [10, "Top 10"], [20, "Top 20"]] },
-        { k: "streamer.keepRecording", type: "toggle", label: "Keep the full recording", show: () => get("streamer.highlights"),
+        { k: "streamer.keepRecording", type: "toggle", label: "Keep the full recording", show: () => get("streamer.highlights") && get("streamer.highlightMode") === "full",
           desc: "Off: deleted once the highlights are saved. On: kept in the Streams folder next to your clips." },
       ] },
       { title: "Scan a video", desc: "Already have a stream or an OBS recording? Pick it and the clipper finds the loudest, most sudden moments and saves them as clips.", rows: [
@@ -903,7 +906,7 @@ function control(r) {
           $$(".opt", box).forEach((o) => o.classList.remove("on"));
           e.currentTarget.classList.add("on");
           commit(val);
-        } }, h("div", { class: "r" }), h("div", {}, h("b", {}, l), h("span", {}, d))));
+        } }, h("div", { class: "r" }), h("div", {}, h("b", {}, l), h("span", {}, valOf(d)))));
       return box;
     }
     case "button":
@@ -1632,7 +1635,7 @@ function subtitleSettings() {
 const WHATS_NEW = [
   ["0.1.93", [
     "Streamer mode (Settings → Streaming): clips when chat types !clip, goes crazy or spams hype words, or when you shout or laugh",
-    "Stream highlights: records your whole session and saves the best moments as clips when you close the game",
+    "Stream highlights: the best moments of your stream are saved as clips when you close the game. It saves moments as they happen, so it needs very little disk space (or record the whole stream, your choice)",
     "Scan a video: pick any stream or OBS recording and get its best moments as clips",
     "New “Stream clips” filter in the library",
   ]],
