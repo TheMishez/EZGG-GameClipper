@@ -21,7 +21,7 @@ fn settings_path() -> PathBuf {
 
 /// Must match the defaults in recorder/src/Settings.h
 fn default_settings() -> Value {
-    json!({
+    let mut v = json!({
         "preset": "high",
         "hotkey": "Alt+F10",
         "markHotkey": "F7",
@@ -68,15 +68,17 @@ fn default_settings() -> Value {
         "replayStorage": "ram",
         "replayDiskDir": "",
         "export": { "render": "auto" },
-        "webcam": { "enabled": false, "device": "", "height": 720, "fps": 30 },
-        "streamer": {
-            "enabled": false, "channel": "", "liveClips": true, "command": "!clip", "commandWho": "everyone",
-            "chatSpikes": true, "hypeWords": true,
-            "words": "W,LUL,LOL,LMAO,KEKW,OMEGALUL,POG,POGGERS,POGCHAMP,CLIP,CLIP IT,HOLY,WTF,NO WAY,INSANE",
-            "chatSens": 2, "micSpikes": false, "micSens": 2, "cooldownSec": 30, "delaySec": 6, "clipSec": 30,
-            "highlights": true, "highlightCount": 10, "keepRecording": false
-        }
-    })
+        "webcam": { "enabled": false, "device": "", "height": 720, "fps": 30 }
+    });
+    // separate so the json! macro stays under the compiler's recursion limit
+    v["streamer"] = json!({
+        "enabled": false, "channel": "", "liveClips": true, "command": "!clip", "commandWho": "everyone",
+        "chatSpikes": true, "hypeWords": true,
+        "words": "W,LUL,LOL,LMAO,KEKW,OMEGALUL,POG,POGGERS,POGCHAMP,CLIP,CLIP IT,HOLY,WTF,NO WAY,INSANE",
+        "chatSens": 2, "micSpikes": false, "micSens": 2, "cooldownSec": 30, "delaySec": 6, "clipSec": 30,
+        "highlights": true, "highlightCount": 10, "keepRecording": false
+    });
+    v
 }
 
 fn merge(base: &mut Value, over: &Value) {
