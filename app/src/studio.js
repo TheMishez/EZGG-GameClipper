@@ -1711,8 +1711,11 @@ const ST_LOOKS = [
 const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FX0 = { blur: 0, sharpen: 0, vignette: 0, shake: 0, glow: 0, chroma: 0, flash: false, punch: false };
 function stClipDefaults(c) {
-  c.color = { ...ST_GRADE0, ...(c.color || {}) };
-  c.fx = { ...ST_FX0, ...(c.fx || {}) };
+  // fill in missing settings IN PLACE: the inspector holds references to these objects
+  c.color ??= {};
+  for (const [k, v] of Object.entries(ST_GRADE0)) if (c.color[k] === undefined) c.color[k] = v;
+  c.fx ??= {};
+  for (const [k, v] of Object.entries(ST_FX0)) if (c.fx[k] === undefined) c.fx[k] = v;
   if (!c.kills) c.kills = (clips.find((x) => x.path === c.src)?.events || []).filter((e) => e.type === "kill").map((e) => e.t);
   return c;
 }
