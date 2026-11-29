@@ -707,3 +707,17 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .libstore-bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width .4s; }
 .libstore-bar i.warn { background: #ff9a1f; }
 .libstore-bar i.full { background: var(--danger); }
+/* typeable slider values */
+.st-insp .ed-slider { grid-template-columns: 84px minmax(0, 1fr) 62px; }
+.st-insp .ed-slider input.val { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid transparent; border-radius: 5px; color: var(--text); font: 12px inherit; text-align: right; padding: 3px 5px; min-width: 0; }
+.st-insp .ed-slider input.val:hover { border-color: var(--line); background: var(--panel2); }
+.st-insp .ed-slider input.val:focus { outline: none; border-color: var(--accent); background: var(--panel2); text-align: left; }
+/* music volume line on the timeline */
+.st-volline { position: absolute; left: 0; right: 0; height: 9px; margin-top: -4px; cursor: ns-resize; z-index: 3; }
+.st-volline::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 2px; background: #fff; opacity: .75; box-shadow: 0 0 3px #000; }
+.st-volline:hover::before { opacity: 1; height: 3px; background: var(--accent); }
+.st-voltip { position: fixed; z-index: 9999; background: #111; border: 1px solid var(--accent); color: var(--accent); font: 700 12px inherit; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+/* FX section guide */
+.st-fxhint { background: rgba(176, 76, 255, .1); border: 1px solid rgba(176, 76, 255, .45); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 12.5px; }
+.st-fxhint ol { margin: 6px 0 6px 18px; padding: 0; display: grid; gap: 4px; }
+.st-fxbtn { display: inline-block; background: var(--panel2); border: 1px solid #555; border-radius: 6px; padding: 0 6px; font-weight: 700; white-space: nowrap; }

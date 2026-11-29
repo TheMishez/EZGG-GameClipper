@@ -426,12 +426,30 @@ function stSelItem() {
   const arr = s.kind === "clip" || s.kind === "trans" ? st.clips : s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music;
   return arr.find((x) => x.id === s.id) || null;
 }
+// a slider plus a value you can click and type into (e.g. "35", "-20", "1.5")
 function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
-  const out = h("span", { class: "val" }, fmt(get()));
-  return h("div", { class: "ed-slider" }, h("span", {}, label),
-    h("input", { type: "range", min, max, step, value: get(),
-      onpointerdown: stPush, onkeydown: stPush,
-      oninput: (e) => { put(Number(e.target.value)); out.textContent = fmt(Number(e.target.value)); stDrawTimeline(); stPaint(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } }), out);
+  const num = (t) => { const m = String(t).match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : NaN; };
+  // how the shown number relates to the stored value (percent shown as 0-100, seconds as-is, ...)
+  const ref = Math.abs(max) >= Math.abs(min) ? max : min;
+  const k = ref ? Math.abs(num(fmt(ref)) / ref) || 1 : 1;
+  const neg = /^(cool|green|left|up)\b/i;
+  const range = h("input", { type: "range", min, max, step, value: get(),
+    onpointerdown: stPush, onkeydown: stPush,
+    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stDrawTimeline(); stPaint(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } });
+  const commit = () => {
+    let n = num(out.value);
+    if (isNaN(n)) { out.value = fmt(get()); return; }
+    if (neg.test(out.value.trim()) && n > 0 && min < 0) n = -n;
+    const v = clamp(Math.round((n / k) * 10000) / 10000, min, max);  // typed values aren't snapped to the slider steps
+    const fixed = +v.toFixed(6);
+    if (fixed !== get()) { stPush(); put(fixed); stChanged(true); }
+    range.value = fixed; out.value = fmt(fixed);
+  };
+  const out = h("input", { class: "val", type: "text", value: fmt(get()), title: "Click to type a value",
+    onfocus: (e) => e.target.select(),
+    onkeydown: (e) => { e.stopPropagation(); if (e.key === "Enter") { commit(); e.target.blur(); } if (e.key === "Escape") { out.value = fmt(get()); e.target.blur(); } },
+    onchange: commit });
+  return h("div", { class: "ed-slider" }, h("span", {}, label), range, out);
 }
 function stSegBtns(opts, cur, on) {
   return h("div", { class: "seg wide" }, opts.map(([v, l]) => h("button", { class: String(cur) === String(v) ? "on" : "", onclick: () => { stPush(); on(v); stChanged(true); } }, l)));
@@ -1203,6 +1221,8 @@ function stDrawTimeline() {
       const w = m.dur * pps;
       const b = block("music", m, m.at, m.dur, h("div", { class: "st-bbody" }, h("span", {}, (tk === "sfx" ? "🔊 " : "♪ ") + m.name), h("small", {}, m.vol + "%")));
       b.prepend(stWave(m.src, 0, w, 34, (x) => m.from + x / pps, color));
+      // volume line: drag it up / down (top = 200%, middle = 100%), double-click for 100%
+      b.append(h("div", { class: "st-volline", "data-vol": m.id, title: `Volume ${m.vol}% · drag up or down, double-click for 100%`, style: `top:${(1 - m.vol / 200) * 100}%` }));
       return b;
     }), bus, "t-" + tk));
 
@@ -1446,6 +1466,25 @@ function stSetupTimelineInput() {
     // mute / solo buttons in the track headers
     const ms = e.target.closest(".st-ms");
     if (ms) { stPush(); const b = st.mix[ms.dataset.bus]; b[ms.dataset.ms] = !b[ms.dataset.ms]; stChanged(true); return; }
+    const vl = e.target.closest(".st-volline");
+    if (vl) {
+      e.preventDefault(); e.stopPropagation();
+      const m = st.music.find((x) => x.id === vl.dataset.vol);
+      if (!m) return;
+      if (e.detail >= 2) { stPush(); m.vol = 100; stChanged(true); return; }
+      stPush();
+      const box = vl.parentElement.getBoundingClientRect(), y0 = e.clientY, v0 = m.vol;
+      const mv = (ev) => {
+        m.vol = clamp(Math.round((v0 - ((ev.clientY - y0) / Math.max(10, box.height)) * 200) / 5) * 5, 0, 200);
+        stDrawTimeline(); stPaint();
+        const tip = $("#stVolTip") || document.body.appendChild(h("div", { id: "stVolTip", class: "st-voltip" }));
+        tip.textContent = m.vol + "%";
+        Object.assign(tip.style, { left: ev.clientX + 12 + "px", top: ev.clientY - 28 + "px" });
+      };
+      window.addEventListener("pointermove", mv);
+      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true });
+      return;
+    }
     const fl = e.target.closest(".st-flag");
     if (fl) {
       e.preventDefault();
@@ -2393,11 +2432,12 @@ const ST_FX_GROUPS = {
 };
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
+const ST_TAB_EXTRA = { "st-fxhint": "fx", "st-fxfoot": "fx" };
 const ST_TAB_OF = { Speed: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
-  const tabOf = (el) => el.classList.contains("st-fxfoot") ? "fx" : ST_TAB_OF[el.querySelector(":scope > h3")?.textContent] || null;
+  const tabOf = (el) => Object.entries(ST_TAB_EXTRA).find(([c]) => el.classList.contains(c))?.[1] || ST_TAB_OF[el.querySelector(":scope > h3")?.textContent] || null;
   const apply = () => {
     for (const el of panels) { const t = tabOf(el); if (t) el.classList.toggle("hidden", t !== stUi.clipTab); }
     bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.t === stUi.clipTab));
@@ -2414,6 +2454,13 @@ function stFxPanel(c) {
   const sl = ([label, key]) => stSlider(label, 0, 1, 0.02, () => f[key], (v) => (f[key] = v), (v) => Math.round(v * 100));
   const chk = (key, label) => h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f[key], onchange: (e) => { stPush(); f[key] = e.target.checked; stChanged(true); } }), h("span", {}, label));
   return [
+    h("div", { class: "st-fxhint" },
+      h("b", {}, "Only want an effect for part of the video?"),
+      h("ol", {},
+        h("li", {}, "Put the playhead where it should start."),
+        h("li", {}, "Click ", h("span", { class: "st-fxbtn" }, "✦ FX A→B"), " under the preview. A purple block appears on the FX 1 track."),
+        h("li", {}, "Drag its ends to set where it starts and stops, then pick effects for it on the right.")),
+      h("small", { class: "muted" }, "The sliders below change this whole clip.")),
     panel("Look", ...ST_FX_GROUPS.Look.map(sl), stPopHue(f)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(sl),
       h("span", { class: "muted small" }, "Mirror / flip"),
