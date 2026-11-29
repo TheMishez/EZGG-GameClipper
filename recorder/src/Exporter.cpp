@@ -3,6 +3,7 @@
 #include <propvarutil.h>
 #include <algorithm>
 #include <climits>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <tuple>
@@ -31,8 +32,12 @@ struct Segment {
   COLORREF fadeColor = RGB(0, 0, 0);
   double zoom = 1, panX = -1, panY = 0.5;  // panX < 0 = use the global cropX
   double bright = 1, contrast = 1, sat = 1;
+  std::vector<std::pair<double, double>> ramp;  // speed keyframes: (source seconds, speed)
+  std::string trType;                           // transition into the NEXT segment ("" = cut)
+  double trDur = 0;
+  std::string trEase = "inout";
   bool Plain() const {
-    return vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && bright == 1 &&
+    return ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && bright == 1 &&
            contrast == 1 && sat == 1;
   }
 };
@@ -69,6 +74,8 @@ struct Spec {
   std::string fill = "crop";   // crop | fit | blur  (how the source fills the canvas)
   std::vector<Title> titles;
   std::vector<AudioItem> audio;
+  double fadeStart = 0, fadeEnd = 0;  // whole-video fade from / to black (video + all audio)
+  bool fadeMusic = true;
 };
 
 // key/mouse timeline from a clip's sidecar json (same data the app's overlay uses)
@@ -149,6 +156,20 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.bright = std::clamp(Num(so, L"brightness", 1), 0.0, 3.0);
       g.contrast = std::clamp(Num(so, L"contrast", 1), 0.0, 3.0);
       g.sat = std::clamp(Num(so, L"saturation", 1), 0.0, 3.0);
+      if (so.HasKey(L"ramp") && so.GetNamedValue(L"ramp").ValueType() == JsonValueType::Array)
+        for (auto kv : so.GetNamedArray(L"ramp")) {
+          if (kv.ValueType() != JsonValueType::Array) continue;
+          auto a = kv.as<JsonArray>();
+          if (a.Size() >= 2) g.ramp.push_back({a.GetNumberAt(0), std::clamp(a.GetNumberAt(1), 0.1, 8.0)});
+        }
+      std::sort(g.ramp.begin(), g.ramp.end());
+      if (so.HasKey(L"transition") && so.GetNamedValue(L"transition").ValueType() == JsonValueType::Object) {
+        auto t = so.GetNamedObject(L"transition");
+        g.trType = Utf8(Str(t, L"type"));
+        g.trDur = std::clamp(Num(t, L"dur", 0.5), 0.0, 5.0);
+        g.trEase = Utf8(Str(t, L"ease"));
+        if (g.trDur < 0.04) g.trType.clear();
+      }
       if (!g.src.empty() && g.end > g.start + 0.05) s.segs.push_back(g);
     }
   }
@@ -202,6 +223,9 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       a.fadeOut = std::clamp(Num(ao, L"fadeOut", 0), 0.0, 30.0);
       if (!a.src.empty() && a.dur > 0.05) s.audio.push_back(a);
     }
+  s.fadeStart = std::clamp(Num(o, L"fadeStart", 0), 0.0, 10.0);
+  s.fadeEnd = std::clamp(Num(o, L"fadeEnd", 0), 0.0, 10.0);
+  s.fadeMusic = !(o.HasKey(L"fadeMusic") && o.GetNamedValue(L"fadeMusic").ValueType() == JsonValueType::Boolean && !o.GetNamedBoolean(L"fadeMusic"));
   s.inputs = o.HasKey(L"inputs") && o.GetNamedValue(L"inputs").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"inputs");
   s.exact = o.HasKey(L"exact") && o.GetNamedValue(L"exact").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"exact");
   if (s.out.empty() || s.segs.empty()) { err = "nothing to export"; return false; }
@@ -211,7 +235,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
-  if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty()) return false;
+  if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -232,7 +256,7 @@ com_ptr<IMFMediaType> PcmType() {
   return t;
 }
 
-com_ptr<IMFSourceReader> OpenDecoder(const std::wstring& path, std::vector<DWORD>& audioStreams) {
+com_ptr<IMFSourceReader> OpenDecoder(const std::wstring& path, std::vector<DWORD>& audioStreams, bool withAudio = true) {
   com_ptr<IMFAttributes> a;
   MFCreateAttributes(a.put(), 2);
   a->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);  // decode -> RGB32
@@ -259,6 +283,7 @@ com_ptr<IMFSourceReader> OpenDecoder(const std::wstring& path, std::vector<DWORD
     GUID major{};
     nt->GetGUID(MF_MT_MAJOR_TYPE, &major);
     if (major != MFMediaType_Audio) continue;
+    if (!withAudio) { audioStreams.push_back(s); continue; }  // just list them
     auto pcm = PcmType();
     if (SUCCEEDED(r->SetCurrentMediaType(s, nullptr, pcm.get()))) {
       r->SetStreamSelection(s, TRUE);
@@ -275,22 +300,24 @@ struct AudioIn {
   bool eof = false;
   std::vector<float> buf;  // stereo, native rate
   int64_t base = -1;       // native frame index of buf[0]
+  DWORD stream = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
 
-  bool Open(const std::wstring& path, double from) {
+  bool Open(const std::wstring& path, double from, DWORD streamIndex = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM) {
+    stream = streamIndex;
     com_ptr<IMFAttributes> a;
     MFCreateAttributes(a.put(), 1);
     a->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
     if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), a.get(), r.put()))) return false;
     r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-    r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+    r->SetStreamSelection(stream, TRUE);
     com_ptr<IMFMediaType> t;
     MFCreateMediaType(t.put());
     t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
     t->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
     t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-    if (FAILED(r->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, t.get()))) return false;
+    if (FAILED(r->SetCurrentMediaType(stream, nullptr, t.get()))) return false;
     com_ptr<IMFMediaType> cur;
-    r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, cur.put());
+    r->GetCurrentMediaType(stream, cur.put());
     rate = MFGetAttributeUINT32(cur.get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
     ch = std::max<UINT32>(1, MFGetAttributeUINT32(cur.get(), MF_MT_AUDIO_NUM_CHANNELS, 2));
     PROPVARIANT pv;
@@ -305,7 +332,7 @@ struct AudioIn {
       DWORD si = 0, flags = 0;
       LONGLONG ts = 0;
       com_ptr<IMFSample> smp;
-      if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &si, &flags, &ts, smp.put())) ||
+      if (FAILED(r->ReadSample(stream, 0, &si, &flags, &ts, smp.put())) ||
           (flags & MF_SOURCE_READERF_ENDOFSTREAM)) { eof = true; break; }
       if (!smp) continue;
       com_ptr<IMFMediaBuffer> b;
@@ -345,30 +372,133 @@ struct AudioIn {
   }
 };
 
+// pulls decoded video frames by source time, reading forward only
+struct VSource {
+  com_ptr<IMFSourceReader> r;
+  UINT32 w = 0, h = 0;
+  com_ptr<IMFSample> cur, nxt;
+  LONGLONG curTs = -1, nxtTs = -1;
+  bool eof = false;
+  std::vector<DWORD> audio;  // native audio stream indices
+
+  bool Open(const std::wstring& path, double from) {
+    r = OpenDecoder(path, audio, false);
+    if (!r) return false;
+    com_ptr<IMFMediaType> ct;
+    r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
+    MFGetAttributeSize(ct.get(), MF_MT_FRAME_SIZE, &w, &h);
+    PROPVARIANT pv;
+    InitPropVariantFromInt64(int64_t(from * 1e7), &pv);
+    r->SetCurrentPosition(GUID_NULL, pv);
+    PropVariantClear(&pv);
+    return w && h;
+  }
+  bool ReadNext() {
+    for (;;) {
+      DWORD si = 0, flags = 0;
+      LONGLONG ts = 0;
+      com_ptr<IMFSample> smp;
+      if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &flags, &ts, smp.put())) ||
+          (flags & MF_SOURCE_READERF_ENDOFSTREAM)) { eof = true; return false; }
+      if (!smp) continue;
+      nxt = smp;
+      nxtTs = ts;
+      return true;
+    }
+  }
+  // newest frame at or before ts (the first frame if ts is before it)
+  IMFSample* At(LONGLONG ts) {
+    if (!nxt && !eof) ReadNext();
+    while (nxt && nxtTs <= ts) {
+      cur = nxt;
+      curTs = nxtTs;
+      nxt = nullptr;
+      if (!ReadNext()) break;
+    }
+    return cur ? cur.get() : nxt.get();
+  }
+};
+
+// output time <-> source time for a segment with constant speed or speed keyframes
+struct TimeMap {
+  double start = 0, end = 0, speed = 1, dur = 0;
+  std::vector<std::pair<double, double>> keys;
+  static constexpr double h = 1.0 / 480;
+  std::vector<double> outAt;  // output seconds at start + i*h
+  double V(double src) const {
+    if (keys.empty()) return speed;
+    if (src <= keys.front().first) return keys.front().second;
+    if (src >= keys.back().first) return keys.back().second;
+    auto it = std::upper_bound(keys.begin(), keys.end(), src, [](double v, const auto& k) { return v < k.first; });
+    auto a = *std::prev(it), b = *it;
+    const double f = (src - a.first) / std::max(1e-9, b.first - a.first);
+    return a.second + (b.second - a.second) * f;
+  }
+  void Build() {
+    if (keys.empty()) { dur = (end - start) / speed; return; }
+    const size_t n = size_t(std::ceil((end - start) / h)) + 1;
+    outAt.assign(n + 1, 0);
+    for (size_t i = 0; i < n; ++i) {
+      const double s0 = start + i * h, s1 = std::min(end, s0 + h);
+      outAt[i + 1] = outAt[i] + std::max(0.0, s1 - s0) / V((s0 + s1) / 2);
+    }
+    dur = outAt.back();
+  }
+  double Src(double o) const {
+    if (keys.empty()) return std::min(end, start + o * speed);
+    if (o <= 0) return start;
+    if (o >= dur) return end;
+    auto it = std::upper_bound(outAt.begin(), outAt.end(), o);
+    const size_t i = size_t(it - outAt.begin()) - 1;
+    const double f = (o - outAt[i]) / std::max(1e-12, outAt[i + 1] - outAt[i]);
+    return std::min(end, start + (i + f) * h);
+  }
+};
+
+double Ease(double p, const std::string& e) {
+  p = std::clamp(p, 0.0, 1.0);
+  if (e == "linear") return p;
+  if (e == "in") return p * p;
+  if (e == "out") return 1 - (1 - p) * (1 - p);
+  return p * p * (3 - 2 * p);  // in-out
+}
+
 struct Painter {
   int ow = 0, oh = 0;
-  HDC dc = nullptr;
-  HBITMAP bmp = nullptr;
-  HGDIOBJ oldBmp = nullptr;
-  uint8_t* bits = nullptr;
+  struct Surf {
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old = nullptr;
+    uint8_t* bits = nullptr;
+  } surf[3];
+  HDC dc = nullptr;         // current surface
+  uint8_t* bits = nullptr;  // current surface pixels (BGRA, top-down)
   HFONT font = nullptr;
   std::vector<uint8_t> tmp;
 
+  void Use(int i) {
+    GdiFlush();
+    dc = surf[i].dc;
+    bits = surf[i].bits;
+  }
   bool Init(int w, int h, const std::wstring& text, double textSize) {
     ow = w;
     oh = h;
-    dc = CreateCompatibleDC(nullptr);
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -h;  // top-down
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0);
-    if (!bmp) return false;
-    oldBmp = SelectObject(dc, bmp);
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, nullptr);
+    for (auto& sf : surf) {
+      sf.dc = CreateCompatibleDC(nullptr);
+      BITMAPINFO bi{};
+      bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+      bi.bmiHeader.biWidth = w;
+      bi.bmiHeader.biHeight = -h;  // top-down
+      bi.bmiHeader.biPlanes = 1;
+      bi.bmiHeader.biBitCount = 32;
+      sf.bmp = CreateDIBSection(sf.dc, &bi, DIB_RGB_COLORS, (void**)&sf.bits, nullptr, 0);
+      if (!sf.bmp) return false;
+      sf.old = SelectObject(sf.dc, sf.bmp);
+      SetStretchBltMode(sf.dc, HALFTONE);
+      SetBrushOrgEx(sf.dc, 0, 0, nullptr);
+    }
+    Use(0);
     if (!text.empty())
       font = CreateFontW(-int(h * textSize / 100), 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                          ANTIALIASED_QUALITY, 0, L"Segoe UI");
@@ -377,9 +507,108 @@ struct Painter {
   ~Painter() {
     for (auto& [k, f] : fonts) if (f) DeleteObject(f);
     if (font) DeleteObject(font);
-    if (dc && oldBmp) SelectObject(dc, oldBmp);
-    if (bmp) DeleteObject(bmp);
-    if (dc) DeleteDC(dc);
+    for (auto& sf : surf) {
+      if (sf.dc && sf.old) SelectObject(sf.dc, sf.old);
+      if (sf.bmp) DeleteObject(sf.bmp);
+      if (sf.dc) DeleteDC(sf.dc);
+    }
+  }
+
+  void Clear() { GdiFlush(); memset(bits, 0, size_t(ow) * oh * 4); }
+
+  // transition: blend surface 1 (outgoing) and 2 (incoming) into surface 0. p = eased progress 0..1
+  void Composite(const std::string& type, double p) {
+    GdiFlush();
+    const uint8_t* A = surf[1].bits;
+    const uint8_t* B = surf[2].bits;
+    uint8_t* O = surf[0].bits;
+    const size_t px = size_t(ow) * oh, row = size_t(ow) * 4;
+    auto lerp = [&](const uint8_t* x, const uint8_t* y, int a256, uint8_t* o, size_t n) {
+      for (size_t i = 0; i < n * 4; ++i) o[i] = uint8_t(x[i] + (((int(y[i]) - x[i]) * a256) >> 8));
+    };
+    auto dir = [&](const char* d) { return type.size() >= strlen(d) && type.compare(type.size() - strlen(d), strlen(d), d) == 0; };
+    const bool L = dir("_left"), R = dir("_right"), U = dir("_up"), D = dir("_down");
+    if (type.rfind("dip", 0) == 0) {
+      const uint8_t c = type == "dip_white" ? 255 : 0;
+      std::vector<uint8_t> col(row, c);
+      for (int y = 0; y < oh; ++y) {
+        const size_t o = size_t(y) * row;
+        if (p < 0.5) lerp(A + o, col.data(), int(p * 2 * 256), O + o, ow);
+        else lerp(col.data(), B + o, int((p - 0.5) * 2 * 256), O + o, ow);
+      }
+    } else if (type.rfind("push", 0) == 0 || type.rfind("whip", 0) == 0 || type.rfind("slide", 0) == 0) {
+      // push / whip: both move; slide: B moves over a still A
+      const bool slide = type.rfind("slide", 0) == 0;
+      if (L || R) {
+        const int off = int(p * ow);
+        for (int y = 0; y < oh; ++y) {
+          const size_t o = size_t(y) * row;
+          // L: content moves left, B enters from the right
+          for (int x = 0; x < ow; ++x) {
+            const int sx = L ? x + off : x - off;  // position in the A+B strip
+            const uint8_t* src;
+            if (L) src = sx < ow ? (slide ? A + o + size_t(x) * 4 : A + o + size_t(sx) * 4) : B + o + size_t(sx - ow) * 4;
+            else src = sx >= 0 ? (slide ? A + o + size_t(x) * 4 : A + o + size_t(sx) * 4) : B + o + size_t(sx + ow) * 4;
+            memcpy(O + o + size_t(x) * 4, src, 4);
+          }
+        }
+      } else {
+        const int off = int(p * oh);
+        for (int y = 0; y < oh; ++y) {
+          const int sy = U ? y + off : y - off;
+          const uint8_t* src;
+          if (U) src = sy < oh ? (slide ? A + size_t(y) * row : A + size_t(sy) * row) : B + size_t(sy - oh) * row;
+          else src = sy >= 0 ? (slide ? A + size_t(y) * row : A + size_t(sy) * row) : B + size_t(sy + oh) * row;
+          memcpy(O + size_t(y) * row, src, row);
+        }
+      }
+      if (type.rfind("whip", 0) == 0) {  // motion blur along the move, strongest mid-way
+        const int rad = int((L || R ? ow : oh) * 0.06 * std::sin(p * 3.14159265));
+        if (rad > 1) BlurDir(O, L || R, rad);
+      }
+    } else if (type.rfind("wipe", 0) == 0) {
+      const double soft = 0.05;
+      const double edge = p * (1 + soft);  // 0..1+soft along the wipe direction
+      for (int y = 0; y < oh; ++y)
+        for (int x = 0; x < ow; ++x) {
+          // position along the wipe, 0 where it starts
+          const double u = L ? 1 - (x + 0.5) / ow : R ? (x + 0.5) / ow : U ? 1 - (y + 0.5) / oh : (y + 0.5) / oh;
+          const int a = int(std::clamp((edge - u) / soft, 0.0, 1.0) * 256);
+          const size_t i = (size_t(y) * ow + x) * 4;
+          lerp(A + i, B + i, a, O + i, 1);
+        }
+    } else if (type == "zoom") {  // punch in on A, B settles from zoomed-in, crossfade between
+      const double sa = 1 + 0.6 * p, sb = 1 + 0.6 * (1 - p);
+      const int a256 = int(p * 256);
+      const double cx = ow / 2.0, cy = oh / 2.0;
+      for (int y = 0; y < oh; ++y) {
+        const int ya = std::clamp(int(cy + (y - cy) / sa), 0, oh - 1), yb = std::clamp(int(cy + (y - cy) / sb), 0, oh - 1);
+        for (int x = 0; x < ow; ++x) {
+          const int xa = std::clamp(int(cx + (x - cx) / sa), 0, ow - 1), xb = std::clamp(int(cx + (x - cx) / sb), 0, ow - 1);
+          lerp(A + (size_t(ya) * ow + xa) * 4, B + (size_t(yb) * ow + xb) * 4, a256, O + (size_t(y) * ow + x) * 4, 1);
+        }
+      }
+    } else {  // crossfade (dissolve)
+      lerp(A, B, int(p * 256), O, px);
+    }
+  }
+  // box blur along x (horizontal) or y, radius r, in place
+  void BlurDir(uint8_t* img, bool horizontal, int r) {
+    const int len = horizontal ? ow : oh, lines = horizontal ? oh : ow;
+    std::vector<uint32_t> acc(size_t(len + 1) * 3);
+    std::vector<uint8_t> line(size_t(len) * 4);
+    for (int l = 0; l < lines; ++l) {
+      auto at = [&](int i) -> uint8_t* { return horizontal ? img + (size_t(l) * ow + i) * 4 : img + (size_t(i) * ow + l) * 4; };
+      for (int i = 0; i < len; ++i) {
+        const uint8_t* q = at(i);
+        for (int c = 0; c < 3; ++c) acc[size_t(i + 1) * 3 + c] = acc[size_t(i) * 3 + c] + q[c];
+      }
+      for (int i = 0; i < len; ++i) {
+        const int a = std::max(0, i - r), b = std::min(len, i + r + 1), n = b - a;
+        for (int c = 0; c < 3; ++c) line[size_t(i) * 4 + c] = uint8_t((acc[size_t(b) * 3 + c] - acc[size_t(a) * 3 + c]) / n);
+      }
+      for (int i = 0; i < len; ++i) memcpy(at(i), &line[size_t(i) * 4], 3);
+    }
   }
 
   std::map<int, HFONT> fonts;
@@ -659,7 +888,6 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   if (!W || !H) { err = "unknown video size"; return false; }
   double fps = fd ? double(fn) / fd : 60;
   if (fps < 1 || fps > 480) fps = 60;
-  const double srcFps = fps;
   if (s.maxFps > 0) fps = std::min(fps, double(s.maxFps));
   const UINT32 ofps = UINT32(std::lround(fps));
 
@@ -708,8 +936,37 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     return {dx, dy, dx + dw, dy + dh};
   };
 
+  // ---- lay the segments out on the output timeline (transitions overlap neighbours) ----
+  struct Track {
+    const Segment* g = nullptr;
+    TimeMap map;
+    double at = 0, dur = 0, trDur = 0;  // trDur: overlap with the next track
+    std::unique_ptr<VSource> v;
+    std::vector<std::unique_ptr<AudioIn>> a;
+    bool opened = false, closed = false;
+    InputData inputs;
+    RECT crop{}, dst{};
+  };
+  std::vector<Track> tr(s.segs.size());
+  for (size_t i = 0; i < tr.size(); ++i) {
+    auto& t = tr[i];
+    t.g = &s.segs[i];
+    t.map.start = t.g->start;
+    t.map.end = t.g->end;
+    t.map.speed = t.g->speed;
+    t.map.keys = t.g->ramp;
+    t.map.Build();
+    t.dur = t.map.dur;
+  }
+  int nTrans = 0;
   double outDur = 0;
-  for (auto& g : s.segs) outDur += (g.end - g.start) / g.speed;
+  for (size_t i = 0; i < tr.size(); ++i) {
+    if (i + 1 < tr.size() && !tr[i].g->trType.empty())
+      tr[i].trDur = std::min(tr[i].g->trDur, 0.45 * std::min(tr[i].dur, tr[i + 1].dur));
+    if (tr[i].trDur > 0.02) ++nTrans; else tr[i].trDur = 0;
+    tr[i].at = outDur;
+    outDur += tr[i].dur - tr[i].trDur;
+  }
   uint32_t kbps = s.bitrateKbps;
   if (s.targetMB > 0) {
     // leave ~7% for container + audio
@@ -717,7 +974,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     kbps = std::max<uint32_t>(kbps, 400);
   }
   if (!kbps) kbps = std::clamp<uint32_t>(uint32_t(double(ow) * oh * fps * 0.11 / 1000), 4000, 80000);
-  Log("Export: %dx%d @ %u fps, %u kbps, %.1fs, %zu segment(s)", ow, oh, ofps, kbps, outDur, s.segs.size());
+  Log("Export: %dx%d @ %u fps, %u kbps, %.1fs, %zu segment(s), %d transition(s)", ow, oh, ofps, kbps, outDur, s.segs.size(), nTrans);
 
   // ---- writer: H.264 + AAC (plays everywhere, Discord embeds it) ----
   com_ptr<IMFAttributes> wa;
@@ -761,15 +1018,6 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 
   Painter painter;
   if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; return false; }
-  const int64_t frameDur = 10'000'000 / ofps;
-  std::vector<std::unique_ptr<AudioIn>> audioIn;
-  for (auto& a : s.audio) {
-    auto in = std::make_unique<AudioIn>();
-    if (in->Open(a.src, a.from)) audioIn.push_back(std::move(in));
-    else { Log("Export: can't read audio from %s", Utf8(a.src).c_str()); audioIn.push_back(nullptr); }
-  }
-  int64_t cursor = 0;  // output time at the start of the current segment
-  double doneOut = 0;
 
   auto writeAudio = [&](const std::vector<int16_t>& pcm, int64_t t0) {
     const size_t frames = pcm.size() / 2;
@@ -791,168 +1039,204 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
   };
 
-  for (auto& g : s.segs) {
-    if (cancel) break;
-    auto r = OpenDecoder(g.src, aStreams);
-    if (!r) { err = "can't decode " + Utf8(g.src); w->Finalize(); return false; }
-    com_ptr<IMFMediaType> ct;
-    r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
-    UINT32 sw = W, sh = H;
-    MFGetAttributeSize(ct.get(), MF_MT_FRAME_SIZE, &sw, &sh);
-    const RECT crop = cropFor(sw, sh, &g);
-    const RECT dst = dstFor(crop);
-    const InputData segInputs = s.inputs ? LoadInputs(g.src) : InputData{};
+  std::vector<std::unique_ptr<AudioIn>> audioIn;
+  for (auto& a : s.audio) {
+    auto in = std::make_unique<AudioIn>();
+    if (in->Open(a.src, a.from)) audioIn.push_back(std::move(in));
+    else { Log("Export: can't read audio from %s", Utf8(a.src).c_str()); audioIn.push_back(nullptr); }
+  }
 
-    PROPVARIANT pv;
-    InitPropVariantFromInt64(int64_t(g.start * 1e7), &pv);
-    r->SetCurrentPosition(GUID_NULL, pv);
-    PropVariantClear(&pv);
-
-    const int64_t segStart = int64_t(g.start * 1e7), segEnd = int64_t(g.end * 1e7);
-    const size_t segFrames = size_t((g.end - g.start) * kRate);
-    std::vector<float> mix(haveAudio && g.speed == 1 ? segFrames * 2 : 0, 0.f);
-    int64_t nextOut = cursor;
-    bool videoDone = false;
-    std::vector<bool> audioDone(aStreams.size(), false);
-
-    while (!cancel) {
-      bool allAudio = std::all_of(audioDone.begin(), audioDone.end(), [](bool b) { return b; });
-      if (videoDone && (allAudio || mix.empty())) break;
-      DWORD si = 0, flags = 0;
-      LONGLONG ts = 0;
-      com_ptr<IMFSample> smp;
-      if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, smp.put()))) break;
-      auto ait = std::find(aStreams.begin(), aStreams.end(), si);
-      const bool isAudio = ait != aStreams.end();
-      const size_t ai = isAudio ? size_t(ait - aStreams.begin()) : 0;
-      if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) || (smp && ts > segEnd)) {
-        if (isAudio) audioDone[ai] = true;
-        else videoDone = true;
-        continue;
-      }
-      if (!smp || ts < segStart - 200'000) continue;  // pre-roll from the keyframe seek
-
-      if (!isAudio) {
-        if (videoDone || ts < segStart) continue;
-        const int64_t outTs = cursor + int64_t(double(ts - segStart) / g.speed);
-        if (outTs < nextOut - frameDur / 2) continue;  // speed-up / fps cap: drop extra frames
-        com_ptr<IMFMediaBuffer> buf;
-        if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
-        BYTE* scan0 = nullptr;
-        LONG pitch = 0;
-        auto b2 = buf.try_as<IMF2DBuffer>();
-        BYTE* raw = nullptr;
-        if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) {
-        } else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) {
-          scan0 = raw;
-          pitch = LONG(sw * 4);
-        } else continue;
-        painter.Draw(scan0, pitch, crop, dst, s.fill == "blur");
-        if (b2 && !raw) b2->Unlock2D(); else buf->Unlock();
-        {
-          const double tIn = double(std::max(outTs, nextOut) - cursor) / 1e7;  // seconds into this part (output)
-          const double segLen = (g.end - g.start) / g.speed;
-          double fa = 0;
-          if (g.fadeIn > 0 && tIn < g.fadeIn) fa = std::max(fa, 1 - tIn / g.fadeIn);
-          if (g.fadeOut > 0 && tIn > segLen - g.fadeOut) fa = std::max(fa, (tIn - (segLen - g.fadeOut)) / g.fadeOut);
-          painter.Grade(g.bright, g.contrast, g.sat, fa, g.fadeColor);
-        }
-        painter.Text(s.text, s.textPos);
-        {
-          const double tOut = double(std::max(outTs, nextOut)) / 1e7;
-          for (auto& tt : s.titles)
-            if (tOut >= tt.start && tOut < tt.end) painter.DrawTitle(tt);
-        }
-        if (s.inputs) painter.Inputs(segInputs, double(ts) / 1e7);
-
-        com_ptr<IMFMediaBuffer> ob;
-        com_ptr<IMFSample> os;
-        const DWORD bytes = DWORD(ow) * oh * 4;
-        MFCreateMemoryBuffer(bytes, ob.put());
-        BYTE* d = nullptr;
-        ob->Lock(&d, nullptr, nullptr);
-        memcpy(d, painter.bits, bytes);
-        ob->Unlock();
-        ob->SetCurrentLength(bytes);
-        MFCreateSample(os.put());
-        os->AddBuffer(ob.get());
-        // slow-mo: each source frame lasts longer; keep timestamps on the output grid
-        const int64_t t = std::max(outTs, nextOut);
-        os->SetSampleTime(t);
-        os->SetSampleDuration(frameDur);
-        w->WriteSample(vIdx, os.get());
-        nextOut = t + frameDur;
-        // slow-mo: repeat the frame to fill the gap until the next source frame
-        const int64_t srcFrameOut = int64_t(10'000'000.0 / srcFps / g.speed);
-        for (int64_t fill = t + frameDur; fill + frameDur / 2 < outTs + srcFrameOut && g.speed < 1; fill += frameDur) {
-          os->SetSampleTime(fill);
-          w->WriteSample(vIdx, os.get());
-          nextOut = fill + frameDur;
-        }
-        progress = float((doneOut + double(ts - segStart) / 1e7 / g.speed) / std::max(0.1, outDur));
-      } else if (!mix.empty() && !audioDone[ai]) {
-        com_ptr<IMFMediaBuffer> buf;
-        if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
-        BYTE* p = nullptr;
-        DWORD len = 0;
-        if (FAILED(buf->Lock(&p, nullptr, &len))) continue;
-        const float vol = ai == 0 ? float(s.gameVol) : float(s.micVol);
-        const auto* pcm = reinterpret_cast<const int16_t*>(p);
-        const int64_t first = (ts - segStart) * kRate / 10'000'000;
-        for (size_t i = 0; i < len / 4; ++i) {
-          const int64_t f = first + int64_t(i);
-          if (f < 0 || f >= int64_t(segFrames)) continue;
-          mix[size_t(f) * 2] += pcm[i * 2] * vol;
-          mix[size_t(f) * 2 + 1] += pcm[i * 2 + 1] * vol;
-        }
-        buf->Unlock();
-      }
+  auto openTrack = [&](Track& t) -> bool {
+    if (t.opened) return !t.closed && t.v;
+    t.opened = true;
+    t.v = std::make_unique<VSource>();
+    if (!t.v->Open(t.g->src, t.g->start)) { t.v.reset(); return false; }
+    t.crop = cropFor(t.v->w, t.v->h, t.g);
+    t.dst = dstFor(t.crop);
+    for (DWORD si : t.v->audio) {
+      auto in = std::make_unique<AudioIn>();
+      if (in->Open(t.g->src, t.g->start, si)) t.a.push_back(std::move(in));
+      else t.a.push_back(nullptr);
     }
+    if (s.inputs) t.inputs = LoadInputs(t.g->src);
+    return true;
+  };
+  auto closeTrack = [&](Track& t) { t.v.reset(); t.a.clear(); t.closed = true; };
+  // whole-video fade from / to black
+  auto globalFade = [&](double t) {
+    double fa = 0;
+    if (s.fadeStart > 0 && t < s.fadeStart) fa = std::max(fa, 1 - t / s.fadeStart);
+    if (s.fadeEnd > 0 && t > outDur - s.fadeEnd) fa = std::max(fa, (t - (outDur - s.fadeEnd)) / s.fadeEnd);
+    return std::clamp(fa, 0.0, 1.0);
+  };
+  // audio gain of a track at local time lt (fades + transition in/out)
+  auto trackGain = [&](size_t i, double lt) {
+    const Track& t = tr[i];
+    double g = t.g->mute ? 0 : t.g->vol;
+    if (t.g->fadeIn > 0 && lt < t.g->fadeIn) g *= lt / t.g->fadeIn;
+    if (t.g->fadeOut > 0 && t.dur - lt < t.g->fadeOut) g *= std::max(0.0, (t.dur - lt) / t.g->fadeOut);
+    auto curve = [](const std::string& type, double p, bool incoming) {
+      if (type.rfind("dip", 0) == 0) return incoming ? std::max(0.0, 2 * p - 1) : std::max(0.0, 1 - 2 * p);
+      return incoming ? std::sin(p * 1.5707963) : std::cos(p * 1.5707963);  // equal-power crossfade
+    };
+    if (i > 0 && tr[i - 1].trDur > 0 && lt < tr[i - 1].trDur) g *= curve(tr[i - 1].g->trType, lt / tr[i - 1].trDur, true);
+    if (t.trDur > 0 && lt > t.dur - t.trDur) g *= curve(t.g->trType, (lt - (t.dur - t.trDur)) / t.trDur, false);
+    return g;
+  };
 
-    const double segOut = (g.end - g.start) / g.speed;
-    if (haveAudio) {
-      // speed-changed parts are silent (pitch-shifted audio sounds bad)
-      const size_t frames = mix.empty() ? size_t(segOut * kRate) : mix.size() / 2;
-      std::vector<float> out(frames * 2, 0.f);
-      if (!mix.empty() && !g.mute) {
-        const double fi = g.fadeIn * kRate, fo = g.fadeOut * kRate;
-        for (size_t i = 0; i < frames; ++i) {
-          double gain = g.vol;
-          if (fi > 0 && i < fi) gain *= i / fi;
-          if (fo > 0 && double(frames - i) < fo) gain *= double(frames - i) / fo;
-          out[i * 2] = float(mix[i * 2] * gain);
-          out[i * 2 + 1] = float(mix[i * 2 + 1] * gain);
+  // ---- audio: rendered in 0.1 s chunks just ahead of the video ----
+  const int64_t totalSamples = int64_t(outDur * kRate);
+  int64_t audioDone = 0;
+  auto renderAudio = [&](int64_t upTo) {
+    if (!haveAudio) return;
+    upTo = std::min(upTo, totalSamples);
+    while (audioDone < upTo && !cancel) {
+      const size_t n = size_t(std::min<int64_t>(4800, totalSamples - audioDone));
+      std::vector<float> out(n * 2, 0.f);
+      const double w0 = double(audioDone) / kRate, w1 = double(audioDone + int64_t(n)) / kRate;
+      for (size_t k = 0; k < tr.size(); ++k) {
+        Track& t = tr[k];
+        if (t.at >= w1 || t.at + t.dur <= w0 || t.closed) continue;
+        if (!openTrack(t)) continue;
+        for (size_t i = 0; i < n; ++i) {
+          const double lt = (w0 + double(i) / kRate) - t.at;
+          if (lt < 0 || lt >= t.dur) continue;
+          const double src = t.map.Src(lt);
+          if (std::fabs(t.map.V(src) - 1) > 0.02) continue;  // slow-mo / fast parts are silent
+          const double g = trackGain(k, lt);
+          if (g <= 0) continue;
+          for (size_t si = 0; si < t.a.size(); ++si) {
+            if (!t.a[si]) continue;
+            float l, r2;
+            t.a[si]->At(src, l, r2);
+            const double v = g * (si == 0 ? s.gameVol : s.micVol);
+            out[i * 2] += float(l * v);
+            out[i * 2 + 1] += float(r2 * v);
+          }
         }
+        for (auto& in : t.a)
+          if (in) in->Drop(int64_t(t.map.Src(std::max(0.0, w1 - t.at)) * in->rate) - 64);
       }
-      // music / extra audio tracks laid over this stretch of the output
-      const double w0 = double(cursor) / 1e7;
+      // music / extra audio (kept apart so it can skip the whole-video fade)
+      std::vector<float> mus(n * 2, 0.f);
       for (size_t k = 0; k < s.audio.size(); ++k) {
         auto& a = s.audio[k];
         auto& in = audioIn[k];
         if (!in) continue;
-        const double ov0 = std::max(w0, a.at), ov1 = std::min(w0 + double(frames) / kRate, a.at + a.dur);
+        const double ov0 = std::max(w0, a.at), ov1 = std::min(w1, a.at + a.dur);
         if (ov1 <= ov0) continue;
-        const size_t i0 = size_t((ov0 - w0) * kRate), i1 = std::min(frames, size_t((ov1 - w0) * kRate));
+        const size_t i0 = size_t((ov0 - w0) * kRate), i1 = std::min(n, size_t((ov1 - w0) * kRate));
         for (size_t i = i0; i < i1; ++i) {
-          const double tl = w0 + double(i) / kRate - a.at;  // seconds into the item
+          const double tl = w0 + double(i) / kRate - a.at;
           double gain = a.vol;
           if (a.fadeIn > 0 && tl < a.fadeIn) gain *= tl / a.fadeIn;
           if (a.fadeOut > 0 && a.dur - tl < a.fadeOut) gain *= std::max(0.0, (a.dur - tl) / a.fadeOut);
           float l, r2;
           in->At(a.from + tl, l, r2);
-          out[i * 2] += float(l * gain);
-          out[i * 2 + 1] += float(r2 * gain);
+          mus[i * 2] += float(l * gain);
+          mus[i * 2 + 1] += float(r2 * gain);
         }
-        in->Drop(int64_t((a.from + (ov1 - a.at)) * in->rate) - 8);
+        in->Drop(int64_t((a.from + (ov1 - a.at)) * in->rate) - 64);
+      }
+      for (size_t i = 0; i < n; ++i) {
+        const float gf = float(1 - globalFade(w0 + double(i) / kRate)), gm = s.fadeMusic ? gf : 1.f;
+        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm;
+        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm;
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); ++i) pcm[i] = int16_t(std::clamp(out[i], -32768.f, 32767.f));
-      writeAudio(pcm, cursor);
+      writeAudio(pcm, int64_t(w0 * 1e7));
+      audioDone += int64_t(n);
     }
-    cursor += int64_t(segOut * 1e7);
-    nextOut = std::max(nextOut, cursor);
-    doneOut += segOut;
+  };
+
+  // ---- video: one output frame at a time ----
+  auto drawTrack = [&](size_t k, int surface, double t, double& srcOut) -> bool {
+    Track& T = tr[k];
+    painter.Use(surface);
+    if (!openTrack(T)) { painter.Clear(); return false; }
+    const double lt = std::clamp(t - T.at, 0.0, T.dur);
+    const double src = T.map.Src(lt);
+    srcOut = src;
+    IMFSample* smp = T.v->At(LONGLONG(src * 1e7));
+    if (!smp) { painter.Clear(); return false; }
+    com_ptr<IMFMediaBuffer> buf;
+    if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) return false;
+    BYTE* scan0 = nullptr;
+    LONG pitch = 0;
+    auto b2 = buf.try_as<IMF2DBuffer>();
+    BYTE* raw = nullptr;
+    bool locked2d = false;
+    if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) locked2d = true;
+    else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(T.v->w * 4); }
+    else return false;
+    painter.Draw(scan0, pitch, T.crop, T.dst, s.fill == "blur");
+    if (locked2d) b2->Unlock2D(); else buf->Unlock();
+    double fa = 0;
+    if (T.g->fadeIn > 0 && lt < T.g->fadeIn) fa = std::max(fa, 1 - lt / T.g->fadeIn);
+    if (T.g->fadeOut > 0 && lt > T.dur - T.g->fadeOut) fa = std::max(fa, (lt - (T.dur - T.g->fadeOut)) / T.g->fadeOut);
+    painter.Grade(T.g->bright, T.g->contrast, T.g->sat, fa, T.g->fadeColor);
+    return true;
+  };
+
+  const int64_t frameDur = 10'000'000 / ofps;
+  const int64_t totalFrames = std::max<int64_t>(1, int64_t(outDur * ofps));
+  const DWORD bytes = DWORD(ow) * oh * 4;
+  for (int64_t f = 0; f < totalFrames && !cancel; ++f) {
+    const double t = double(f) / ofps;
+    renderAudio(int64_t((t + 0.3) * kRate));
+    // which tracks are on screen (two during a transition)
+    int a = -1, b = -1;
+    for (size_t k = 0; k < tr.size(); ++k) {
+      if (t >= tr[k].at && t < tr[k].at + tr[k].dur) {
+        if (a < 0) a = int(k);
+        else { b = int(k); break; }
+      }
+    }
+    if (a < 0) a = int(tr.size()) - 1;
+    // free decoders we're done with (audio runs slightly ahead, so it has finished too)
+    for (int k = 0; k < a; ++k)
+      if (!tr[k].closed && tr[k].opened && t > tr[k].at + tr[k].dur) closeTrack(tr[k]);
+
+    double srcA = 0, srcB = 0;
+    int shown = a;  // whose input overlay to draw
+    double shownSrc = 0;
+    if (b < 0) {
+      drawTrack(size_t(a), 0, t, srcA);
+      shownSrc = srcA;
+    } else {
+      drawTrack(size_t(a), 1, t, srcA);
+      drawTrack(size_t(b), 2, t, srcB);
+      const double p = Ease((t - tr[b].at) / std::max(0.001, tr[a].trDur), tr[a].g->trEase);
+      painter.Use(0);
+      painter.Composite(tr[a].g->trType, p);
+      if (p > 0.5) { shown = b; shownSrc = srcB; } else shownSrc = srcA;
+    }
+    painter.Use(0);
+    painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));
+    painter.Text(s.text, s.textPos);
+    for (auto& tt : s.titles)
+      if (t >= tt.start && t < tt.end) painter.DrawTitle(tt);
+    if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc);
+
+    com_ptr<IMFMediaBuffer> ob;
+    com_ptr<IMFSample> os;
+    MFCreateMemoryBuffer(bytes, ob.put());
+    BYTE* d = nullptr;
+    ob->Lock(&d, nullptr, nullptr);
+    GdiFlush();
+    memcpy(d, painter.bits, bytes);
+    ob->Unlock();
+    ob->SetCurrentLength(bytes);
+    MFCreateSample(os.put());
+    os->AddBuffer(ob.get());
+    os->SetSampleTime(f * frameDur);
+    os->SetSampleDuration(frameDur);
+    w->WriteSample(vIdx, os.get());
+    progress = float(t / std::max(0.1, outDur));
   }
+  renderAudio(totalSamples);
+  for (auto& t : tr) closeTrack(t);
 
   if (FAILED(w->Finalize())) { err = "finalize failed"; return false; }
   if (cancel) { DeleteFileW(s.out.c_str()); err = "cancelled"; return false; }
