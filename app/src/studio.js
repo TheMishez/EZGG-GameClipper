@@ -20,9 +20,9 @@ const ST_CANVAS = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1 };
 const ST_TITLES = [
   { label: "Title", text: "MY TITLE", pos: "center", size: 10, style: "outline", color: "#ffffff", animIn: "pop", animOut: "fade" },
   { label: "Caption", text: "Caption text", pos: "bottom", size: 6, style: "box", color: "#ffffff", animIn: "fade", animOut: "fade" },
-  { label: "Top banner", text: "ACE ON MIRAGE", pos: "top", size: 7, style: "outline", color: "#fece12", font: "Impact", bold: false, animIn: "slide_up", animOut: "fade" },
+  { label: "Top banner", text: "ACE ON MIRAGE", pos: "top", size: 7, style: "outline", color: "#fcc800", font: "Impact", bold: false, animIn: "slide_up", animOut: "fade" },
   { label: "Big hype", text: "NO WAY", pos: "center", size: 16, style: "outline", color: "#ff3b3b", font: "Impact", bold: false, animIn: "bounce", animOut: "pop" },
-  { label: "Lower third", text: "Mishez · 3K on B site", pos: "custom", x: 0.27, y: 0.84, size: 5, style: "box", color: "#ffffff", boxColor: "#fece12", boxAlpha: 0.85, animIn: "slide_left", animOut: "fade" },
+  { label: "Lower third", text: "Mishez · 3K on B site", pos: "custom", x: 0.27, y: 0.84, size: 5, style: "box", color: "#ffffff", boxColor: "#fcc800", boxAlpha: 0.85, animIn: "slide_left", animOut: "fade" },
   { label: "Typewriter", text: "when the AWP hits different…", pos: "bottom", size: 6, style: "shadow", color: "#ffffff", font: "Consolas", animIn: "typewriter", animOut: "fade" },
   { label: "Kill feed", text: "You  ▸  Enemy", pos: "top", size: 5, style: "killfeed", color: "#ffffff", animIn: "slide_left", animOut: "fade", dur: 4 },
   { label: "End card", text: "THANKS FOR WATCHING\nSubscribe for more clips", pos: "center", size: 8, style: "card", color: "#ffffff", boxAlpha: 0.75, animIn: "fade", animOut: "none", dur: 4, atEnd: true },
@@ -585,7 +585,7 @@ function stRenderInspectorInner() {
         stSlider("Corners", 0, 0.5, 0.01, () => o.radius, (v) => (o.radius = v), (v) => (v >= 0.5 ? "circle" : Math.round(v * 200) + "%")),
         stSlider("Border", 0, 0.08, 0.002, () => o.borderW, (v) => (o.borderW = v), (v) => (v ? (v * 100).toFixed(1) + "%" : "off")),
         h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Border color"),
-          ...["#ffffff", "#fece12", "#ff3b3b", "#000000", "#4cc3ff"].map((col) =>
+          ...["#ffffff", "#fcc800", "#ff3b3b", "#000000", "#4cc3ff"].map((col) =>
             h("button", { class: "st-swatch" + (o.border === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); o.border = col; if (!o.borderW) o.borderW = 0.015; stChanged(true); } }))),
         stSlider("Fade in", 0, 3, 0.05, () => o.fadeIn, (v) => (o.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => o.fadeOut, (v) => (o.fadeOut = v), (v) => v.toFixed(2) + "s")),
@@ -658,7 +658,7 @@ function stRenderInspectorInner() {
   } else if (kind === "title") {
     const t = it;
     const colorRow = (label, get, put) => h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, label),
-      ...["#ffffff", "#fece12", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
+      ...["#ffffff", "#fcc800", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
         h("button", { class: "st-swatch" + (get() === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); put(col); stChanged(true); } })),
       h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
     const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
@@ -1383,7 +1383,7 @@ function stRampSpark(c, w) {
   svg.setAttribute("class", "st-spark");
   svg.setAttribute("viewBox", `0 0 ${w} ${H}`);
   svg.setAttribute("preserveAspectRatio", "none");
-  svg.innerHTML = `<polyline points="${pts.join(" ")}" fill="none" stroke="#fece12" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+  svg.innerHTML = `<polyline points="${pts.join(" ")}" fill="none" stroke="#fcc800" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   return svg;
 }
 async function stThumb(src) {
@@ -2802,7 +2802,7 @@ document.addEventListener("pointerdown", (e) => {
 }, true);
 
 // ---------------- AI subtitles ----------------
-const ST_SUBSTYLE0 = { mode: "phrase", font: "Segoe UI", bold: true, size: 6, color: "#ffffff", hl: "#fece12", style: "outline", upper: false, x: 0.5, y: 0.82, maxChars: 30 };
+const ST_SUBSTYLE0 = { mode: "phrase", font: "Segoe UI", bold: true, size: 6, color: "#ffffff", hl: "#fcc800", style: "outline", upper: false, x: 0.5, y: 0.82, maxChars: 30 };
 const subText = (w) => (st.subStyle.upper ? w.toUpperCase() : w);
 // words of a phrase -> phrase objects (fractions of the phrase length, so trimming scales them)
 function stGroupSubs(words) {
@@ -2907,7 +2907,7 @@ function stSubPanel() {
 function stSubStylePanel() {
   const ss = st.subStyle;
   const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
-  const swatches = (get, put) => h("div", { class: "st-row" }, ...["#ffffff", "#fece12", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
+  const swatches = (get, put) => h("div", { class: "st-row" }, ...["#ffffff", "#fcc800", "#ff3b3b", "#3ddc84", "#4cc3ff", "#000000"].map((col) =>
     h("button", { class: "st-swatch" + (get() === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); put(col); stChanged(true); } })),
     h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
   return panel("Subtitle style (all)",

@@ -51,7 +51,7 @@ function createInputOverlay(host, getTime) {
   const mouseEl = h("div", { class: "iov-mouse" }, mL, mR, mW, m45);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "-50 -50 100 100");
-  svg.innerHTML = `<circle cx="0" cy="0" r="2.5" fill="#fece12"/><polyline fill="none" stroke="#fece12" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points=""/><circle class="tip" r="3.2" fill="#ff3b3b"/>`;
+  svg.innerHTML = `<circle cx="0" cy="0" r="2.5" fill="#fcc800"/><polyline fill="none" stroke="#fcc800" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points=""/><circle class="tip" r="3.2" fill="#ff3b3b"/>`;
   const trail = h("div", { class: "iov-trail", title: "Mouse movement over the last 0.6 s: your spray pull" }, svg);
   const badge = h("div", { class: "iov-badge" });
   root.append(kb, mouseEl, trail, badge);
