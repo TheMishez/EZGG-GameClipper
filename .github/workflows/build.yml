@@ -28,6 +28,33 @@ jobs:
           cmake -S recorder -B recorder/build -A x64
           cmake --build recorder/build --config Release
 
+      # offline AI subtitles: whisper.cpp's command line tool, bundled next to the recorder
+      - uses: actions/cache@v4
+        id: whisper
+        with:
+          path: whisper-bin
+          key: whisper-cli-v1.9.5-avx2-static-1
+
+      - name: Build whisper.cpp
+        if: steps.whisper.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp whisper
+          cmake -S whisper -B whisper/build -A x64 -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF `
+            -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_OPENMP=OFF
+          cmake --build whisper/build --config Release --target whisper-cli -j 4
+          $exe = Get-ChildItem whisper/build -Recurse -Filter whisper-cli.exe | Select-Object -First 1
+          if (-not $exe) { throw "whisper-cli.exe was not built" }
+          New-Item -ItemType Directory -Force whisper-bin | Out-Null
+          Copy-Item $exe.FullName whisper-bin/whisper-cli.exe
+          Get-ChildItem $exe.DirectoryName -Filter *.dll | Copy-Item -Destination whisper-bin
+
+      - name: Bundle whisper-cli
+        shell: pwsh
+        run: |
+          Copy-Item whisper-bin/whisper-cli.exe recorder/build/Release/whisper-cli.exe
+          Get-ChildItem whisper-bin
+
       - uses: actions/upload-artifact@v4
         with:
           name: ezgg-recorder

@@ -40,7 +40,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../../recorder/build/Release/ezgg-recorder.exe": "ezgg-recorder.exe"
+      "../../recorder/build/Release/ezgg-recorder.exe": "ezgg-recorder.exe",
+      "../../recorder/build/Release/whisper-cli.exe": "whisper-cli.exe"
     },
     "windows": {
       "nsis": {

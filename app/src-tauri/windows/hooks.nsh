@@ -4,6 +4,8 @@
 !macro NSIS_HOOK_PREINSTALL
   nsExec::Exec 'taskkill /F /T /IM ezgg-recorder.exe'
   Pop $0
+  nsExec::Exec 'taskkill /F /T /IM whisper-cli.exe'
+  Pop $0
   Sleep 1000
 !macroend
 
@@ -14,6 +16,8 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::Exec 'taskkill /F /T /IM ezgg-recorder.exe'
+  Pop $0
+  nsExec::Exec 'taskkill /F /T /IM whisper-cli.exe'
   Pop $0
   Sleep 1000
   ; remove "start with Windows"
