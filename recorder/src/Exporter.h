@@ -24,6 +24,9 @@ std::string PeaksRequest(const std::wstring& media);
 // Offline speech-to-text with the bundled whisper-cli.exe (see Exporter.cpp).
 std::string TranscribeRequest(const std::string& specJson);
 
+// Text for the exception currently being handled (call inside a catch block).
+std::string DescribeException();
+
 class Exporter {
  public:
   std::string Start(const std::string& specJson);

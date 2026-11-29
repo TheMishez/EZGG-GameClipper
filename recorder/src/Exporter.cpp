@@ -24,6 +24,21 @@
 
 using namespace winrt::Windows::Data::Json;
 
+// readable text for whatever was thrown (so the app can show it instead of the recorder dying)
+std::string DescribeException() {
+  try {
+    throw;
+  } catch (const winrt::hresult_error& e) {
+    char b[64];
+    snprintf(b, sizeof(b), " (0x%08X)", (unsigned)e.code().value);
+    return Utf8(std::wstring(e.message())) + b;
+  } catch (const std::exception& e) {
+    return std::string(e.what());
+  } catch (...) {
+    return "unknown error";
+  }
+}
+
 namespace {
 
 struct Segment {
@@ -2027,7 +2042,9 @@ std::string PeaksRequest(const std::wstring& media) {
             g_peakQ.pop_front();
           }
           const std::wstring out = PeaksPath(m);
-          if (!out.empty() && !BuildPeaks(m, out)) {
+          bool built = false;
+          try { built = !out.empty() && BuildPeaks(m, out); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
+          if (!out.empty() && !built) {
             FILE* f = _wfopen(out.c_str(), L"wb");  // remember "no audio" so we don't retry forever
             if (f) { fputs("{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
           }
@@ -2218,12 +2235,15 @@ void SubWorker() {
     GetTempPathW(MAX_PATH, tmp);
     const std::wstring wav = std::wstring(tmp) + L"ezgg_subs_" + std::to_wstring(GetTickCount64()) + L".wav";
     std::string words;
-    bool ok = MakeWav16k(job->src, job->stream, wav, *job);
-    if (!ok && job->error.empty()) job->error = "couldn't read the audio";
-    if (ok) {
-      { std::lock_guard lk(g_subM); job->phase = "whisper"; }
-      ok = RunWhisper(*job, wav, words);
-    }
+    bool ok = false;
+    try {
+      ok = MakeWav16k(job->src, job->stream, wav, *job);
+      if (!ok && job->error.empty()) job->error = "couldn't read the audio";
+      if (ok) {
+        { std::lock_guard lk(g_subM); job->phase = "whisper"; }
+        ok = RunWhisper(*job, wav, words);
+      }
+    } catch (...) { ok = false; job->error = DescribeException(); }
     DeleteFileW(wav.c_str());
     if (ok) {
       const std::string json = "{\"ok\":true,\"words\":" + words + "}";
@@ -2365,7 +2385,9 @@ std::string Exporter::Start(const std::string& json) {
   if (th_.joinable()) th_.join();
   Spec spec;
   std::string err;
-  if (!Parse(json, spec, err)) return "{\"ok\":false,\"error\":\"" + err + "\"}";
+  bool parsed = false;
+  try { parsed = Parse(json, spec, err); } catch (...) { err = "bad export settings: " + DescribeException(); Log("Export: %s", err.c_str()); }
+  if (!parsed) return "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(err)) + "\"}";
   {
     std::lock_guard lk(m_);
     error_.clear();
@@ -2380,14 +2402,19 @@ std::string Exporter::Start(const std::string& json) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);  // never steal from a game
     std::string err;
-    bool ok;
-    if (lossless) {
-      std::vector<std::pair<double, double>> ranges;
-      for (auto& g : spec.segs) ranges.push_back({g.start, g.end});
-      ok = ClipWriter::Concat(spec.segs[0].src, spec.out, ranges, &progress_, &cancel_);
-      if (!ok) err = cancel_ ? "cancelled" : "lossless export failed";
-    } else {
-      ok = ReEncode(spec, progress_, cancel_, err);
+    bool ok = false;
+    try {
+      if (lossless) {
+        std::vector<std::pair<double, double>> ranges;
+        for (auto& g : spec.segs) ranges.push_back({g.start, g.end});
+        ok = ClipWriter::Concat(spec.segs[0].src, spec.out, ranges, &progress_, &cancel_);
+        if (!ok) err = cancel_ ? "cancelled" : "lossless export failed";
+      } else {
+        ok = ReEncode(spec, progress_, cancel_, err);
+      }
+    } catch (...) {
+      ok = false;
+      err = "export crashed: " + DescribeException();
     }
     Log("Export %s: %s %s", ok ? "done" : "FAILED", Utf8(spec.out).c_str(), err.c_str());
     {

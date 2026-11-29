@@ -689,7 +689,22 @@ static LONG WINAPI OnCrash(EXCEPTION_POINTERS* ep) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// last resort: an exception escaped a thread. Log what it was and leave a dump, then exit.
+static void OnTerminate() {
+  std::string what = "no active exception";
+  if (std::current_exception()) what = DescribeException();
+  Log("CRASH: unhandled exception: %s", what.c_str());
+  std::wstring dmp = AppDataDir() + L"\\crash.dmp";
+  HANDLE f = CreateFileW(dmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (f != INVALID_HANDLE_VALUE) {
+    MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpNormal, nullptr, nullptr, nullptr);
+    CloseHandle(f);
+  }
+  ExitProcess(3);
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+  std::set_terminate(OnTerminate);
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\EZGGGameClipperRecorder");
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 

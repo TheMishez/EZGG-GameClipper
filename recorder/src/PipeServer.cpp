@@ -1,4 +1,5 @@
 #include "PipeServer.h"
+#include "Exporter.h"
 
 void PipeServer::Start(Handler h) {
   h_ = std::move(h);
@@ -23,7 +24,14 @@ void PipeServer::Loop() {
       if (ReadFile(p, buf.data(), (DWORD)buf.size() - 1, &n, nullptr) && n > 0) {
         std::string cmd(buf.data(), n);
         while (!cmd.empty() && (cmd.back() == '\n' || cmd.back() == '\r')) cmd.pop_back();
-        std::string reply = h_ ? h_(cmd) : "{}";
+        std::string reply;
+        try {
+          reply = h_ ? h_(cmd) : "{}";
+        } catch (...) {
+          const std::string what = DescribeException();
+          Log("Command '%s' failed: %s", cmd.substr(0, 40).c_str(), what.c_str());
+          reply = "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(what)) + "\"}";
+        }
         DWORD w = 0;
         WriteFile(p, reply.data(), (DWORD)reply.size(), &w, nullptr);
         FlushFileBuffers(p);
