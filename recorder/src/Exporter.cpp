@@ -77,8 +77,9 @@ struct Title {
 
 struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
   double start = 0, end = 0, rampIn = 0.2, rampOut = 0.2;
-  double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1;
-  double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, contrast = 1, sat = 1;
+  double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1, panX = 0, panY = 0;
+  double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, contrast = 1, sat = 1, splitAmt = 0;
+  double splitSh[3] = {0, 0, 0}, splitHi[3] = {0, 0, 0};
 };
 
 struct AudioItem {  // music / sound effects, placed on the output timeline
@@ -365,6 +366,18 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.shake = std::clamp(Num(r, L"shake", 0), 0.0, 1.0);
       x.chroma = std::clamp(Num(r, L"chroma", 0), 0.0, 1.0);
       x.zoom = std::clamp(Num(r, L"zoom", 1), 1.0, 3.0);
+      x.panX = std::clamp(Num(r, L"panX", 0), -1.0, 1.0);
+      x.panY = std::clamp(Num(r, L"panY", 0), -1.0, 1.0);
+      x.splitAmt = std::clamp(Num(r, L"splitAmount", 0), 0.0, 1.0);
+      auto offs = [&](const wchar_t* k, double* o) {
+        const std::wstring hx = Str(r, k);
+        if (hx.size() != 7) return;
+        const unsigned v = std::wcstoul(hx.c_str() + 1, nullptr, 16);
+        const double rr = ((v >> 16) & 255) / 255.0, gg = ((v >> 8) & 255) / 255.0, b = (v & 255) / 255.0, m = (rr + gg + b) / 3;
+        o[0] = b - m; o[1] = gg - m; o[2] = rr - m;
+      };
+      offs(L"splitShadows", x.splitSh);
+      offs(L"splitHighlights", x.splitHi);
       x.exposure = std::clamp(Num(r, L"exposure", 0), -3.0, 3.0);
       x.temp = std::clamp(Num(r, L"temp", 0), -1.0, 1.0);
       x.tint = std::clamp(Num(r, L"tint", 0), -1.0, 1.0);
@@ -1743,7 +1756,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     // effect regions (A -> B) on top of the clip's own settings, eased in / out
     Segment Gm;
     bool regioned = false;
-    double regionZoom = 1;
+    double regionZoom = 1, regionPanX = 0, regionPanY = 0;
     for (const auto& r : s.fxRegions) {
       if (t < r.start || t >= r.end) continue;
       double k = 1;
@@ -1767,7 +1780,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       Gm.contrast *= 1 + (r.contrast - 1) * k;
       Gm.sat *= 1 + (r.sat - 1) * k;
       regionZoom *= 1 + (r.zoom - 1) * k;
+      regionPanX += r.panX * k;
+      regionPanY += r.panY * k;
+      if (r.splitAmt > 0) {
+        for (int c = 0; c < 3; ++c) { Gm.splitSh[c] = r.splitSh[c]; Gm.splitHi[c] = r.splitHi[c]; }
+        Gm.splitAmt = Gm.splitAmt * (1 - k) + r.splitAmt * k;
+      }
     }
+    regionPanX = std::clamp(regionPanX, -1.0, 1.0);
+    regionPanY = std::clamp(regionPanY, -1.0, 1.0);
     // camera shake / kill punch-in: move and tighten the crop for this frame
     RECT crop = T.crop;
     const Segment& G = regioned ? Gm : *T.g;
@@ -1787,7 +1808,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (zx > 1.0001 || ox != 0 || oy != 0) {
       const LONG cw = crop.right - crop.left, ch = crop.bottom - crop.top;
       const LONG nw = std::max<LONG>(16, LONG(cw / zx)) & ~1, nh = std::max<LONG>(16, LONG(ch / zx)) & ~1;
-      LONG l = crop.left + (cw - nw) / 2 + LONG(ox * cw), tp = crop.top + (ch - nh) / 2 + LONG(oy * ch);
+      LONG l = crop.left + LONG((cw - nw) / 2 * (1 + regionPanX)) + LONG(ox * cw), tp = crop.top + LONG((ch - nh) / 2 * (1 + regionPanY)) + LONG(oy * ch);
       l = std::clamp<LONG>(l, 0, LONG(T.v->w) - nw) & ~1;
       tp = std::clamp<LONG>(tp, 0, LONG(T.v->h) - nh) & ~1;
       crop = {l, tp, l + nw, tp + nh};

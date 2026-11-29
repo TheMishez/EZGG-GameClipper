@@ -309,7 +309,7 @@ function stRenderBin() {
         if (st.clips.length < 2) return toast("Add at least two clips first");
         stPush(); st.clips.slice(0, -1).forEach((c) => (c.tr = { type: "dissolve", dur: 0.5, ease: "inout" })); stChanged(true);
       } }, "Cross dissolve on every cut"),
-      h("button", { class: "btn ghost small", onclick: () => { stPush(); st.clips.forEach((c) => (c.tr = null)); stChanged(true); } }, "Remove all transitions"));
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); st.clips.forEach((c) => (c.tr = null)); if (stUi.sel?.kind === "trans") stUi.sel = null; stChanged(true); } }, "Remove all transitions"));
   } else if (stUi.binTab === "audio") {
     list.append(
       h("button", { class: "btn small", style: "width:100%", onclick: async () => {
@@ -423,6 +423,13 @@ function stSegBtns(opts, cur, on) {
   return h("div", { class: "seg wide" }, opts.map(([v, l]) => h("button", { class: String(cur) === String(v) ? "on" : "", onclick: () => { stPush(); on(v); stChanged(true); } }, l)));
 }
 function stRenderInspector() {
+  // a selection that no longer exists (e.g. a removed transition) falls back to the project view
+  if (stUi.sel?.kind === "trans" && !stSelItem()?.tr) stUi.sel = null;
+  if (stUi.sel && !stSelItem()) stUi.sel = null;
+  try { stRenderInspectorInner(); }
+  catch (e) { console.error(e); stUi.sel = null; try { stRenderInspectorInner(); } catch {} }
+}
+function stRenderInspectorInner() {
   const box = $("#stInsp");
   if (!box) return;
   box.innerHTML = "";
@@ -535,7 +542,8 @@ function stRenderInspector() {
         stSlider("Zoom", 1, 3, 0.05, () => c.zoom, (v) => (c.zoom = v), (v) => v.toFixed(2) + "×"),
         stSlider("Left/right", 0, 1, 0.01, () => c.panX, (v) => (c.panX = v), (v) => Math.round(v * 100) + "%"),
         stSlider("Up/down", 0, 1, 0.01, () => c.panY, (v) => (c.panY = v), (v) => Math.round(v * 100) + "%"),
-        h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
+        h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it."),
+        stABBox()),
       stColorPanel(c),
       stFxPanel(c));
   } else if (kind === "title") {
@@ -605,9 +613,9 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   if (st.fill === "crop") { if (W / H > ar) cw = H * ar; else ch = W / ar; }
   cw /= c.zoom; ch /= c.zoom;
   let cx = (W - cw) * c.panX, cy = (H - ch) * c.panY;
-  if (mo.z > 1.0001 || mo.ox || mo.oy) {  // shake / punch-in, like the export
+  if (mo.z > 1.0001 || mo.ox || mo.oy) {  // shake / punch-in / region zoom, like the export
     const nw = cw / mo.z, nh = ch / mo.z;
-    cx = clamp(cx + (cw - nw) / 2 + mo.ox * cw, 0, W - nw); cy = clamp(cy + (ch - nh) / 2 + mo.oy * ch, 0, H - nh);
+    cx = clamp(cx + ((cw - nw) / 2) * (1 + (mo.px || 0)) + mo.ox * cw, 0, W - nw); cy = clamp(cy + ((ch - nh) / 2) * (1 + (mo.py || 0)) + mo.oy * ch, 0, H - nh);
     cw = nw; ch = nh;
   }
   const SW = stage.clientWidth, SH = stage.clientHeight;
@@ -707,6 +715,7 @@ function stPlace(t) {
     const eff = stEffClip(stClipDefaults(c), t);
     const mo = stMotion(eff.c, t, src);
     mo.z *= eff.zoom;
+    mo.px = eff.panX; mo.py = eff.panY;
     stFrame(slot, eff.c, mo);
     $("#stFl" + slot.k).style.cssText = `background:#fff;opacity:${mo.flash}`;
     slot.fade.style.background = c.fadeColor === "white" ? "#fff" : "#000";
@@ -1940,7 +1949,8 @@ function stColorPanel(c) {
     h("div", { class: "st-row" },
       h("button", { class: "btn ghost small", onpointerdown: () => { stUi.bypass = true; stPlace(stUi.t); }, onpointerup: () => { stUi.bypass = false; stPlace(stUi.t); }, onpointerleave: () => { if (stUi.bypass) { stUi.bypass = false; stPlace(stUi.t); } } }, "Hold to compare"),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.color = { ...k }; x.bright = c.bright; x.contrast = c.contrast; x.sat = c.sat; } stChanged(true); toast("Grade copied to every clip"); } }, "Copy to all clips"),
-      h("button", { class: "btn ghost small", onclick: () => { stPush(); stApplyLook(c, "none"); stChanged(true); } }, "Reset")));
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); stApplyLook(c, "none"); stChanged(true); } }, "Reset")),
+    stABBox());
 }
 function stFxPanel(c) {
   stClipDefaults(c);
@@ -1956,13 +1966,17 @@ function stFxPanel(c) {
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.punch, onchange: (e) => { stPush(); f.punch = e.target.checked; stChanged(true); } }), h("span", {}, "Punch-in zoom on every kill")),
     h("p", { class: "muted small" }, hasKills ? `${c.kills.filter((k) => k >= c.in && k <= c.out).length} kill(s) in this clip (from CS2 auto-clipping).` : "Kill effects need a clip with kills recorded by CS2 auto-clipping."),
     h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const x of st.clips) { stClipDefaults(x); x.fx = { ...f }; } stChanged(true); toast("Effects copied to every clip"); } }, "Copy to all clips"),
-    h("div", { class: "st-abbox" },
+    stABBox());
+}
+function stABBox() {
+  return h("div", { class: "st-abbox" },
       h("b", {}, "Only for part of the video?"),
       h("p", { class: "muted small" }, "Put the playhead where it should start and set A, move to where it ends and set B, then add an effect region. Keys: I = A, O = B."),
       h("div", { class: "st-row" },
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Set A"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ Set B"),
-        h("button", { class: "btn small", onclick: () => stAddFxRegion() }, "✦ Add effect A→B"))));
+        h("button", { class: "btn small", onclick: () => stAddFxRegion() }, "✦ Add effect A→B")),
+      h("p", { class: "muted small" }, "The region has its own zoom & position, color and effects, so the rest of the clip stays as it is."));
 }
 
 // ---------------- text in the preview (mirrors the exporter's DrawTitle) ----------------
@@ -2339,7 +2353,8 @@ function stAutoEditDialog() {
 }
 
 // ---------------- effect regions (A -> B) ----------------
-const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, zoom: 1, exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1 };
+const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, zoom: 1, panX: 0, panY: 0,
+  exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FXR_PRESETS = [
   ["Hit shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }],
   ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }],
@@ -2367,9 +2382,9 @@ function stAddFxRegion(preset) {
 // the clip as it should look at time t, with any effect regions on top (same maths as the export)
 function stEffClip(c, t) {
   const rs = (st.fxr || []).filter((r) => t >= r.at && t < r.at + r.dur);
-  if (!rs.length) return { c, zoom: 1 };
+  if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
   const e = { ...c, color: { ...c.color }, fx: { ...c.fx } };
-  let zoom = 1;
+  let zoom = 1, panX = 0, panY = 0;
   for (const r of rs) {
     let k = 1;
     if (r.rampIn > 0) k = Math.min(k, (t - r.at) / r.rampIn);
@@ -2380,9 +2395,12 @@ function stEffClip(c, t) {
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;
     e.sat *= 1 + (r.sat - 1) * k;
-    zoom *= 1 + (r.zoom - 1) * k;
+    zoom *= 1 + ((r.zoom ?? 1) - 1) * k;
+    panX += (r.panX || 0) * k;
+    panY += (r.panY || 0) * k;
+    if (r.splitAmt > 0) { e.color.splitSh = r.splitSh; e.color.splitHi = r.splitHi; e.color.splitAmt = (e.color.splitAmt || 0) * (1 - k) + r.splitAmt * k; }
   }
-  return { c: e, zoom };
+  return { c: e, zoom, panX: clamp(panX, -1, 1), panY: clamp(panY, -1, 1) };
 }
 function stFxrPanel(r) {
   const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
@@ -2393,16 +2411,33 @@ function stFxrPanel(r) {
       h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
       S2("Ease in", 0, 3, 0.05, "rampIn", (v) => v.toFixed(2) + "s"),
       S2("Ease out", 0, 3, 0.05, "rampOut", (v) => v.toFixed(2) + "s")),
+    panel("Zoom & position",
+      S2("Zoom", 1, 3, 0.01, "zoom", (v) => v.toFixed(2) + "×"),
+      S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
+      S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
+      h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
     panel("Effects",
-      S2("Zoom", 1, 2.5, 0.01, "zoom", (v) => v.toFixed(2) + "×"),
       S2("Blur", 0, 1, 0.02, "blur"), S2("Sharpen", 0, 1, 0.02, "sharpen"), S2("Glow", 0, 1, 0.02, "glow"),
       S2("Vignette", 0, 1, 0.02, "vignette"), S2("Shake", 0, 1, 0.02, "shake"), S2("RGB split", 0, 1, 0.02, "chroma")),
     panel("Color",
+      h("div", { class: "st-looks" }, ST_LOOKS.map(([key, label, v]) => h("button", { class: (r.look || "none") === key ? "on" : "", onclick: () => {
+        stPush();
+        for (const f of ["exposure", "temp", "tint", "hi", "sh", "vib", "splitAmt"]) r[f] = 0;
+        r.contrast = 1; r.sat = 1; r.splitSh = r.splitHi = "#808080";
+        Object.assign(r, v, { look: key });
+        stChanged(true);
+      } }, label))),
       S2("Exposure", -2, 2.5, 0.05, "exposure", (v) => (v > 0 ? "+" : "") + v.toFixed(2)),
       S2("Contrast", 0.5, 1.6, 0.01, "contrast", (v) => Math.round(v * 100) + "%"),
-      S2("Saturation", 0, 2, 0.01, "sat", (v) => Math.round(v * 100) + "%"),
-      S2("Temp", -1, 1, 0.02, "temp"), S2("Highlights", -1, 1, 0.02, "hi"), S2("Shadows", -1, 1, 0.02, "sh"),
-      h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(r, ST_FXR0, { rampIn: r.rampIn, rampOut: r.rampOut }); stChanged(true); } }, "Reset effects")),
+      S2("Highlights", -1, 1, 0.02, "hi"), S2("Shadows", -1, 1, 0.02, "sh"),
+      S2("Temp", -1, 1, 0.02, "temp"), S2("Tint", -1, 1, 0.02, "tint"),
+      S2("Saturation", 0, 2, 0.01, "sat", (v) => Math.round(v * 100) + "%"), S2("Vibrance", -1, 1, 0.02, "vib"),
+      h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Split tone"),
+        h("label", { class: "st-colpick" }, "Shadows", h("input", { type: "color", value: r.splitSh || "#808080", onchange: (e) => { stPush(); r.splitSh = e.target.value; if (!r.splitAmt) r.splitAmt = 0.4; stChanged(true); } })),
+        h("label", { class: "st-colpick" }, "Highlights", h("input", { type: "color", value: r.splitHi || "#808080", onchange: (e) => { stPush(); r.splitHi = e.target.value; if (!r.splitAmt) r.splitAmt = 0.4; stChanged(true); } }))),
+      S2("Split amount", 0, 1, 0.02, "splitAmt", (v) => Math.round(v * 100) + "%"),
+      h("p", { class: "muted small" }, "Added on top of the clip's own grade, only between A and B."),
+      h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(r, ST_FXR0, { rampIn: r.rampIn, rampOut: r.rampOut }); stChanged(true); } }, "Reset everything")),
   ];
 }
 
