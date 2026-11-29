@@ -201,7 +201,9 @@ Settings LoadSettings() {
     t.delaySec = Num(st, L"delaySec", t.delaySec, 0, 20);
     t.clipSec = Num(st, L"clipSec", t.clipSec, 10, 120);
     t.highlights = Bool(st, L"highlights", t.highlights);
-    t.highlightMode = Str(st, L"highlightMode", t.highlightMode) == L"full" ? L"full" : L"smart";
+    t.highlightMode = Str(st, L"highlightMode", t.highlightMode);
+    if (t.highlightMode != L"full" && t.highlightMode != L"vod") t.highlightMode = L"smart";
+    t.vodQuality = Str(st, L"vodQuality", t.vodQuality) == L"720p" ? L"720p" : L"source";
     t.highlightCount = Num(st, L"highlightCount", t.highlightCount, 1, 50);
     t.keepRecording = Bool(st, L"keepRecording", t.keepRecording);
   }

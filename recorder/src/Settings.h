@@ -99,7 +99,8 @@ struct StreamerSettings {
   uint32_t delaySec = 6;                // keep recording this long after the trigger (reactions)
   uint32_t clipSec = 30;
   bool highlights = true;               // best moments of the stream, saved when you stop
-  std::wstring highlightMode = L"smart";  // smart = save candidate moments as they happen (little disk) | full = record the whole session
+  std::wstring highlightMode = L"smart";  // smart = save candidate moments as they happen (little disk) | full = record the whole session | vod = from the Twitch VOD after the stream
+  std::wstring vodQuality = L"source";   // vod mode: source | 720p
   uint32_t highlightCount = 10;
   bool keepRecording = false;           // keep the full session file after highlights are made
 };

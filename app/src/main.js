@@ -421,12 +421,17 @@ const PAGES = [
         { k: "streamer.clipSec", type: "select", label: "Clip length", show: () => get("streamer.liveClips"),
           options: [[20, "20 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "1 minute"]] },
       ] },
-      { title: "Highlights after the stream", show: () => get("streamer.enabled"), desc: "When you close the game, the moments where chat, your voice and the game went off the most are saved as clips.", rows: [
+      { title: "Highlights after the stream", show: () => get("streamer.enabled"), desc: "After you stop, the moments where chat, your voice and the game went off the most are saved as clips.", rows: [
         { k: "streamer.highlights", type: "toggle", label: "Make highlights", desc: () => !get("streamer.highlights") ? "Off." : status?.highlightsBusy ? "Making highlights now…" : "On." },
         { k: "streamer.highlightMode", type: "radio", show: () => get("streamer.highlights"), options: [
           ["smart", "Save moments as they happen (recommended)", () => `Keeps a short clip of every moment that could be a highlight, about ${Math.round(get("video.bitrateKbps") * 28 / 8 / 1000)} MB each, and never more than ${Math.max(12, get("streamer.highlightCount") * 3)} at once. At the end the best ones go to your library and the rest are deleted. No full recording, so it needs very little space.`],
           ["full", "Record the whole stream", () => `Most accurate: the whole session is recorded, then the best moments are cut out. Uses about ${(get("video.bitrateKbps") * 3600 / 8 / 1e6).toFixed(0)} GB per hour while you stream.`],
+          ["vod", "From my Twitch VOD", "Nothing is recorded here. A few minutes after your stream ends, the clipper reads the VOD's chat replay and sound, then downloads only the best moments from Twitch. Works for streams from any PC. Needs “Store past broadcasts” on in Twitch. Uses Twitch's website API (not an official download feature), so it can stop working if Twitch changes it."],
         ] },
+        { k: "streamer.vodQuality", type: "seg", label: "VOD clip quality", show: () => get("streamer.highlights") && get("streamer.highlightMode") === "vod",
+          desc: () => status?.twitchLive ? "● You're live. Highlights are made a few minutes after the stream ends." : "Highlights are made a few minutes after your stream ends.",
+          options: [["source", "Source"], ["720p", "720p"]] },
+        { type: "custom", render: vodCard, show: () => get("streamer.highlights") && get("streamer.highlightMode") === "vod" },
         { k: "streamer.highlightCount", type: "select", label: "How many", show: () => get("streamer.highlights"),
           options: [[5, "Top 5"], [10, "Top 10"], [20, "Top 20"]] },
         { k: "streamer.keepRecording", type: "toggle", label: "Keep the full recording", show: () => get("streamer.highlights") && get("streamer.highlightMode") === "full",
@@ -679,6 +684,43 @@ function monitorPicker() {
   draw();
   rec("monitors").then((m) => { monitors = m; draw(); }).catch(() => {});
   return h("div", { class: "row block", style: "position:relative" }, h("div", { style: "position:relative;width:600px;margin:0 auto" }, box));
+}
+
+// Highlights from a Twitch VOD, on demand (latest past broadcast, or a pasted link)
+function vodCard() {
+  const link = h("input", { type: "text", placeholder: "Paste a VOD link, or leave empty for your latest stream", style: "min-width:300px" });
+  const bar = h("div", { class: "scanbar hidden" }, h("i"));
+  const msg = h("span", { class: "desc" }, "Run it now instead of waiting for the next stream to end.");
+  const btn = h("button", { class: "btn small" }, "Get highlights");
+  const stop = h("button", { class: "btn ghost small hidden" }, "Cancel");
+  let timer = null;
+  const poll = async () => {
+    let s;
+    try { s = await rec("vod_status"); } catch { return; }
+    bar.classList.toggle("hidden", !s.running);
+    bar.firstChild.style.width = Math.round((s.progress || 0) * 100) + "%";
+    btn.disabled = s.running;
+    stop.classList.toggle("hidden", !s.running);
+    if (s.running) { msg.textContent = `${s.title ? "“" + s.title + "” · " : ""}${s.stage}… ${Math.round((s.progress || 0) * 100)}%`; timer = setTimeout(poll, 800); return; }
+    if (timer === null) return;
+    msg.textContent = s.error ? s.error : `✓ ${s.made} highlight${s.made === 1 ? "" : "s"} saved to your library`;
+    if (s.made) { loadClips().catch(() => {}); actionToast(`${s.made} Twitch highlights saved`, s.title || "", [["▶ Open library", () => go("library")]]); }
+    timer = null;
+  };
+  btn.onclick = async () => {
+    if (!get("streamer.channel") && !link.value.trim()) return toast("Type your Twitch channel above, or paste a VOD link", 4000);
+    try {
+      const r = await rec("vod\t" + link.value.trim());
+      if (!r.ok) return toast(r.error || "Couldn't start", 4000);
+    } catch (e) { return toast("Couldn't start: " + e, 4000); }
+    timer = 0;
+    poll();
+  };
+  stop.onclick = () => rec("vod_cancel").catch(() => {});
+  rec("vod_status").then((s) => { if (s.running) { timer = 0; poll(); } }).catch(() => {});
+  return h("div", { class: "row block" },
+    h("div", { class: "lbl" }, h("b", {}, "Make highlights from a VOD now"), msg, bar),
+    h("div", { class: "ctl" }, link, btn, stop));
 }
 
 // "Scan a video" for highlights (any recording: a VOD, an OBS file)
@@ -1202,8 +1244,8 @@ function libShown() {
   const q = filterText.toLowerCase();
   const shown = clips.filter((c) => !!c.exported === (page === "exports") && (!q || c.name.toLowerCase().includes(q)) &&
     (fk !== "starred" || c.starred) && (fk !== "auto" || c.name.includes("_CS2_")) &&
-    (fk !== "stream" || /_(Stream_|Highlight_)/.test(c.name)) &&
-    (fk !== "manual" || (!c.name.includes("_CS2_") && !/_(Stream_|Highlight_)/.test(c.name) && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
+    (fk !== "stream" || /_(Stream_|Highlight_|Twitch_)/.test(c.name)) &&
+    (fk !== "manual" || (!c.name.includes("_CS2_") && !/_(Stream_|Highlight_|Twitch_)/.test(c.name) && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
   const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, big: (a, b) => b.size - a.size,
     kills: (a, b) => killsOf(b) - killsOf(a) || b.modified - a.modified, name: (a, b) => a.name.localeCompare(b.name) }[libSort];
   return shown.sort(by);
@@ -1637,6 +1679,7 @@ const WHATS_NEW = [
     "Streamer mode (Settings → Streaming): clips when chat types !clip, goes crazy or spams hype words, or when you shout or laugh",
     "Stream highlights: the best moments of your stream are saved as clips when you close the game. It saves moments as they happen, so it needs very little disk space (or record the whole stream, your choice)",
     "Scan a video: pick any stream or OBS recording and get its best moments as clips",
+    "Highlights from your Twitch VOD: chat replay + sound pick the best moments, and only those get downloaded",
     "New “Stream clips” filter in the library",
   ]],
   ["0.1.90", [

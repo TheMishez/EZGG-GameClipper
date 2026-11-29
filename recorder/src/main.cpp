@@ -30,6 +30,7 @@
 #include "VideoEncoder.h"
 #include "Webcam.h"
 #include "Streamer.h"
+#include "TwitchVod.h"
 
 constexpr UINT WM_APP_RELOAD = WM_APP + 1;
 constexpr UINT WM_APP_SAVE = WM_APP + 2;
@@ -38,6 +39,7 @@ constexpr UINT WM_APP_RECORD = WM_APP + 4;
 constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3, kRecordHotkeyId = 4;
 
 static Toast g_toast;
+static VodJob g_vod;
 static MicMeter g_meter;
 static Exporter g_export;
 static InputRecorder g_inputs;
@@ -57,6 +59,7 @@ class Recorder {
   void Tick();
   std::string Status();
   std::string Trim(const std::string& args);
+  VodJobParams VodParams(const std::string& vodOrUrl);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
   bool IsRecording() const { return running_; }
   std::wstring Game() const { return game_.exe; }
@@ -89,7 +92,8 @@ class Recorder {
   bool camOn_ = false;
   // streaming: Twitch chat + mic loudness -> live clips; whole session -> best moments afterwards
   TwitchChat chat_;
-  std::wstring chatFor_;
+  std::wstring chatFor_, watchFor_;
+  LiveWatcher watcher_;  // "from the Twitch VOD": notices when the stream ends
   std::mutex chatCfgMtx_;
   std::string chatCmd_, chatWho_;
   std::vector<std::string> chatWords_;
@@ -586,6 +590,17 @@ void Recorder::SyncChat() {
   }
   spCooldown_ = st.cooldownSec;
   spDelay_ = st.delaySec;
+  const std::wstring watch = st.enabled && st.highlights && st.highlightMode == L"vod" ? st.channel : L"";
+  if (watch != watchFor_) {
+    watcher_.Stop();
+    watchFor_ = watch;
+    if (!watch.empty())
+      watcher_.Start(Utf8(watch), [this] {
+        auto p = VodParams("");
+        p.skipIfDone = true;
+        g_vod.Start(p);
+      });
+  }
   const std::wstring want = st.enabled ? st.channel : L"";
   if (want == chatFor_) return;
   chat_.Stop();
@@ -692,7 +707,8 @@ void Recorder::BeginSession() {
   streamOn_ = true;
   candDir_.clear();
   if (!s_.streamer.highlights || sw_.Active()) return;
-  if (s_.streamer.highlightMode != L"full") {
+  if (s_.streamer.highlightMode == L"vod") return;  // made from the Twitch VOD after the stream: nothing stored here
+  if (s_.streamer.highlightMode == L"smart") {
     candDir_ = outDir_ + L"\\.stream-moments";
     CreateDirectoryW(candDir_.c_str(), nullptr);
     SetFileAttributesW(candDir_.c_str(), FILE_ATTRIBUTE_HIDDEN);
@@ -807,6 +823,19 @@ void Recorder::EndSession() {
     if (made) g_toast.Show(L"Stream highlights ready", std::to_wstring(made) + L" clips in your library", notifyPos);
     CoUninitialize();
   }).detach();
+}
+
+VodJobParams Recorder::VodParams(const std::string& vodOrUrl) {
+  VodJobParams p;
+  std::lock_guard lk(chatCfgMtx_);
+  p.vodOrUrl = vodOrUrl;
+  p.channel = Utf8(chatFor_.empty() ? s_.streamer.channel : chatFor_);
+  p.count = (int)s_.streamer.highlightCount;
+  p.quality = Utf8(s_.streamer.vodQuality);
+  p.command = chatCmd_;
+  p.hypeWords = chatWords_;
+  p.outDir = outDir_;
+  return p;
 }
 
 // keeps the pool of candidate moments small: past the cap, the weakest one so far is deleted
@@ -1174,6 +1203,7 @@ std::string Recorder::Status() {
     << ",\"cs2Seen\":" << gsi_.SecondsSinceMessage()
     << ",\"chatConnected\":" << (chat_.Connected() ? "true" : "false") << ",\"chatPerMin\":" << chat_.MessagesLastMinute()
     << ",\"chatChannel\":\"" << JsonEscape(Wide(chat_.Channel())) << "\",\"streamSession\":" << (sw_.Active() ? "true" : "false")
+    << ",\"twitchLive\":" << (watcher_.Live() ? "true" : "false") << ",\"vodBusy\":" << (g_vod.Running() ? "true" : "false")
     << ",\"highlightsBusy\":" << (highlightsBusy_ ? "true" : "false") << ",\"highlightsMade\":" << highlightsMade_.load()
     << ",\"webcam\":" << (camOn_ && cam_.Running() ? "true" : "false") << ",\"webcamName\":\"" << JsonEscape(Wide(cam_.Name()))
     << "\",\"webcamError\":\"" << JsonEscape(Wide(s_.webcam.enabled ? cam_.Error() : std::string())) << "\"" << [] {
@@ -1272,6 +1302,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "export_status") return g_export.Status();
     if (cmd.rfind("scan\t", 0) == 0) return ScanStart(cmd.substr(5), rec.OutDir());
     if (cmd == "scan_status") return ScanStatus();
+    if (cmd.rfind("vod\t", 0) == 0) return g_vod.Start(rec.VodParams(cmd.substr(4)));
+    if (cmd == "vod_status") return g_vod.Status();
+    if (cmd == "vod_cancel") { g_vod.Cancel(); return "{\"ok\":true}"; }
     if (cmd == "scan_cancel") { g_scan.cancel = true; return "{\"ok\":true}"; }
     if (cmd == "export_cancel") { g_export.Cancel(); return "{\"ok\":true}"; }
     if (cmd == "mark") { PostThreadMessageW(mainThread, WM_APP_MARK, 0, 0); return "{\"ok\":true}"; }
@@ -1351,6 +1384,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   rec.Stop();
   g_scan.cancel = true;
   if (g_scan.th.joinable()) g_scan.th.join();
+  g_vod.Join();
   g_meter.Stop();
   g_toast.Stop();
   MFShutdown();

@@ -76,7 +76,7 @@ fn default_settings() -> Value {
         "chatSpikes": true, "hypeWords": true,
         "words": "W,LUL,LOL,LMAO,KEKW,OMEGALUL,POG,POGGERS,POGCHAMP,CLIP,CLIP IT,HOLY,WTF,NO WAY,INSANE",
         "chatSens": 2, "micSpikes": false, "micSens": 2, "cooldownSec": 30, "delaySec": 6, "clipSec": 30,
-        "highlights": true, "highlightMode": "smart", "highlightCount": 10, "keepRecording": false
+        "highlights": true, "highlightMode": "smart", "vodQuality": "source", "highlightCount": 10, "keepRecording": false
     });
     v
 }
