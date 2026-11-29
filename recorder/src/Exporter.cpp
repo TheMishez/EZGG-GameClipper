@@ -57,11 +57,13 @@ struct Segment {
   double splitSh[3] = {0, 0, 0}, splitHi[3] = {0, 0, 0};  // tint offsets per channel (B, G, R order)
   // effects
   double blur = 0, sharpen = 0, vignette = 0, shake = 0, glow = 0, chroma = 0;
+  double grain = 0, letterbox = 0, pixelate = 0, posterize = 0;
   bool flash = false, punch = false;
   std::vector<double> kills;  // source seconds of kills (for flash / punch)
   bool FxPlain() const {
     return exposure == 0 && temp == 0 && tint == 0 && hi == 0 && sh == 0 && vib == 0 && splitAmt == 0 && blur == 0 &&
-           sharpen == 0 && vignette == 0 && shake == 0 && glow == 0 && chroma == 0 && !flash && !punch;
+           sharpen == 0 && vignette == 0 && shake == 0 && glow == 0 && chroma == 0 && grain == 0 && letterbox == 0 &&
+           pixelate == 0 && posterize == 0 && !flash && !punch;
   }
   std::vector<std::pair<double, double>> ramp;  // speed keyframes: (source seconds, speed)
   std::string trType;                           // transition into the NEXT segment ("" = cut)
@@ -94,6 +96,7 @@ struct Title {
 struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
   double start = 0, end = 0, rampIn = 0.2, rampOut = 0.2;
   double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1, panX = 0, panY = 0;
+  double grain = 0, letterbox = 0, pixelate = 0, posterize = 0;
   double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, contrast = 1, sat = 1, splitAmt = 0;
   double splitSh[3] = {0, 0, 0}, splitHi[3] = {0, 0, 0};
 };
@@ -256,6 +259,10 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
         g.shake = std::clamp(Num(f, L"shake", 0), 0.0, 1.0);
         g.glow = std::clamp(Num(f, L"glow", 0), 0.0, 1.0);
         g.chroma = std::clamp(Num(f, L"chroma", 0), 0.0, 1.0);
+        g.grain = std::clamp(Num(f, L"grain", 0), 0.0, 1.0);
+        g.letterbox = std::clamp(Num(f, L"letterbox", 0), 0.0, 1.0);
+        g.pixelate = std::clamp(Num(f, L"pixelate", 0), 0.0, 1.0);
+        g.posterize = std::clamp(Num(f, L"posterize", 0), 0.0, 1.0);
         g.flash = f.HasKey(L"flash") && f.GetNamedValue(L"flash").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"flash");
         g.punch = f.HasKey(L"punch") && f.GetNamedValue(L"punch").ValueType() == JsonValueType::Boolean && f.GetNamedBoolean(L"punch");
       }
@@ -382,6 +389,10 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.shake = std::clamp(Num(r, L"shake", 0), 0.0, 1.0);
       x.chroma = std::clamp(Num(r, L"chroma", 0), 0.0, 1.0);
       x.zoom = std::clamp(Num(r, L"zoom", 1), 1.0, 3.0);
+      x.grain = std::clamp(Num(r, L"grain", 0), 0.0, 1.0);
+      x.letterbox = std::clamp(Num(r, L"letterbox", 0), 0.0, 1.0);
+      x.pixelate = std::clamp(Num(r, L"pixelate", 0), 0.0, 1.0);
+      x.posterize = std::clamp(Num(r, L"posterize", 0), 0.0, 1.0);
       x.panX = std::clamp(Num(r, L"panX", 0), -1.0, 1.0);
       x.panY = std::clamp(Num(r, L"panY", 0), -1.0, 1.0);
       x.splitAmt = std::clamp(Num(r, L"splitAmount", 0), 0.0, 1.0);
@@ -1121,6 +1132,58 @@ struct Painter {
       }
     }
   }
+  void FxPosterize(double amt) {  // fewer colour levels: comic / poster look
+    if (amt <= 0) return;
+    GdiFlush();
+    const int n = std::max(2, int(std::lround(16 - amt * 13)));
+    uint8_t lut[256];
+    for (int v = 0; v < 256; ++v) lut[v] = uint8_t(std::min(255, int(std::floor(v / 256.0 * n)) * 255 / (n - 1)));
+    uint8_t* p = bits;
+    for (size_t i = 0, c = size_t(ow) * oh; i < c; ++i, p += 4) { p[0] = lut[p[0]]; p[1] = lut[p[1]]; p[2] = lut[p[2]]; }
+  }
+  void FxPixelate(double amt) {  // big square blocks (censor / retro)
+    if (amt <= 0) return;
+    GdiFlush();
+    const int b = std::max(2, int(amt * oh / 30));
+    for (int y0 = 0; y0 < oh; y0 += b)
+      for (int x0 = 0; x0 < ow; x0 += b) {
+        const int y1 = std::min(oh, y0 + b), x1 = std::min(ow, x0 + b);
+        unsigned sum[3] = {0, 0, 0}, n = 0;
+        for (int y = y0; y < y1; y += 2)
+          for (int x = x0; x < x1; x += 2) { const uint8_t* q = bits + (size_t(y) * ow + x) * 4; sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2]; ++n; }
+        if (!n) continue;
+        const uint8_t c0 = uint8_t(sum[0] / n), c1 = uint8_t(sum[1] / n), c2 = uint8_t(sum[2] / n);
+        for (int y = y0; y < y1; ++y) {
+          uint8_t* q = bits + (size_t(y) * ow + x0) * 4;
+          for (int x = x0; x < x1; ++x, q += 4) { q[0] = c0; q[1] = c1; q[2] = c2; }
+        }
+      }
+  }
+  uint32_t grainSeed = 0x9E3779B9u;
+  void FxGrain(double amt) {  // fresh film grain every frame
+    if (amt <= 0) return;
+    GdiFlush();
+    const int k = int(amt * 70);
+    uint32_t r = grainSeed = grainSeed * 1664525u + 1013904223u;
+    uint8_t* p = bits;
+    for (size_t i = 0, c = size_t(ow) * oh; i < c; ++i, p += 4) {
+      r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+      const int d = int(r & 255) - 128;
+      const int off = (d * k) >> 7;
+      p[0] = uint8_t(std::clamp(p[0] + off, 0, 255));
+      p[1] = uint8_t(std::clamp(p[1] + off, 0, 255));
+      p[2] = uint8_t(std::clamp(p[2] + off, 0, 255));
+    }
+  }
+  void FxLetterbox(double amt) {  // cinema bars top and bottom
+    if (amt <= 0) return;
+    GdiFlush();
+    const int bar = std::min(oh / 2, int(amt * oh * 0.125));
+    for (int y = 0; y < bar; ++y) {
+      memset(bits + size_t(y) * ow * 4, 0, size_t(ow) * 4);
+      memset(bits + size_t(oh - 1 - y) * ow * 4, 0, size_t(ow) * 4);
+    }
+  }
   void FxVignette(double amt) {
     if (amt <= 0) return;
     GdiFlush();
@@ -1787,6 +1850,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       Gm.vignette = std::min(1.0, Gm.vignette + r.vignette * k);
       Gm.shake = std::min(1.0, Gm.shake + r.shake * k);
       Gm.chroma = std::min(1.0, Gm.chroma + r.chroma * k);
+      Gm.grain = std::min(1.0, Gm.grain + r.grain * k);
+      Gm.letterbox = std::min(1.0, Gm.letterbox + r.letterbox * k);
+      Gm.pixelate = std::min(1.0, Gm.pixelate + r.pixelate * k);
+      Gm.posterize = std::min(1.0, Gm.posterize + r.posterize * k);
       Gm.exposure += r.exposure * k;
       Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
       Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
@@ -1849,7 +1916,11 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     painter.FxSharpen(G.sharpen);
     painter.FxGlow(G.glow);
     painter.FxChroma(G.chroma);
+    painter.FxPosterize(G.posterize);
+    painter.FxPixelate(G.pixelate);
     painter.FxVignette(G.vignette);
+    painter.FxGrain(G.grain);
+    painter.FxLetterbox(G.letterbox);
     if (flash > 0) painter.Grade(1, 1, 1, flash, RGB(255, 255, 255));
     double fa = 0;
     if (G.fadeIn > 0 && lt < G.fadeIn) fa = std::max(fa, 1 - lt / G.fadeIn);

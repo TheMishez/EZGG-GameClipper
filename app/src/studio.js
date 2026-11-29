@@ -223,7 +223,9 @@ function renderStudio(view) {
           h("div", { class: "st-stage", id: "stStage" },
             h("canvas", { id: "stBg", width: 48, height: 48 }),
             ...[0, 1].map((k) => h("div", { class: "st-clipbox hidden", id: "stBox" + k },
-              h("video", { id: "stVid" + k, preload: "auto", playsinline: true }), h("div", { class: "st-vig", id: "stVig" + k }), h("div", { class: "st-fade", id: "stFl" + k }), h("div", { class: "st-fade", id: "stCFade" + k }))),
+              h("video", { id: "stVid" + k, preload: "auto", playsinline: true }), h("canvas", { class: "st-pix hidden", id: "stPix" + k }),
+              h("div", { class: "st-grain", id: "stGrain" + k }), h("div", { class: "st-vig", id: "stVig" + k }),
+              h("div", { class: "st-bar t", id: "stBarT" + k }), h("div", { class: "st-bar b", id: "stBarB" + k }), h("div", { class: "st-fade", id: "stFl" + k }), h("div", { class: "st-fade", id: "stCFade" + k }))),
             ...[0, 1].map((k) => h("canvas", { class: "st-splitz hidden", id: "stSplit" + k })),
             h("div", { class: "st-fade", id: "stDip" }),
             h("div", { class: "st-ovs", id: "stOvs" }),
@@ -254,6 +256,15 @@ function renderStudio(view) {
     svg.style.position = "absolute";
     svg.innerHTML = `<defs><filter id="stF0" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"></filter><filter id="stF1" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"></filter></defs>`;
     document.body.append(svg);
+  }
+  if (!stUi.noise) {  // film-grain texture for the preview
+    const nc = document.createElement("canvas");
+    nc.width = nc.height = 128;
+    const ctx = nc.getContext("2d"), im = ctx.createImageData(128, 128);
+    for (let i = 0; i < im.data.length; i += 4) { const v = (Math.random() * 255) | 0; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; }
+    ctx.putImageData(im, 0, 0);
+    stUi.noise = nc.toDataURL();
+    document.documentElement.style.setProperty("--st-noise", `url(${stUi.noise})`);
   }
   for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stPaint(); });
   const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
@@ -428,6 +439,50 @@ function stRenderInspector() {
   if (stUi.sel && !stSelItem()) stUi.sel = null;
   try { stRenderInspectorInner(); }
   catch (e) { console.error(e); stUi.sel = null; try { stRenderInspectorInner(); } catch {} }
+  stCollapsePanels();
+}
+// ---------------- collapsible inspector panels ----------------
+// every section folds into a header; open ones are remembered (per kind of item), a dot marks changed settings
+try { stUi.open = JSON.parse(localStorage.getItem("ezgg.studio.open") || "{}"); } catch { stUi.open = {}; }
+function stPanelActive(title, it, kind) {
+  if (!it) return false;
+  const c = it, fx = c.fx || c, col = c.color || c;
+  const anyFx = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize"].some((k) => fx[k] > 0);
+  switch (title) {
+    case "Speed": return c.speed !== 1 || c.ramp?.length > 0;
+    case "Fades": return c.fadeIn > 0 || c.fadeOut > 0;
+    case "Audio": return c.vol !== 100 || c.mute;
+    case "Zoom & position": return kind === "fxr" ? c.zoom > 1 || c.panX || c.panY : c.zoom > 1 || c.panX !== 0.5 || c.panY !== 0.5;
+    case "Color": return kind === "fxr" ? !!(c.exposure || c.temp || c.tint || c.hi || c.sh || c.vib || c.splitAmt || c.contrast !== 1 || c.sat !== 1) : !stGradeIdentity(c);
+    case "Effects": return anyFx || !!(fx.flash || fx.punch);
+    case "Look": return c.opacity < 1 || c.radius > 0 || c.borderW > 0;
+  }
+  return false;
+}
+function stCollapsePanels() {
+  const box = $("#stInsp");
+  if (!box) return;
+  const kind = stUi.sel?.kind || "project", it = stSelItem();
+  const panels = [...box.querySelectorAll(":scope > .ed-panel")];
+  panels.forEach((p, i) => {
+    const h3 = p.querySelector(":scope > h3");
+    if (!h3 || p.dataset.fold) return;
+    p.dataset.fold = "1";
+    const title = h3.textContent.split(" · ")[0].trim();
+    const key = kind + ":" + title;
+    const body = h("div", { class: "ed-pbody" });
+    [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
+    p.append(body);
+    const open = stUi.open[key] ?? i === 0;
+    p.classList.toggle("closed", !open);
+    h3.classList.add("fold");
+    if (stPanelActive(title, it, kind)) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
+    h3.onclick = () => {
+      const now = p.classList.toggle("closed");
+      stUi.open[key] = !now;
+      try { localStorage.setItem("ezgg.studio.open", JSON.stringify(stUi.open)); } catch {}
+    };
+  });
 }
 function stRenderInspectorInner() {
   const box = $("#stInsp");
@@ -640,6 +695,21 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
   Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
+  // film grain / cinema bars / pixelate (overlays inside the clip box)
+  const fxo = c.fx || {};
+  const gr = $("#stGrain" + slot.k);
+  gr.style.opacity = (fxo.grain || 0) * 0.45;
+  if (fxo.grain > 0) gr.style.backgroundPosition = `${(Math.random() * 128) | 0}px ${(Math.random() * 128) | 0}px`;
+  const lb = (fxo.letterbox || 0) * 12.5;
+  $("#stBarT" + slot.k).style.height = $("#stBarB" + slot.k).style.height = lb + "%";
+  const px = $("#stPix" + slot.k);
+  if (fxo.pixelate > 0 && v.readyState >= 2) {
+    const blk = Math.max(2, (fxo.pixelate * SH) / 30), bw = Math.max(1, Math.round(dw / blk)), bh = Math.max(1, Math.round(dh / blk));
+    if (px.width !== bw || px.height !== bh) { px.width = bw; px.height = bh; }
+    try { px.getContext("2d").drawImage(v, cx, cy, cw, ch, 0, 0, bw, bh); } catch {}
+    px.style.filter = stFilterFor(slot.k, c);
+    px.classList.remove("hidden");
+  } else px.classList.add("hidden");
   const vig = $("#stVig" + slot.k), va = c.fx?.vignette || 0;
   vig.style.background = va > 0 ? `radial-gradient(ellipse at center, transparent ${Math.round(45 - va * 10)}%, rgba(0,0,0,${(va * 0.9).toFixed(2)}) 105%)` : "none";
 }
@@ -1486,6 +1556,7 @@ function stBuildSpec(fileName, presetKey) {
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     fxRegions: st.fxr.filter((r) => r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
       blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
+      grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
       exposure: r.exposure, temp: r.temp, tint: r.tint, highlights: r.hi, shadows: r.sh, vibrance: r.vib, contrast: r.contrast, saturation: r.sat })),
     overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer })),
@@ -1859,7 +1930,7 @@ const ST_LOOKS = [
   ["night", "Night", { temp: -0.6, exposure: -0.35, sat: 0.7, splitSh: "#102050", splitHi: "#9fb8ff", splitAmt: 0.5 }],
 ];
 const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
-const ST_FX0 = { blur: 0, sharpen: 0, vignette: 0, shake: 0, glow: 0, chroma: 0, flash: false, punch: false };
+const ST_FX0 = { blur: 0, sharpen: 0, vignette: 0, shake: 0, glow: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, flash: false, punch: false };
 function stClipDefaults(c) {
   // fill in missing settings IN PLACE: the inspector holds references to these objects
   c.color ??= {};
@@ -1899,10 +1970,10 @@ function stFilterFor(k, c) {
   stClipDefaults(c);
   if (stUi.bypass) return "none";
   const fx = c.fx;
-  const key = JSON.stringify([c.bright, c.contrast, c.sat, c.color, fx.blur, fx.sharpen, fx.glow, fx.chroma]);
+  const key = JSON.stringify([c.bright, c.contrast, c.sat, c.color, fx.blur, fx.sharpen, fx.glow, fx.chroma, fx.posterize]);
   const f = $("#stF" + k);
   if (!f) return "none";
-  if (stGradeIdentity(c) && !fx.blur && !fx.sharpen && !fx.glow && !fx.chroma) return "none";
+  if (stGradeIdentity(c) && !fx.blur && !fx.sharpen && !fx.glow && !fx.chroma && !fx.posterize) return "none";
   if (f.dataset.key !== key) {
     f.dataset.key = key;
     const tbl = (ch) => Array.from({ length: 33 }, (_, i) => stCurve(c, ch, i / 32).toFixed(4)).join(" ");
@@ -1923,6 +1994,11 @@ function stFilterFor(k, c) {
       x += `<feColorMatrix in="${last}" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="b"/><feOffset in="b" dx="${d}" result="bo"/>`;
       x += `<feComposite in="ro" in2="gg" operator="arithmetic" k2="1" k3="1" result="rg"/><feComposite in="rg" in2="bo" operator="arithmetic" k2="1" k3="1" result="ca"/>`;
       last = "ca";
+    }
+    if (fx.posterize > 0) {
+      const n = Math.max(2, Math.round(16 - fx.posterize * 13)), tv = Array.from({ length: n }, (_, i) => (i / (n - 1)).toFixed(3)).join(" ");
+      x += `<feComponentTransfer in="${last}" result="pz"><feFuncR type="discrete" tableValues="${tv}"/><feFuncG type="discrete" tableValues="${tv}"/><feFuncB type="discrete" tableValues="${tv}"/></feComponentTransfer>`;
+      last = "pz";
     }
     if (fx.blur > 0) { x += `<feGaussianBlur in="${last}" stdDeviation="${(fx.blur * 8).toFixed(2)}" result="bb"/>`; last = "bb"; }
     f.innerHTML = x;
@@ -1980,6 +2056,10 @@ function stFxPanel(c) {
     stSlider("Vignette", 0, 1, 0.02, () => f.vignette, (v) => (f.vignette = v), (v) => Math.round(v * 100)),
     stSlider("Shake", 0, 1, 0.02, () => f.shake, (v) => (f.shake = v), (v) => Math.round(v * 100)),
     stSlider("RGB split", 0, 1, 0.02, () => f.chroma, (v) => (f.chroma = v), (v) => Math.round(v * 100)),
+    stSlider("Film grain", 0, 1, 0.02, () => f.grain, (v) => (f.grain = v), (v) => Math.round(v * 100)),
+    stSlider("Cinema bars", 0, 1, 0.02, () => f.letterbox, (v) => (f.letterbox = v), (v) => Math.round(v * 100)),
+    stSlider("Pixelate", 0, 1, 0.02, () => f.pixelate, (v) => (f.pixelate = v), (v) => Math.round(v * 100)),
+    stSlider("Posterize", 0, 1, 0.02, () => f.posterize, (v) => (f.posterize = v), (v) => Math.round(v * 100)),
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.flash, onchange: (e) => { stPush(); f.flash = e.target.checked; stChanged(true); } }), h("span", {}, "White flash on every kill")),
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: f.punch, onchange: (e) => { stPush(); f.punch = e.target.checked; stChanged(true); } }), h("span", {}, "Punch-in zoom on every kill")),
     h("p", { class: "muted small" }, hasKills ? `${c.kills.filter((k) => k >= c.in && k <= c.out).length} kill(s) in this clip (from CS2 auto-clipping).` : "Kill effects need a clip with kills recorded by CS2 auto-clipping."),
@@ -2371,7 +2451,7 @@ function stAutoEditDialog() {
 }
 
 // ---------------- effect regions (A -> B) ----------------
-const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, zoom: 1, panX: 0, panY: 0,
+const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, zoom: 1, panX: 0, panY: 0,
   exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FXR_PRESETS = [
   ["Hit shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }],
@@ -2380,6 +2460,9 @@ const ST_FXR_PRESETS = [
   ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }],
   ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }],
   ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }],
+  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }],
+  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }],
+  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }],
 ];
 function stSetFlag(which) {
   // a selected effect region: A / B move its start / end to the playhead
@@ -2413,7 +2496,7 @@ function stAddFxRegion(preset, fromClip) {
     const col = { exposure: k.exposure, temp: k.temp, tint: k.tint, hi: k.hi, sh: k.sh, vib: k.vib, contrast: c.contrast, sat: c.sat, splitSh: k.splitSh, splitHi: k.splitHi, splitAmt: k.splitAmt, look: k.look };
     if (!stGradeIdentity(c)) { Object.assign(moved, col); stApplyLook(c, "none"); }
     const fx = {};
-    for (const n of ["blur", "sharpen", "glow", "vignette", "shake", "chroma"]) if (f[n]) { fx[n] = f[n]; f[n] = 0; }
+    for (const n of ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize"]) if (f[n]) { fx[n] = f[n]; f[n] = 0; }
     Object.assign(moved, fx);
   }
   // FX 1 unless something's already there at that time, then FX 2
@@ -2438,7 +2521,7 @@ function stEffClip(c, t) {
     if (r.rampIn > 0) k = Math.min(k, (t - r.at) / r.rampIn);
     if (r.rampOut > 0) k = Math.min(k, (r.at + r.dur - t) / r.rampOut);
     k = clamp(k, 0, 1); k = k * k * (3 - 2 * k);
-    for (const f of ["blur", "sharpen", "glow", "vignette", "shake", "chroma"]) e.fx[f] = Math.min(1, (e.fx[f] || 0) + r[f] * k);
+    for (const f of ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize"]) e.fx[f] = Math.min(1, (e.fx[f] || 0) + (r[f] || 0) * k);
     e.color.exposure += r.exposure * k;
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;
@@ -2471,7 +2554,8 @@ function stFxrPanel(r) {
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
     panel("Effects",
       S2("Blur", 0, 1, 0.02, "blur"), S2("Sharpen", 0, 1, 0.02, "sharpen"), S2("Glow", 0, 1, 0.02, "glow"),
-      S2("Vignette", 0, 1, 0.02, "vignette"), S2("Shake", 0, 1, 0.02, "shake"), S2("RGB split", 0, 1, 0.02, "chroma")),
+      S2("Vignette", 0, 1, 0.02, "vignette"), S2("Shake", 0, 1, 0.02, "shake"), S2("RGB split", 0, 1, 0.02, "chroma"),
+      S2("Film grain", 0, 1, 0.02, "grain"), S2("Cinema bars", 0, 1, 0.02, "letterbox"), S2("Pixelate", 0, 1, 0.02, "pixelate"), S2("Posterize", 0, 1, 0.02, "posterize")),
     panel("Color",
       h("div", { class: "st-looks" }, ST_LOOKS.map(([key, label, v]) => h("button", { class: (r.look || "none") === key ? "on" : "", onclick: () => {
         stPush();
@@ -2497,7 +2581,7 @@ function stFxrPanel(r) {
 function stFxrName(r) {
   const p = ST_FXR_PRESETS.find(([, v]) => Object.entries(v).every(([k, x]) => r[k] === x));
   if (p) return p[0];
-  const on = [["zoom", r.zoom > 1], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen],
+  const on = [["zoom", r.zoom > 1], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize],
     ["colour", r.exposure || r.temp || r.hi || r.sh || r.contrast !== 1 || r.sat !== 1]].filter(([, v]) => v).map(([n]) => n);
   return on.length ? on.join(" + ") : "Effect region";
 }

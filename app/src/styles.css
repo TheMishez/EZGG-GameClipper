@@ -380,7 +380,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-top { display: flex; align-items: center; gap: 8px; }
 .st-top .title-input { max-width: 280px; }
 .st-top select { width: auto; }
-.st-mid { display: grid; grid-template-columns: 230px minmax(0, 1fr) 290px; gap: 10px; min-height: 0; }
+.st-mid { display: grid; grid-template-columns: 230px minmax(0, 1fr) 340px; gap: 10px; min-height: 0; }
 .st-bin, .st-insp { background: var(--panel); border-radius: 10px; padding: 10px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .st-insp { padding: 0; background: none; }
 .st-insp .ed-panel { flex-shrink: 0; }
@@ -629,3 +629,20 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-abbox p { margin: 0; }
 .st-track.k-fxr.fx2 { background: rgba(255,120,200,.04); }
 .st-track.k-fxr.fx2 .st-block.k-fxr { background: #3a1f33; border-color: #a84f8c; }
+
+/* collapsible inspector + new effects */
+.st-insp { scrollbar-gutter: stable; padding-right: 4px; }
+.st-insp .ed-panel { gap: 0; padding: 0; }
+.st-insp .ed-panel > h3 { padding: 12px 14px; margin: 0; }
+.st-insp .ed-panel > h3.fold { cursor: pointer; display: flex; align-items: center; gap: 8px; user-select: none; }
+.st-insp .ed-panel > h3.fold::after { content: "▾"; margin-left: auto; color: var(--muted); transition: transform .15s; }
+.st-insp .ed-panel.closed > h3.fold::after { transform: rotate(-90deg); }
+.st-insp .ed-panel > h3.fold:hover { color: var(--accent); }
+.st-insp .ed-pbody { display: flex; flex-direction: column; gap: 10px; padding: 0 14px 14px; }
+.st-insp .ed-panel.closed .ed-pbody { display: none; }
+.st-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); display: inline-block; }
+.st-insp .ed-slider { grid-template-columns: 88px minmax(0, 1fr) 50px; }
+.st-grain { position: absolute; inset: 0; background-image: var(--st-noise); mix-blend-mode: overlay; pointer-events: none; opacity: 0; z-index: 1; }
+.st-bar { position: absolute; left: 0; right: 0; height: 0; background: #000; z-index: 1; pointer-events: none; }
+.st-bar.t { top: 0; } .st-bar.b { bottom: 0; }
+.st-pix { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; z-index: 0; pointer-events: none; }
