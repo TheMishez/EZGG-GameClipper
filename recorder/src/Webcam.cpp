@@ -46,6 +46,10 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
                    UINT vendor, const VideoSettings& base, VideoEncoder::PacketCb cb) {
   Stop();
   error_.clear();
+  if (abandoned_) {
+    error_ = "The webcam got stuck last time. Restart the clipper to use it again.";
+    return false;
+  }
   auto cams = EnumCameras();
   if (cams.empty()) {
     error_ = "No webcam found";
@@ -154,6 +158,7 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
     return false;
   }
   running_ = true;
+  loopDone_ = false;
   th_ = std::thread([this] { Loop(); });
   Log("Webcam: %s at %ux%u %ufps (%s)", name_.c_str(), w_, h_, fps, enc_.Name().c_str());
   return true;
@@ -218,13 +223,32 @@ void Webcam::Loop() {
     if (Upload(s.get(), t) && t) enc_.Submit(t, pts);
   }
   running_ = false;
+  loopDone_ = true;
   CoUninitialize();
 }
 
 void Webcam::Stop() {
   running_ = false;
-  if (src_) src_->Shutdown();  // unblocks a ReadSample that's waiting on the camera
-  if (th_.joinable()) th_.join();
+  if (th_.joinable()) {
+    // the camera keeps sending frames, so the loop normally notices within a frame and exits by itself
+    auto waitDone = [this](int ms) {
+      for (int i = 0; i < ms / 10 && !loopDone_; ++i) Sleep(10);
+      return loopDone_.load();
+    };
+    if (!waitDone(1500)) {
+      Log("Webcam: no frame for 1.5 s, closing the camera to stop it");
+      if (src_) src_->Shutdown();  // makes a waiting ReadSample give up
+      if (!waitDone(3000)) {
+        // never hang the recorder for the webcam: leave the stuck thread (and what it uses) behind
+        Log("Webcam: the camera didn't let go, leaving it (restart the clipper to use the webcam again)");
+        th_.detach();
+        abandoned_ = true;
+        return;
+      }
+    }
+    th_.join();
+  }
+  if (src_) src_->Shutdown();
   enc_.Stop();
   reader_ = nullptr;
   src_ = nullptr;

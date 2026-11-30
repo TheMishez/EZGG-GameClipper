@@ -36,6 +36,7 @@ class Webcam {
   VideoEncoder enc_;
   UINT w_ = 0, h_ = 0;
   std::thread th_;
-  std::atomic<bool> running_{false};
+  std::atomic<bool> running_{false}, loopDone_{true};
+  bool abandoned_ = false;  // a stuck camera thread was left behind; the webcam stays off until restart
   std::string name_, error_;
 };

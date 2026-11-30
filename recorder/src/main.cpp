@@ -382,29 +382,45 @@ bool Recorder::StartPipeline(HWND window) {
 }
 
 void Recorder::StopPipeline() {
+  // each step is timed: a slow one is named in the log (helps find what holds things up)
+  int64_t t0 = QpcNow();
+  auto step = [&t0](const char* what) {
+    const int64_t now = QpcNow();
+    if (now - t0 > 5'000'000) Log("Stopping: %s took %.1f s", what, double(now - t0) / 1e7);
+    t0 = now;
+  };
   gsi_.Stop();
+  step("CS2 connection");
   EndMatch(true);   // finalize a running match recording before the encoder goes away
+  step("match recording");
   EndSession();     // same for a stream session, then cut its best moments
+  step("stream session");
   FinishManual();
+  step("manual recording");
   g_inputs.Stop();
   if (hotkeyOn_) UnregisterHotKey(nullptr, kHotkeyId);
   if (markOn_) UnregisterHotKey(nullptr, kMarkHotkeyId);
   if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
   hotkeyOn_ = markOn_ = muteOn_ = false;
   cap_.Stop();
+  step("screen capture");
   if (camOn_) cam_.Stop();
+  step("webcam");
   camOn_ = false;
   camBuf_.Clear();
   enc_.Stop();
+  step("video encoder");
   if (deskOn_) desk_.Stop();
   if (micOn_) mic_.Stop();
   if (discordOn_) discord_.Stop();
+  step("audio");
   for (int i = 0; i < kExtra; ++i) {
     if (extraOn_[i]) extra_[i].Stop();
     extraOn_[i] = false;
   }
   deskOn_ = micOn_ = micMixed_ = discordOn_ = false;
   running_ = false;
+  Log("Capture stopped");
   // let in-flight saves finish (they hold their own packet refs)
   for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);
 }
