@@ -880,3 +880,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-insp .ed-slider:has(> .st-kf) { grid-template-columns: 84px minmax(0, 1fr) 62px 22px; }
 
 .st-trackbar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center; background: rgba(0,0,0,.8); border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+
+.st-subpresets { display: flex; flex-wrap: wrap; gap: 4px; }
+.st-sub span.on { transform-origin: 50% 55%; }

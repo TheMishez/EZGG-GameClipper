@@ -156,6 +156,9 @@ struct Title {
   Kf kf;  // x / y / size
   int hlStart = 0, hlLen = 0;  // subtitles: the word being spoken, in another colour (one line)
   COLORREF hlColor = RGB(254, 206, 18);
+  bool hlBox = false;                    // TikTok style: a filled box behind the spoken word
+  COLORREF hlBoxColor = RGB(254, 206, 18);
+  double hlPop = 0;                      // the spoken word pops bigger (0 = off, 0.25 = 25%)
 };
 
 struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
@@ -444,6 +447,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       t.hlStart = std::max(0, (int)Num(to, L"hlStart", 0));
       t.hlLen = std::max(0, (int)Num(to, L"hlLen", 0));
       if (Str(to, L"hlColor").size() == 7) t.hlColor = hexColor(Str(to, L"hlColor"));
+      if (Str(to, L"hlBox").size() == 7) { t.hlBox = true; t.hlBoxColor = hexColor(Str(to, L"hlBox")); }
+      t.hlPop = std::clamp(Num(to, L"hlPop", 0), 0.0, 1.0);
       if (!t.text.empty() && t.end > t.start) s.titles.push_back(t);
     }
   if (o.HasKey(L"audio") && o.GetNamedValue(L"audio").ValueType() == JsonValueType::Array)
@@ -2201,37 +2206,64 @@ struct Painter {
       }
     }
     const UINT fl = align | wrap | DT_NOPREFIX;
-    if (t.style == "outline" || t.style == "card") {
-      const int o = std::max(1, int(px / 14 * t.outlineW));
-      if (t.outlineW > 0) {
-        SetTextColor(dc, t.outline);
-        for (int ox = -o; ox <= o; ox += o)
-          for (int oy = -o; oy <= o; oy += o) {
-            if (!ox && !oy) continue;
-            RECT rr = r;
-            OffsetRect(&rr, ox, oy);
-            DrawTextW(dc, text.c_str(), -1, &rr, fl);
-          }
+    // outline / shadow, then the text itself
+    auto paint = [&](const std::wstring& str, RECT rr, UINT f, COLORREF col, int pxNow) {
+      if (t.style == "outline" || t.style == "card") {
+        const int o = std::max(1, int(pxNow / 14 * t.outlineW));
+        if (t.outlineW > 0) {
+          SetTextColor(dc, t.outline);
+          for (int ox = -o; ox <= o; ox += o)
+            for (int oy = -o; oy <= o; oy += o) {
+              if (!ox && !oy) continue;
+              RECT q = rr;
+              OffsetRect(&q, ox, oy);
+              DrawTextW(dc, str.c_str(), -1, &q, f);
+            }
+        }
+      } else if (t.style == "shadow") {
+        const int o = std::max(2, pxNow / 12);
+        RECT q = rr;
+        OffsetRect(&q, o, o);
+        SetTextColor(dc, RGB(0, 0, 0));
+        DrawTextW(dc, str.c_str(), -1, &q, f);
       }
-    } else if (t.style == "shadow") {
-      const int o = std::max(2, px / 12);
-      RECT rr = r;
-      OffsetRect(&rr, o, o);
-      SetTextColor(dc, RGB(0, 0, 0));
-      DrawTextW(dc, text.c_str(), -1, &rr, fl);
-    }
-    SetTextColor(dc, t.color);
-    DrawTextW(dc, text.c_str(), -1, &r, fl);
-    if (single && size_t(t.hlStart) < text.size()) {  // karaoke: repaint the current word
-      const std::wstring pre = text.substr(0, size_t(t.hlStart)), word = text.substr(size_t(t.hlStart), size_t(t.hlLen));
+      SetTextColor(dc, col);
+      DrawTextW(dc, str.c_str(), -1, &rr, f);
+    };
+    if (!(single && size_t(t.hlStart) < text.size())) paint(text, r, fl, t.color, px);
+    else {  // karaoke: the line in three pieces, the spoken word coloured / boxed / popped
+      const size_t ws = size_t(t.hlStart), wl = std::min(size_t(t.hlLen), text.size() - ws);
+      const std::wstring pre = text.substr(0, ws), word = text.substr(ws, wl), post = text.substr(ws + wl);
       SIZE full{}, pw{}, ww{};
       GetTextExtentPoint32W(dc, text.c_str(), int(text.size()), &full);
       GetTextExtentPoint32W(dc, pre.c_str(), int(pre.size()), &pw);
       GetTextExtentPoint32W(dc, word.c_str(), int(word.size()), &ww);
-      const int left = (r.left + r.right) / 2 - full.cx / 2 + pw.cx;
-      RECT wr{left, r.top, left + ww.cx + px, r.bottom};
-      SetTextColor(dc, t.hlColor);
-      DrawTextW(dc, word.c_str(), -1, &wr, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+      const int x0 = (r.left + r.right) / 2 - full.cx / 2, far = ow * 2;
+      const UINT lf = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX;
+      double ps = 1;
+      if (t.hlPop > 0) {  // quick grow with a little overshoot, then stays slightly bigger
+        const double p = std::clamp((tNow - t.start) / 0.16, 0.0, 1.0);
+        ps = 1 + t.hlPop * (0.6 * (1 - std::pow(1 - p, 3)) + 0.5 * std::sin(p * 3.14159));
+      }
+      const int px2 = std::max(8, int(px * ps));
+      HGDIOBJ f1 = px2 != px ? SelectObject(dc, TitleFont(t, px2)) : nullptr;
+      SIZE w2{};
+      GetTextExtentPoint32W(dc, word.c_str(), int(word.size()), &w2);
+      if (f1) SelectObject(dc, f1);
+      const int extra = std::max(0, int(w2.cx - ww.cx) / 2);  // a popped word pushes its neighbours aside
+      if (!pre.empty()) paint(pre, RECT{x0 - extra, r.top, x0 - extra + far, r.bottom}, lf, t.color, px);
+      if (!post.empty()) paint(post, RECT{x0 + pw.cx + ww.cx + extra, r.top, x0 + pw.cx + ww.cx + extra + far, r.bottom}, lf, t.color, px);
+      if (f1) SelectObject(dc, TitleFont(t, px2));
+      const int wc = x0 + pw.cx + ww.cx / 2, rc = (r.top + r.bottom) / 2;
+      RECT wr{wc - w2.cx / 2, rc - w2.cy / 2, wc - w2.cx / 2 + w2.cx + px2, rc - w2.cy / 2 + w2.cy};
+      if (t.hlBox) {
+        const int padX = std::max(2, px2 / 5), padY = std::max(1, px2 / 12);
+        GdiFlush();
+        DarkenRect(wr.left - padX, wr.top + padY, wr.left + w2.cx + padX, wr.bottom - padY / 2, t.hlBoxColor, 1.0);
+        SetTextColor(dc, t.hlColor);
+        DrawTextW(dc, word.c_str(), -1, &wr, lf);  // on the box: no outline
+      } else paint(word, wr, lf, t.hlColor, px2);
+      if (f1) SelectObject(dc, f1);  // back to the line's font (selected before the karaoke block)
     }
     SelectObject(dc, old);
     GdiFlush();

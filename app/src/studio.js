@@ -3483,7 +3483,16 @@ document.addEventListener("pointerdown", (e) => {
 }, true);
 
 // ---------------- AI subtitles ----------------
-const ST_SUBSTYLE0 = { mode: "phrase", font: "Segoe UI", bold: true, size: 6, color: "#ffffff", hl: "#fcc800", style: "outline", upper: false, x: 0.5, y: 0.82, maxChars: 30 };
+const ST_SUBSTYLE0 = { mode: "phrase", font: "Segoe UI", bold: true, size: 6, color: "#ffffff", hl: "#fcc800", style: "outline", upper: false, x: 0.5, y: 0.82, maxChars: 30,
+  chunk: 3, hlKind: "color", hlBox: "#fcc800", hlText: "#000000", pop: 0 };
+// one-click looks; anything not listed keeps its current value
+const ST_SUB_PRESETS = [
+  ["TikTok box", { mode: "chunk", chunk: 3, upper: true, font: "Arial Black", bold: true, size: 7, style: "outline", color: "#ffffff", hlKind: "box", hlBox: "#fcc800", hlText: "#000000", pop: 0.15, y: 0.62 }],
+  ["Big pop", { mode: "chunk", chunk: 2, upper: true, font: "Impact", bold: true, size: 9, style: "outline", color: "#ffffff", hlKind: "color", hl: "#3ddc84", pop: 0.3, y: 0.6 }],
+  ["One word", { mode: "word", upper: true, font: "Impact", bold: true, size: 11, style: "outline", color: "#fcc800", pop: 0.25, y: 0.5 }],
+  ["Karaoke", { mode: "phrase", upper: false, font: "Segoe UI", bold: true, size: 6, style: "outline", color: "#ffffff", hlKind: "color", hl: "#fcc800", pop: 0, y: 0.82 }],
+  ["Clean", { mode: "phrase", upper: false, font: "Segoe UI", bold: false, size: 5, style: "box", color: "#ffffff", hlKind: "none", pop: 0, y: 0.86 }],
+];
 const subText = (w) => (st.subStyle.upper ? w.toUpperCase() : w);
 // words of a phrase -> phrase objects (fractions of the phrase length, so trimming scales them)
 function stGroupSubs(words) {
@@ -3498,7 +3507,8 @@ function stGroupSubs(words) {
   for (const w of words) {
     const prev = cur.at(-1);
     const len = cur.reduce((n, x) => n + x.w.length + 1, 0);
-    if (prev && (ss.mode === "word" || w.T0 - prev.T1 > 0.7 || len + w.w.length > ss.maxChars || /[.!?]$/.test(prev.w))) flush();
+    const chunkFull = ss.mode === "chunk" && (cur.length >= (ss.chunk || 3) || len + w.w.length > 22 || w.T0 - prev?.T1 > 0.35 || /[,;:]$/.test(prev?.w || ""));
+    if (prev && (ss.mode === "word" || chunkFull || w.T0 - prev.T1 > 0.7 || len + w.w.length > ss.maxChars || /[.!?]$/.test(prev.w))) flush();
     cur.push(w);
   }
   flush();
@@ -3592,15 +3602,24 @@ function stSubStylePanel() {
     h("button", { class: "st-swatch" + (get() === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); put(col); stChanged(true); } })),
     h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
   return panel("Subtitle style (all)",
-    stSegBtns([["phrase", "Lines"], ["word", "Word by word"]], ss.mode, (v) => { ss.mode = v; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }),
+    h("span", { class: "muted small" }, "Quick looks"),
+    h("div", { class: "st-subpresets" }, ...ST_SUB_PRESETS.map(([name, p]) => h("button", { class: "btn ghost small", onclick: () => {
+      stPush(); Object.assign(ss, p); if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); stChanged(true); } }, name))),
+    stSegBtns([["phrase", "Lines"], ["chunk", "2–4 words"], ["word", "1 word"]], ss.mode, (v) => { ss.mode = v; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }),
+    ss.mode === "chunk" ? stSlider("Words", 2, 4, 1, () => ss.chunk || 3, (v) => { ss.chunk = v; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }, (v) => v + " at a time") : null,
     stSegBtns([["outline", "Outline"], ["box", "Box"], ["shadow", "Shadow"]], ss.style, (v) => (ss.style = v)),
     h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "Font"), sel(ST_FONTS.map((f) => [f, f]), ss.font, (v) => (ss.font = v)),
       h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ss.upper, onchange: (e) => { stPush(); ss.upper = e.target.checked; stChanged(true); } }), h("span", {}, "CAPS"))),
     stSlider("Size", 3, 14, 0.25, () => ss.size, (v) => (ss.size = v), (v) => v + "%"),
     h("span", { class: "muted small" }, "Text"), swatches(() => ss.color, (v) => (ss.color = v)),
-    ss.mode === "phrase" ? h("span", { class: "muted small" }, "Word being said") : null,
-    ss.mode === "phrase" ? swatches(() => ss.hl, (v) => (ss.hl = v)) : null,
-    stSlider("Line length", 10, 60, 1, () => ss.maxChars, (v) => (ss.maxChars = v), (v) => v + " chars"),
+    ss.mode !== "word" ? h("span", { class: "muted small" }, "Word being said") : null,
+    ss.mode !== "word" ? stSegBtns([["color", "Coloured"], ["box", "Box behind"], ["none", "Same"]], ss.hlKind || "color", (v) => (ss.hlKind = v)) : null,
+    ss.mode !== "word" && ss.hlKind === "box" ? h("span", { class: "muted small" }, "Box") : null,
+    ss.mode !== "word" && ss.hlKind === "box" ? swatches(() => ss.hlBox, (v) => (ss.hlBox = v)) : null,
+    ss.mode !== "word" && ss.hlKind !== "none" ? h("span", { class: "muted small" }, ss.hlKind === "box" ? "Word on the box" : "Word colour") : null,
+    ss.mode !== "word" && ss.hlKind !== "none" ? swatches(() => (ss.hlKind === "box" ? ss.hlText : ss.hl), (v) => (ss.hlKind === "box" ? (ss.hlText = v) : (ss.hl = v))) : null,
+    stSlider("Pop", 0, 0.5, 0.05, () => ss.pop || 0, (v) => (ss.pop = v), (v) => (v ? "+" + Math.round(v * 100) + "%" : "Off")),
+    ss.mode === "phrase" ? stSlider("Line length", 10, 60, 1, () => ss.maxChars, (v) => (ss.maxChars = v), (v) => v + " chars") : null,
     st.subWords?.length ? h("button", { class: "btn ghost small", onclick: async () => { if (!(await askConfirm("Re-split the lines? Word fixes you made are lost."))) return; stPush(); st.subs = stGroupSubs(st.subWords); stChanged(true); } }, "Re-split lines") : null,
     h("p", { class: "muted small" }, "Drag the subtitles in the preview to move them (for Shorts, a bit above the middle works best)."));
 }
@@ -3613,7 +3632,18 @@ function stSubEl(t, SH) {
   if (cur < 0) cur = sb.words.reduce((k, w, i) => (w.a <= rel ? i : k), -1);
   const px = (SH * ss.size) / 100;
   const sel = stUi.sel?.kind === "sub";
-  const spans = sb.words.flatMap((w, i) => [i ? " " : "", h("span", { style: i === cur && ss.mode === "phrase" ? `color:${ss.hl}` : "" }, subText(w.w))]);
+  // pop: the spoken word grows quickly with a little overshoot, then stays a bit bigger (same curve as the export)
+  const popAt = (t0) => { if (!ss.pop) return 1; const p = clamp((t - t0) / 0.16, 0, 1); return 1 + ss.pop * (0.6 * (1 - Math.pow(1 - p, 3)) + 0.5 * Math.sin(p * Math.PI)); };
+  const wStart = (i) => (i <= 0 ? sb.at : sb.at + sb.words[i].a * sb.dur);
+  const kind = ss.mode === "word" ? "none" : ss.hlKind || "color";
+  const spans = sb.words.flatMap((w, i) => {
+    const on = i === cur;
+    let css = "";
+    if (on && kind === "color") css += `color:${ss.hl};`;
+    if (on && kind === "box") css += `background:${ss.hlBox};color:${ss.hlText};-webkit-text-stroke:0;text-shadow:none;padding:0 .18em;margin:0 -.18em;border-radius:.12em;`;
+    if (on && ss.pop) css += `font-size:${popAt(wStart(i))}em;line-height:0;`;  // grows and pushes its neighbours aside, like the export
+    return [i ? " " : "", h("span", { class: on ? "on" : "", style: css }, subText(w.w))];
+  });
   return h("div", { class: `st-sub st-title ${ss.style}${sel ? " sel" : ""}`, style: `left:${ss.x * 100}%;top:${ss.y * 100}%;font-size:${px}px;color:${ss.color};font-family:'${ss.font}';font-weight:${ss.bold ? 900 : 400};--o:${Math.max(1, px / 14)}px;--oc:#000` },
     h("span", {}, ...spans));
 }
@@ -3631,7 +3661,10 @@ function stSubsToTitles(total) {
       const base = { start, end: Math.min(total, end), pos: "custom", x: ss.x, y: ss.y, size: ss.size, color: ss.color, style: ss.style, font: ss.font, bold: ss.bold,
         outline: "#000000", outlineW: 1, boxColor: "#000000", boxAlpha: 0.6, animIn: "none", animOut: "none" };
       if (end > start + 0.01)
-        out.push(ss.mode === "word" ? { ...base, text: ws[i] } : { ...base, text: full, hlStart: off, hlLen: ws[i].length, hlColor: ss.hl });
+        out.push(ss.mode === "word" ? { ...base, text: ws[i], ...(ss.pop ? { hlStart: 0, hlLen: ws[i].length, hlColor: ss.color, hlPop: ss.pop } : {}) }
+          : (ss.hlKind || "color") === "none" && !ss.pop ? { ...base, text: full }
+          : { ...base, text: full, hlStart: off, hlLen: ws[i].length, hlPop: ss.pop || 0,
+              hlColor: ss.hlKind === "box" ? ss.hlText : ss.hlKind === "none" ? ss.color : ss.hl, ...(ss.hlKind === "box" ? { hlBox: ss.hlBox } : {}) });
       off += ws[i].length + 1;
     });
   }
