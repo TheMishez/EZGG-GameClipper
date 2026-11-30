@@ -2238,7 +2238,7 @@ struct Painter {
       GetTextExtentPoint32W(dc, text.c_str(), int(text.size()), &full);
       GetTextExtentPoint32W(dc, pre.c_str(), int(pre.size()), &pw);
       GetTextExtentPoint32W(dc, word.c_str(), int(word.size()), &ww);
-      const int x0 = (r.left + r.right) / 2 - full.cx / 2, far = ow * 2;
+      const int x0 = (r.left + r.right) / 2 - full.cx / 2, wide = ow * 2;
       const UINT lf = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX;
       double ps = 1;
       if (t.hlPop > 0) {  // quick grow with a little overshoot, then stays slightly bigger
@@ -2251,8 +2251,8 @@ struct Painter {
       GetTextExtentPoint32W(dc, word.c_str(), int(word.size()), &w2);
       if (f1) SelectObject(dc, f1);
       const int extra = std::max(0, int(w2.cx - ww.cx) / 2);  // a popped word pushes its neighbours aside
-      if (!pre.empty()) paint(pre, RECT{x0 - extra, r.top, x0 - extra + far, r.bottom}, lf, t.color, px);
-      if (!post.empty()) paint(post, RECT{x0 + pw.cx + ww.cx + extra, r.top, x0 + pw.cx + ww.cx + extra + far, r.bottom}, lf, t.color, px);
+      if (!pre.empty()) paint(pre, RECT{x0 - extra, r.top, x0 - extra + wide, r.bottom}, lf, t.color, px);
+      if (!post.empty()) paint(post, RECT{x0 + pw.cx + ww.cx + extra, r.top, x0 + pw.cx + ww.cx + extra + wide, r.bottom}, lf, t.color, px);
       if (f1) SelectObject(dc, TitleFont(t, px2));
       const int wc = x0 + pw.cx + ww.cx / 2, rc = (r.top + r.bottom) / 2;
       RECT wr{wc - w2.cx / 2, rc - w2.cy / 2, wc - w2.cx / 2 + w2.cx + px2, rc - w2.cy / 2 + w2.cy};

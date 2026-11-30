@@ -883,3 +883,15 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 .st-subpresets { display: flex; flex-wrap: wrap; gap: 4px; }
 .st-sub span.on { transform-origin: 50% 55%; }
+
+/* templates */
+.tpl-box { width: min(560px, 92vw); text-align: left; }
+.tpl-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; margin: 6px 0 14px; }
+.tpl-row { display: flex; align-items: center; gap: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.tpl-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tpl-info .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tpl-new { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.tpl-parts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+.tpl-parts .ed-check.off { opacity: .45; }
+.tpl-parts i { font-style: normal; font-size: 11px; }
+.tpl-name { flex: 1; background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; color: var(--text); padding: 7px 9px; }

@@ -737,6 +737,43 @@ fn studio_delete(name: String) -> Result<(), String> {
     fs::remove_file(projects_dir().join(safe_name(&name) + ".json")).map_err(|e| e.to_string())
 }
 
+/// Studio templates (intro / outro / a look to reuse) live in %APPDATA%\EZGGClipper\templates\<name>.json
+fn templates_dir() -> PathBuf {
+    app_dir().join("templates")
+}
+#[tauri::command]
+fn template_save(name: String, template: Value) -> Result<(), String> {
+    fs::create_dir_all(templates_dir()).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&template).map_err(|e| e.to_string())?;
+    fs::write(templates_dir().join(safe_name(&name) + ".json"), text).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn template_list() -> Vec<Value> {
+    let mut v: Vec<(std::time::SystemTime, String, Value)> = fs::read_dir(templates_dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().extension().map_or(false, |x| x == "json"))
+                .filter_map(|e| {
+                    let m = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    let data: Value = serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok()?;
+                    Some((m, e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned(), data))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter()
+        .map(|(m, n, data)| {
+            let secs = m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            serde_json::json!({ "name": n, "modified": secs, "data": data })
+        })
+        .collect()
+}
+#[tauri::command]
+fn template_delete(name: String) -> Result<(), String> {
+    fs::remove_file(templates_dir().join(safe_name(&name) + ".json")).map_err(|e| e.to_string())
+}
+
 /// true if the recorder was quit on purpose from its tray menu
 #[tauri::command]
 fn user_quit() -> bool {
@@ -1026,6 +1063,9 @@ fn main() {
             studio_load,
             studio_list,
             studio_delete,
+            template_save,
+            template_list,
+            template_delete,
             read_log,
             open_path,
             reset_settings,

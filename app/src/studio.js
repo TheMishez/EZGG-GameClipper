@@ -212,6 +212,7 @@ function renderStudio(view) {
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
       h("button", { class: "btn ghost small", onclick: stProjectsMenu }, "📁 Projects"),
+      h("button", { class: "btn ghost small", onclick: stTemplatesDialog, title: "Save this video's intro, outro, text, logos and look to reuse on other videos" }, "🧩 Templates"),
       h("button", { class: "btn ghost small", title: "Undo (Ctrl+Z)", onclick: () => stUndo() }, "↶"),
       h("button", { class: "btn ghost small", title: "Redo (Ctrl+Y)", onclick: () => stUndo(true) }, "↷"),
       h("button", { class: "btn ghost small", title: "Keyboard shortcuts (?)", onclick: stShortcuts }, "⌨ Shortcuts"),
@@ -2497,6 +2498,118 @@ document.addEventListener("keydown", (e) => {
 // ---------------- projects ----------------
 // the Studio's "Projects" button just opens the Projects page
 function stProjectsMenu() { go("projects"); }
+// ---------------- templates ----------------
+// A template keeps parts of a video to reuse: intro / outro clips, text, logos, effects, music, the subtitle look,
+// the clips' colour and filters, the video shape. Things in the second half are pinned to the end (outros),
+// the rest to the start, so they land in the right place on a video of any length.
+const ST_TPL_PARTS = [
+  ["intro", "First clip as an intro", "e.g. your logo sting"], ["outro", "Last clip as an outro", "e.g. a subscribe screen"],
+  ["titles", "Text"], ["overlays", "Images & logos"], ["fx", "Effects & visualizers"], ["music", "Music & sounds"],
+  ["subs", "Subtitle style"], ["look", "Clip look", "colour, filters, zoom (from the first clip)"], ["shape", "Video shape", "16:9, 9:16…"],
+];
+const ST_LOOK_KEYS = ["color", "fx", "bright", "contrast", "sat", "zoom", "panX", "panY"];
+function stMakeTemplate(parts) {
+  const L = stTimes(), n = st.clips.length;
+  const introLen = parts.intro && n > 1 ? L.dur[0] : 0, outroLen = parts.outro && n > 1 ? L.dur[n - 1] : 0;
+  const total = stTotal(), outroAt = total - outroLen;
+  // times are kept from the start (after the intro) or from the end (before the outro)
+  const pin = (it) => {
+    const x = structuredClone(it);
+    delete x.id; delete x.webcamOf;
+    if (it.at >= outroAt - 0.01 && outroLen) { x.anchor = "outro"; x.at = it.at - outroAt; }
+    else if (it.at < introLen) { x.anchor = "intro"; }
+    else if (it.at > (introLen + outroAt) / 2) { x.anchor = "end"; x.at = outroAt - it.at; }
+    else { x.anchor = "start"; x.at = it.at - introLen; }
+    return x;
+  };
+  const t = { v: 1, parts: Object.keys(parts).filter((k) => parts[k]) };
+  if (introLen) t.intro = structuredClone(st.clips[0]);
+  if (outroLen) t.outro = structuredClone(st.clips[n - 1]);
+  if (parts.titles) t.titles = st.titles.map(pin);
+  if (parts.overlays) t.overlays = st.overlays.filter((o) => !o.webcamOf).map(pin);
+  if (parts.fx) t.fxr = st.fxr.filter((r) => !r.censor).map(pin);  // blur boxes belong to one video
+  if (parts.music) t.music = st.music.map(pin);
+  if (parts.subs) t.subStyle = structuredClone(st.subStyle);
+  if (parts.look) { const c = st.clips[introLen ? 1 : 0]; t.look = structuredClone(Object.fromEntries(ST_LOOK_KEYS.map((k) => [k, c[k]]))); }
+  if (parts.shape) t.shape = structuredClone({ canvas: st.canvas, fill: st.fill, custom: st.custom });
+  return t;
+}
+function stApplyTemplate(t) {
+  stPush();
+  if (t.shape) Object.assign(st, structuredClone(t.shape));
+  const own = [...st.clips];
+  if (t.look) for (const c of own) Object.assign(c, structuredClone(t.look));
+  if (t.intro) st.clips.unshift({ ...structuredClone(t.intro), id: uid() });
+  if (t.outro) st.clips.push({ ...structuredClone(t.outro), id: uid() });
+  const L = stTimes(), n = st.clips.length, total = stTotal();
+  const introLen = t.intro ? L.dur[0] : 0, outroAt = t.outro ? L.start[n - 1] : total;
+  const place = (it) => {
+    const x = structuredClone(it);
+    x.id = uid();
+    x.at = x.anchor === "outro" ? outroAt + x.at : x.anchor === "end" ? outroAt - x.at : x.anchor === "intro" ? x.at : introLen + x.at;
+    delete x.anchor;
+    if (x.at < 0) { x.dur += x.at; x.at = 0; }
+    if (x.at >= total - 0.05 || x.dur <= 0.05) return null;
+    x.dur = Math.min(x.dur, total - x.at);
+    return x;
+  };
+  for (const k of ["titles", "overlays", "fxr", "music"]) if (t[k]) st[k].push(...t[k].map(place).filter(Boolean));
+  if (t.subStyle) { st.subStyle = { ...ST_SUBSTYLE0, ...structuredClone(t.subStyle) }; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }
+  stUi.sel = null;
+  stChanged(true);
+  if (t.shape) stLayout();
+}
+async function stTemplatesDialog() {
+  let list = [];
+  try { list = (await invoke("template_list")) || []; } catch {}
+  const parts = { intro: false, outro: false, titles: true, overlays: true, fx: true, music: false, subs: true, look: true, shape: false };
+  const close = () => { bg.classList.add("closing"); setTimeout(() => bg.remove(), 120); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e) => { if (e.key === "Escape" && !e.target.closest?.("input")) { e.preventDefault(); close(); } };
+  const nameIn = h("input", { class: "tpl-name", placeholder: "Template name, e.g. My Shorts", onkeydown: (e) => e.stopPropagation() });
+  const listBox = h("div", { class: "tpl-list" });
+  const has = (k) => ({ intro: st.clips.length > 1, outro: st.clips.length > 1, titles: st.titles.length, overlays: st.overlays.some((o) => !o.webcamOf), fx: st.fxr.some((r) => !r.censor), music: st.music.length }[k] ?? true);
+  const short = { intro: "Intro", outro: "Outro" };
+  const summary = (d) => (d.parts || []).map((k) => short[k] || ST_TPL_PARTS.find((p) => p[0] === k)?.[1]).filter(Boolean).join(" · ");
+  const drawList = () => {
+    listBox.replaceChildren(...(list.length ? list.map((tp) => h("div", { class: "tpl-row" },
+      h("div", { class: "tpl-info" }, h("b", {}, tp.name), h("span", { class: "muted small" }, summary(tp.data))),
+      h("button", { class: "btn small", onclick: () => { stApplyTemplate(tp.data); close(); toast(`"${tp.name}" added to this video`, 2500); } }, "Use"),
+      h("button", { class: "btn ghost small", title: "Delete template", onclick: async () => {
+        if (!(await askConfirm(`Delete the template "${tp.name}"?`))) return;
+        try { await invoke("template_delete", { name: tp.name }); } catch {}
+        list = list.filter((x) => x !== tp); drawList();
+      } }, "🗑"))) : [h("p", { class: "muted small" }, "No templates yet. Make one from a video you like below, then use it on any other video.")]));
+  };
+  const save = async () => {
+    const name = nameIn.value.trim();
+    if (!name) { nameIn.focus(); return toast("Give the template a name first"); }
+    if (list.some((x) => x.name.toLowerCase() === name.toLowerCase()) && !(await askConfirm(`Replace the template "${name}"?`))) return;
+    const data = stMakeTemplate(Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, v && !!has(k)])));
+    try { await invoke("template_save", { name, template: data }); }
+    catch (e) { return toast("Couldn't save the template: " + e, 5000); }
+    list = [{ name, modified: Date.now() / 1000, data }, ...list.filter((x) => x.name.toLowerCase() !== name.toLowerCase())];
+    nameIn.value = ""; drawList(); toast(`Saved "${name}"`, 2000);
+  };
+  const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) close(); } },
+    h("div", { class: "cf-box tpl-box", role: "dialog" },
+      h("h3", {}, "Templates"),
+      h("p", { class: "muted small" }, "Reuse an intro, an outro, your text and logos, or a whole look on other videos."),
+      listBox,
+      h("div", { class: "tpl-new" },
+        h("b", {}, "Save this video as a template"),
+        h("div", { class: "tpl-parts" }, ...ST_TPL_PARTS.map(([k, label, hint]) => {
+          const ok = !!has(k);
+          return h("label", { class: "ed-check" + (ok ? "" : " off"), title: ok ? hint || "" : "This video doesn't have any" },
+            h("input", { type: "checkbox", checked: parts[k] && ok, disabled: !ok, onchange: (e) => (parts[k] = e.target.checked) }),
+            h("span", {}, label, hint ? h("i", { class: "muted" }, " · " + hint) : null));
+        })),
+        h("div", { class: "st-row" }, nameIn, h("button", { class: "btn", onclick: save }, "Save"))),
+      h("div", { class: "cf-btns" }, h("button", { class: "btn ghost", onclick: close }, "Close"))));
+  document.body.append(bg);
+  document.addEventListener("keydown", onKey, true);
+  drawList();
+}
+
 
 // ---------------- Projects page ----------------
 let projFilter = "";
