@@ -851,11 +851,17 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .info-body p { margin: 6px 0; }
 
 /* Studio: blur / censor an area */
-.st-censors { position: absolute; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.st-censors { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
 .st-censor { position: absolute; pointer-events: auto; cursor: move; overflow: hidden; touch-action: none; }
 .st-censor.black { background: #000; }
 .st-censor canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
 .st-censor.sel { outline: 2px dashed var(--accent); outline-offset: 1px; }
-.st-censor .st-cgrip { display: none; position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; background: var(--accent); border-radius: 3px 0 3px 0; cursor: nwse-resize; }
-.st-censor.sel .st-cgrip { display: block; }
+.st-censor { overflow: visible; }
+.st-censor canvas { overflow: hidden; }
+.st-censor .st-cgrip { display: none; position: absolute; width: 12px; height: 12px; background: var(--accent); border: 2px solid #000; border-radius: 3px; z-index: 2; }
+.st-censor.sel .st-cgrip, .st-censor:hover .st-cgrip { display: block; }
+.st-cgrip.nw { left: -7px; top: -7px; cursor: nwse-resize; } .st-cgrip.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.st-cgrip.ne { right: -7px; top: -7px; cursor: nesw-resize; } .st-cgrip.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.st-cgrip.n { left: calc(50% - 6px); top: -7px; cursor: ns-resize; } .st-cgrip.s { left: calc(50% - 6px); bottom: -7px; cursor: ns-resize; }
+.st-cgrip.e { right: -7px; top: calc(50% - 6px); cursor: ew-resize; } .st-cgrip.w { left: -7px; top: calc(50% - 6px); cursor: ew-resize; }
 .st-binh { margin: 16px 0 4px; font-size: 13px; }

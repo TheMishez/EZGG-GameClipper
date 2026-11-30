@@ -1171,7 +1171,7 @@ function stAddCensor(mode, at) {
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
   if (stUi.t < a || stUi.t >= b) stSeek(a + 0.01);
-  toast("Drag the box on the video over what you want hidden. Drag its corner to resize. Drag the block's ends on the timeline to set how long.", 6000);
+  toast("Drag the box on the video over what you want hidden. Drag its corners or edges to resize. Drag the block's ends on the timeline to set how long.", 6000);
 }
 // preview: blur / black boxes as layers on the stage, pixelate drawn from the clip on screen
 function stDrawCensors(t) {
@@ -1185,8 +1185,10 @@ function stDrawCensors(t) {
   for (const r of live) {
     let el = layer.querySelector(`[data-id="${r.id}"]`);
     if (!el) {
-      el = h("div", { class: "st-censor", "data-id": r.id }, h("canvas"), h("i", { class: "st-cgrip", title: "Drag to resize" }));
-      el.onpointerdown = (e) => stCensorDrag(e, r.id, e.target.classList.contains("st-cgrip"));
+      // grab handles on every corner and edge
+      el = h("div", { class: "st-censor", "data-id": r.id }, h("canvas"),
+        ...["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((d) => h("i", { class: "st-cgrip " + d, "data-d": d, title: "Drag to resize" })));
+      el.onpointerdown = (e) => stCensorDrag(e, r.id, e.target.dataset?.d || "");
       layer.append(el);
     }
     const b = r.box, x = b.x * SW, y = b.y * SH, w = b.w * SW, hh = b.h * SH;
@@ -1208,20 +1210,28 @@ function stDrawCensors(t) {
       }
     }
   }
-  layer.style.pointerEvents = live.some((r) => r.id === selId) ? "auto" : "none";
+  layer.style.pointerEvents = "none";  // only the boxes themselves take the mouse
 }
 // move / resize the box with the mouse (in 0..1 of the frame, like the export)
-function stCensorDrag(e, id, resize) {
+function stCensorDrag(e, id, dir) {
   const r = st.fxr.find((x) => x.id === id);
   if (!r) return;
   e.preventDefault(); e.stopPropagation();
   if (stUi.sel?.id !== id) { stUi.sel = { kind: "fxr", id }; stRenderInspector(); stDrawTimeline(); }
   const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY, b0 = { ...r.box };
   stPush();
+  const MIN = 0.02;
   const move = (ev) => {
     const dx = (ev.clientX - x0) / SW, dy = (ev.clientY - y0) / SH;
-    if (resize) { r.box.w = clamp(b0.w + dx, 0.02, 1 - b0.x); r.box.h = clamp(b0.h + dy, 0.02, 1 - b0.y); }
-    else { r.box.x = clamp(b0.x + dx, 0, 1 - b0.w); r.box.y = clamp(b0.y + dy, 0, 1 - b0.h); }
+    if (!dir) { r.box.x = clamp(b0.x + dx, 0, 1 - b0.w); r.box.y = clamp(b0.y + dy, 0, 1 - b0.h); }
+    else {
+      let L = b0.x, T = b0.y, R = b0.x + b0.w, B = b0.y + b0.h;
+      if (dir.includes("w")) L = clamp(L + dx, 0, R - MIN);
+      if (dir.includes("e")) R = clamp(R + dx, L + MIN, 1);
+      if (dir.includes("n")) T = clamp(T + dy, 0, B - MIN);
+      if (dir.includes("s")) B = clamp(B + dy, T + MIN, 1);
+      r.box = { x: L, y: T, w: R - L, h: B - T };
+    }
     stDrawCensors(stUi.t);
   };
   const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); stChanged(false); stRenderInspector(); };
@@ -1233,7 +1243,7 @@ function stCensorPanel(r) {
   return [
     panel("🔲 " + ST_CENSOR_NAMES[r.censor],
       h("div", { class: "st-kv" }, h("span", {}, "From"), h("b", {}, fmtT(r.at)), h("span", {}, "To"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
-      h("p", { class: "muted small" }, "Drag the box on the video to move it, drag its bottom-right corner to resize. Drag the block's ends on the timeline to set how long it stays."),
+      h("p", { class: "muted small" }, "Drag the box on the video to move it. Drag any corner or edge to make it bigger or smaller. Drag the block's ends on the timeline to set how long it stays."),
       stSegBtns([["blur", "Blur"], ["pixel", "Pixelate"], ["black", "Black box"]], r.censor, (v) => (r.censor = v)),
       r.censor !== "black" ? stSlider("Strength", 0.1, 1, 0.01, () => r.camt ?? 0.6, (v) => (r.camt = v), (v) => Math.round(v * 100)) : null,
       stSegBtns([[false, "Box"], [true, "Oval"]], !!r.round, (v) => (r.round = v)),
