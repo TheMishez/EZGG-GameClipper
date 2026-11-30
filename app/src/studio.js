@@ -665,6 +665,7 @@ function stRenderInspectorInner() {
           h("button", { class: "btn ghost small", onclick: () => { stPush(); stRampPreset(c, "slowmo", true); stChanged(true); } }, "Slow-mo at playhead"),
           h("button", { class: "btn ghost small", onclick: () => { stPush(); stRampPreset(c, "fast", true); stChanged(true); } }, "Speed up the middle")) : null,
         h("p", { class: "muted small" }, ramped ? "Drag the dots. Double-click to add or remove one. Up = faster, down = slower." : "Pick a speed for the whole clip, or switch to a speed ramp."),
+        stSpedUp(c) ? h("button", { class: "btn ghost small", onclick: () => stRemoveSpeed(c) }, c.speedSec ? "⏱ Remove this speed section" : "⏱ Back to normal speed") : null,
         h("span", { class: "muted small" }, "Sound when slowed / sped up"),
         stSegBtns([["tape", "Slow-mo sound"], ["stretch", "Keep pitch"], ["mute", "Mute"]], c.slowAudio || "tape", (v) => (c.slowAudio = v)),
         h("p", { class: "muted small" }, (c.slowAudio || "tape") === "tape" ? "Slower and deeper, like movie slow-mo." : c.slowAudio === "stretch" ? "Same voices and pitch, just stretched." : "Silent while the speed is changed.")),
@@ -1532,7 +1533,7 @@ function stSpeedSection(c, speed, len, smooth) {
   const pieces = [];
   if (a > c.in) { const p = copy(c); p.out = a; p.fadeOut = 0; p.tr = null; pieces.push(p); }
   const m = copy(c);
-  m.in = a; m.out = b; m.speed = speed;
+  m.in = a; m.out = b; m.speed = speed; m.speedSec = true;
   const e = Math.min(0.3, (b - a) * 0.25);
   m.ramp = smooth && b - a > 0.3 ? [[a, (c.speed || 1)], [a + e, speed], [b - e, speed], [b, (c.speed || 1)]] : [];
   if (a > c.in) m.fadeIn = 0;
@@ -1543,7 +1544,24 @@ function stSpeedSection(c, speed, len, smooth) {
   stUi.sel = { kind: "clip", id: m.id };
   stUi.clipTab = "speed";
   stChanged(true);
-  toast(`${speed}× section added (${(b - a).toFixed(1)}s of footage). Click it on the timeline to change it.`, 4000);
+  toast(`${speed}× section added (${(b - a).toFixed(1)}s of footage). Click it on the timeline to change it, or press Del to remove the speed.`, 4500);
+}
+// Speed section (or a sped-up / slowed clip) back to normal speed, joined back up with the footage around it
+const stSpedUp = (c) => !!c && !c.freeze && ((c.speed || 1) !== 1 || c.ramp?.length > 0);
+function stRemoveSpeed(c) {
+  let k = st.clips.indexOf(c);
+  if (k < 0) return;
+  stPush();
+  c.speed = 1; c.ramp = []; delete c.speedSec;
+  const plain = (x) => x && !x.freeze && !x.reverse && (x.speed || 1) === 1 && !(x.ramp?.length);
+  const same = (p, q) => ["fx", "color", "zoom", "panX", "panY", "bright", "contrast", "sat", "vol", "mute", "slowAudio"].every((key) => JSON.stringify(p[key]) === JSON.stringify(q[key]));
+  const joins = (p, q) => plain(p) && plain(q) && p.src === q.src && Math.abs(p.out - q.in) < 0.02 && !p.tr && same(p, q);
+  const merge = (p, q) => { p.out = q.out; p.fadeOut = q.fadeOut; p.tr = q.tr; st.clips.splice(st.clips.indexOf(q), 1); };
+  if (joins(st.clips[k - 1], c)) { merge(st.clips[k - 1], c); k--; }
+  if (joins(st.clips[k], st.clips[k + 1])) merge(st.clips[k], st.clips[k + 1]);
+  stUi.sel = { kind: "clip", id: st.clips[k].id };
+  stChanged(true);
+  toast("Speed removed: that part plays at normal speed again", 3000);
 }
 // ---- copy / paste effects between clips and FX blocks ----
 const ST_COLORKEYS = ["exposure", "temp", "tint", "hi", "sh", "vib", "splitSh", "splitHi", "splitAmt"];
@@ -1594,6 +1612,7 @@ function stBlockMenu(e, kind, id) {
     fxable ? ["📋  Paste effects", () => stPasteFx(), { hint: "Ctrl+Shift+V", disabled: !stUi.fxClip }] : null,
     kind === "clip" ? "-" : null,
     kind === "clip" ? ["❄  Freeze frame at playhead", () => stFreezeAt(it), { disabled: !inside || it.freeze > 0 }] : null,
+    kind === "clip" && stSpedUp(it) ? ["⏱  Remove speed (back to normal)", () => stRemoveSpeed(it)] : null,
     kind === "clip" ? [it.reverse ? "▶  Play forwards" : "⏪  Play backwards", () => { stPush(); it.reverse = !it.reverse; stChanged(true); }, { disabled: it.freeze > 0 }] : null,
     kind === "clip" ? ["✦  Effect on this clip only (FX block)", () => { stUi.markA = (() => { const L = stTimes(), i = st.clips.indexOf(it); return L.start[i]; })(); stUi.markB = stUi.markA + cOut(it); stAddFxRegion(); }] : null,
     kind === "fxr" ? [`↕  Move to FX ${(it.layer || 1) === 1 ? 2 : 1}`, () => { stPush(); it.layer = (it.layer || 1) === 1 ? 2 : 1; stChanged(true); }] : null,
@@ -1912,6 +1931,13 @@ function stSplit() {
 function stDelete() {
   const s = stUi.sel;
   if (!s) return toast("Click a clip, transition, text, overlay or audio block first");
+  // a speed section: Del takes the speed off (keeps the footage); Del again deletes the footage
+  if (s.kind === "clip") {
+    const c = st.clips.find((x) => x.id === s.id);
+    const k = st.clips.indexOf(c);
+    const touches = (q) => q && c && q.src === c.src && (Math.abs(q.out - c.in) < 0.02 || Math.abs(c.out - q.in) < 0.02);
+    if (stSpedUp(c) && (c.speedSec || touches(st.clips[k - 1]) || touches(st.clips[k + 1]))) return stRemoveSpeed(c);
+  }
   stPush();
   if (s.kind === "trans") { const c = st.clips.find((x) => x.id === s.id); if (c) c.tr = null; }
   else if (s.kind === "clip") st.clips = st.clips.filter((x) => x.id !== s.id);

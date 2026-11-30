@@ -1693,6 +1693,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.105", [
+    "Studio: Del on a speed section (time-lapse / slow-mo) now removes the speed and keeps the footage. Press Del again to delete the footage",
+    "“Remove speed” in the right-click menu and the Speed tab joins the clip back together",
+    "Webcam comes into the Studio however you open a clip (Edit, auto-edit, or already on the timeline)",
+  ]],
   ["0.1.93", [
     "Streamer mode (Settings → Streaming): clips when chat types !clip, goes crazy or spams hype words, or when you shout or laugh",
     "Stream highlights: the best moments of your stream are saved as clips when you close the game. It saves moments as they happen, so it needs very little disk space (or record the whole stream, your choice)",
