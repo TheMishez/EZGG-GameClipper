@@ -1693,6 +1693,10 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.112", [
+    "Studio: images and picture-in-picture can be rotated (or spin), flipped, and get brightness, contrast, saturation, blur, glow and drop shadow",
+    "New entrance animations for images: Pop, Slide up, Spin in",
+  ]],
   ["0.1.111", [
     "Studio: sound visualizer (Effects tab or Music tab). Bars, Mirror, Vertical, Circle or Wave that move with the music or game sound",
     "Style it: colour, bar count and thickness, outline, glow (blur) and drop shadow. Drag and resize it on the preview",

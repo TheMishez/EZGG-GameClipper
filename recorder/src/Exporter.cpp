@@ -144,6 +144,17 @@ struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   double vol = 1, fadeIn = 0, fadeOut = 0;
   bool mute = false;
   int layer = 2;
+  // effects (all off by default): rotation in degrees (+ spin per second), flips, colour, blur, glow, drop shadow
+  double rot = 0, spin = 0, blur = 0, bright = 1, contrast = 1, sat = 1;
+  bool flipH = false, flipV = false;
+  double glow = 0, shadowOpacity = 0, shadowBlur = 0, shadowX = 0, shadowY = 0;  // px at 1080p
+  COLORREF glowColor = RGB(255, 255, 255), shadowColor = RGB(0, 0, 0);
+  std::string anim = "none";  // entrance: none | pop | slide | spin
+  double animDur = 0.4;
+  bool Fancy() const {
+    return rot != 0 || spin != 0 || blur > 0 || bright != 1 || contrast != 1 || sat != 1 || flipH || flipV || glow > 0 ||
+           shadowOpacity > 0 || anim != "none";
+  }
 };
 
 struct Spec {
@@ -430,6 +441,24 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.mute = boolOf(ov, L"mute");
       x.fadeIn = std::clamp(Num(ov, L"fadeIn", 0), 0.0, 10.0);
       x.fadeOut = std::clamp(Num(ov, L"fadeOut", 0), 0.0, 10.0);
+      x.rot = std::clamp(Num(ov, L"rot", 0), -3600.0, 3600.0);
+      x.spin = std::clamp(Num(ov, L"spin", 0), -1440.0, 1440.0);
+      x.flipH = boolOf(ov, L"flipH");
+      x.flipV = boolOf(ov, L"flipV");
+      x.blur = std::clamp(Num(ov, L"blur", 0), 0.0, 100.0);
+      x.bright = std::clamp(Num(ov, L"bright", 1), 0.0, 3.0);
+      x.contrast = std::clamp(Num(ov, L"contrast", 1), 0.0, 3.0);
+      x.sat = std::clamp(Num(ov, L"sat", 1), 0.0, 3.0);
+      x.glow = std::clamp(Num(ov, L"glow", 0), 0.0, 150.0);
+      if (Str(ov, L"glowColor").size() == 7) x.glowColor = hexColor(Str(ov, L"glowColor"));
+      x.shadowOpacity = std::clamp(Num(ov, L"shadowOpacity", 0), 0.0, 1.0);
+      x.shadowBlur = std::clamp(Num(ov, L"shadowBlur", 0), 0.0, 150.0);
+      x.shadowX = std::clamp(Num(ov, L"shadowX", 0), -300.0, 300.0);
+      x.shadowY = std::clamp(Num(ov, L"shadowY", 0), -300.0, 300.0);
+      if (Str(ov, L"shadowColor").size() == 7) x.shadowColor = hexColor(Str(ov, L"shadowColor"));
+      x.anim = Utf8(Str(ov, L"anim"));
+      if (x.anim != "pop" && x.anim != "slide" && x.anim != "spin") x.anim = "none";
+      x.animDur = std::clamp(Num(ov, L"animDur", 0.4), 0.05, 5.0);
       x.layer = (int)Num(ov, L"layer", 2);
       if (!x.src.empty() && x.dur > 0.05) s.overlays.push_back(x);
     }
@@ -1002,6 +1031,156 @@ struct Painter {
         for (int k = 0; k < 3; ++k) o[k] = uint8_t(std::clamp(o[k] + (c[k] - o[k]) * a, 0.0, 255.0));
       }
     }
+  }
+
+  // Overlay with effects: rotation, flips, colour, blur, glow and drop shadow. Draws into a premultiplied
+  // RGBA layer first (rotated bounding box + room for the effects), then lays it on the frame.
+  std::vector<float> fxL, fxT, fxA, fxB;
+  void OverlayFx(const uint8_t* src, LONG pitch, int sw, int sh, bool srcAlpha, double cx, double cy, double dw, double dh,
+                 double opacity, double radius, double bw, COLORREF border, const ::Overlay& x, double rotDeg) {
+    if (sw < 2 || sh < 2 || dw < 2 || dh < 2 || opacity <= 0) return;
+    GdiFlush();
+    const double S = oh / 1080.0, ang = rotDeg * 3.14159265358979 / 180, ca = std::cos(ang), sa = std::sin(ang);
+    const double blurR = x.blur * S / 2, glowR = x.glow * S / 2, shR = x.shadowBlur * S / 2;
+    const double margin = 3 * (blurR + std::max(glowR, x.shadowOpacity > 0 ? shR : 0.0)) + 2;
+    const double ex = (std::fabs(dw * ca) + std::fabs(dh * sa)) / 2 + margin, ey = (std::fabs(dw * sa) + std::fabs(dh * ca)) / 2 + margin;
+    // layer area (may stick out of the frame: the shadow offset is applied when painting)
+    const int lx0 = int(std::floor(cx - ex)), ly0 = int(std::floor(cy - ey));
+    const int lw = int(std::ceil(2 * ex)) + 1, lh = int(std::ceil(2 * ey)) + 1;
+    if (lw < 2 || lh < 2 || lw > 8 * ow || lh > 8 * oh) return;
+    const size_t n = size_t(lw) * lh;
+    fxL.assign(n * 4, 0.f);
+    const double r = std::min(radius, std::min(dw, dh) / 2);
+    const float br = GetBValue(border), bgc = GetGValue(border), brr = GetRValue(border);
+    // colour adjust like CSS brightness() contrast() saturate()
+    const double s_ = x.sat;
+    const double M[3][3] = {{0.2126 + 0.7874 * s_, 0.7152 - 0.7152 * s_, 0.0722 - 0.0722 * s_},
+                            {0.2126 - 0.2126 * s_, 0.7152 + 0.2848 * s_, 0.0722 - 0.0722 * s_},
+                            {0.2126 - 0.2126 * s_, 0.7152 - 0.7152 * s_, 0.0722 + 0.9278 * s_}};
+    const bool colour = x.bright != 1 || x.contrast != 1 || x.sat != 1;
+    ParRows(lh, [&](int y0, int y1) {
+      for (int yy = y0; yy < y1; ++yy) {
+        for (int xx = 0; xx < lw; ++xx) {
+          // frame position -> overlay's own (unrotated) coordinates
+          const double fx = lx0 + xx + 0.5 - cx, fy = ly0 + yy + 0.5 - cy;
+          const double ux = fx * ca + fy * sa, uy = -fx * sa + fy * ca;
+          const double px = ux + dw / 2, py = uy + dh / 2;
+          const double qx = std::max(std::fabs(px - dw / 2) - (dw / 2 - r), 0.0);
+          const double qy = std::max(std::fabs(py - dh / 2) - (dh / 2 - r), 0.0);
+          const double inner = std::min(std::max(std::fabs(px - dw / 2) - (dw / 2 - r), std::fabs(py - dh / 2) - (dh / 2 - r)), 0.0);
+          const double d = std::sqrt(qx * qx + qy * qy) + inner - r;
+          const double cov = std::clamp(0.5 - d, 0.0, 1.0);
+          if (cov <= 0) continue;
+          double c[4];
+          if (bw > 0 && d > -bw) { c[0] = br; c[1] = bgc; c[2] = brr; c[3] = 255; }
+          else {
+            double u = (x.flipH ? dw - px : px) / dw * sw - 0.5, v = (x.flipV ? dh - py : py) / dh * sh - 0.5;
+            u = std::clamp(u, 0.0, double(sw - 1));
+            v = std::clamp(v, 0.0, double(sh - 1));
+            const int a = int(u), b = int(v), a1 = std::min(sw - 1, a + 1), b1 = std::min(sh - 1, b + 1);
+            const double fu = u - a, fv = v - b;
+            const uint8_t* p00 = src + size_t(b) * pitch + size_t(a) * 4;
+            const uint8_t* p10 = src + size_t(b) * pitch + size_t(a1) * 4;
+            const uint8_t* p01 = src + size_t(b1) * pitch + size_t(a) * 4;
+            const uint8_t* p11 = src + size_t(b1) * pitch + size_t(a1) * 4;
+            for (int k = 0; k < 4; ++k) c[k] = (p00[k] * (1 - fu) + p10[k] * fu) * (1 - fv) + (p01[k] * (1 - fu) + p11[k] * fu) * fv;
+            if (!srcAlpha) c[3] = 255;
+            if (colour) {
+              double rgb[3] = {c[2] / 255 * x.bright, c[1] / 255 * x.bright, c[0] / 255 * x.bright};
+              for (double& q : rgb) q = (q - 0.5) * x.contrast + 0.5;
+              double o3[3];
+              for (int i = 0; i < 3; ++i) o3[i] = M[i][0] * rgb[0] + M[i][1] * rgb[1] + M[i][2] * rgb[2];
+              c[2] = std::clamp(o3[0], 0.0, 1.0) * 255; c[1] = std::clamp(o3[1], 0.0, 1.0) * 255; c[0] = std::clamp(o3[2], 0.0, 1.0) * 255;
+            }
+          }
+          const double a = c[3] / 255 * cov;
+          float* L = &fxL[(size_t(yy) * lw + xx) * 4];
+          L[0] = float(c[0] * a); L[1] = float(c[1] * a); L[2] = float(c[2] * a); L[3] = float(a);
+        }
+      }
+    });
+    // separable box blur (3 passes ~ gaussian) over `ch` interleaved channels
+    auto boxBlur = [&](std::vector<float>& img, int ch, double radius) {
+      const int R = std::max(1, int(radius + 0.5));
+      fxT.resize(img.size());
+      for (int pass = 0; pass < 3; ++pass) {
+        ParRows(lh, [&](int y0, int y1) {
+          for (int y = y0; y < y1; ++y)
+            for (int k = 0; k < ch; ++k) {
+              const float* in = &img[size_t(y) * lw * ch];
+              float* out = &fxT[size_t(y) * lw * ch];
+              double acc = 0;
+              for (int xx = -R; xx <= R; ++xx) acc += (xx >= 0 && xx < lw) ? in[xx * ch + k] : 0;
+              for (int xx = 0; xx < lw; ++xx) {
+                out[xx * ch + k] = float(acc / (2 * R + 1));
+                acc += (xx + R + 1 < lw ? in[(xx + R + 1) * ch + k] : 0) - (xx - R >= 0 ? in[(xx - R) * ch + k] : 0);
+              }
+            }
+        });
+        ParRows(lw, [&](int x0, int x1) {
+          for (int xx = x0; xx < x1; ++xx)
+            for (int k = 0; k < ch; ++k) {
+              double acc = 0;
+              for (int y = -R; y <= R; ++y) acc += (y >= 0 && y < lh) ? fxT[(size_t(y) * lw + xx) * ch + k] : 0;
+              for (int y = 0; y < lh; ++y) {
+                img[(size_t(y) * lw + xx) * ch + k] = float(acc / (2 * R + 1));
+                acc += (y + R + 1 < lh ? fxT[(size_t(y + R + 1) * lw + xx) * ch + k] : 0) - (y - R >= 0 ? fxT[(size_t(y - R) * lw + xx) * ch + k] : 0);
+              }
+            }
+        });
+      }
+    };
+    if (blurR > 0.3) boxBlur(fxL, 4, blurR);
+    const size_t stride = size_t(ow) * 4;
+    auto paintMask = [&](const std::vector<float>& m, COLORREF col, double alpha, int ox, int oy) {
+      const float cr = GetRValue(col), cg = GetGValue(col), cb = GetBValue(col);
+      ParRows(lh, [&](int y0, int y1) {
+        for (int yy = y0; yy < y1; ++yy) {
+          const int y = ly0 + yy + oy;
+          if (y < 0 || y >= oh) continue;
+          uint8_t* row = bits + size_t(y) * stride;
+          for (int xx = 0; xx < lw; ++xx) {
+            const int X = lx0 + xx + ox;
+            if (X < 0 || X >= ow) continue;
+            const float a = float(std::min(1.f, m[size_t(yy) * lw + xx]) * alpha);
+            if (a <= 0.002f) continue;
+            uint8_t* p = row + X * 4;
+            p[0] = uint8_t(p[0] + (cb - p[0]) * a); p[1] = uint8_t(p[1] + (cg - p[1]) * a); p[2] = uint8_t(p[2] + (cr - p[2]) * a);
+          }
+        }
+      });
+    };
+    std::vector<float> glowM;
+    if (x.glow > 0) {  // glow from the picture's shape, a bit stronger than a plain blur so it reads as light
+      glowM.resize(n);
+      for (size_t i = 0; i < n; ++i) glowM[i] = fxL[i * 4 + 3];
+      boxBlur(glowM, 1, glowR);
+      for (auto& v : glowM) v = std::min(1.f, v * 1.6f);
+    }
+    if (x.shadowOpacity > 0) {  // shadow of the picture (and its glow), like CSS drop-shadow after it
+      fxA.resize(n);
+      for (size_t i = 0; i < n; ++i) { const float a = fxL[i * 4 + 3]; fxA[i] = glowM.empty() ? a : a + glowM[i] * (1 - a); }
+      if (shR > 0.3) boxBlur(fxA, 1, shR);
+      paintMask(fxA, x.shadowColor, x.shadowOpacity * opacity, int(std::lround(x.shadowX * S)), int(std::lround(x.shadowY * S)));
+    }
+    if (!glowM.empty()) paintMask(glowM, x.glowColor, opacity, 0, 0);
+    // the picture itself (premultiplied)
+    ParRows(lh, [&](int y0, int y1) {
+      for (int yy = y0; yy < y1; ++yy) {
+        const int y = ly0 + yy;
+        if (y < 0 || y >= oh) continue;
+        uint8_t* row = bits + size_t(y) * stride;
+        for (int xx = 0; xx < lw; ++xx) {
+          const int X = lx0 + xx;
+          if (X < 0 || X >= ow) continue;
+          const float* L = &fxL[(size_t(yy) * lw + xx) * 4];
+          const float a = float(L[3] * opacity);
+          if (a <= 0.002f) continue;
+          uint8_t* p = row + X * 4;
+          for (int k = 0; k < 3; ++k) p[k] = uint8_t(std::clamp(p[k] * (1 - a) + L[k] * opacity, 0.0, 255.0));
+        }
+      }
+    });
   }
 
   // transition: blend surface 1 (outgoing) and 2 (incoming) into surface 0. p = eased progress 0..1
@@ -2365,11 +2544,21 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         continue;
       }
       if (!openOv(k)) continue;
-      const double lt = t - x.at, op = x.opacity * ovFade(x, lt);
-      const double dw = x.w * ow;
+      const double lt = t - x.at;
+      double op = x.opacity * ovFade(x, lt);
+      double dw = x.w * ow, cxp = x.x * ow, cyp = x.y * oh, rotNow = x.rot + x.spin * lt, scale = 1;
+      // entrance animation (same curves as the Studio preview)
+      if (x.anim != "none" && lt < x.animDur) {
+        const double k = std::clamp(lt / x.animDur, 0.0, 1.0);
+        if (x.anim == "pop") { const double c1 = 1.70158, c3 = c1 + 1, e = 1 + c3 * std::pow(k - 1, 3) + c1 * std::pow(k - 1, 2); scale = 0.5 + 0.5 * e; op *= k; }
+        else if (x.anim == "slide") { const double e = 1 - std::pow(1 - k, 3); cyp += (1 - e) * 0.15 * oh; op *= k; }
+        else { const double e = 1 - std::pow(1 - k, 3); rotNow -= (1 - e) * 180; scale = std::max(0.01, e); }
+      }
+      dw *= scale;
       if (x.image) {
         const double dh = dw * o.ih / o.iw, sh = std::min(dw, dh);
-        painter.Overlay(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, x.x * ow, x.y * oh, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
+        if (x.Fancy()) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        else painter.Overlay(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
         continue;
       }
       IMFSample* smp = o.v->At(LONGLONG((x.from + lt) * 1e7));
@@ -2386,7 +2575,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       else continue;
       if (pitch > 0) {
         const double dh = dw * o.v->h / o.v->w, sh = std::min(dw, dh);
-        painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, x.x * ow, x.y * oh, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
+        if (x.Fancy()) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        else painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
       }
       if (l2) b2->Unlock2D(); else buf->Unlock();
     }

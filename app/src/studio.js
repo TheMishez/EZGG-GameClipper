@@ -630,6 +630,7 @@ function stRenderInspectorInner() {
             h("button", { class: "st-swatch" + (o.border === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); o.border = col; if (!o.borderW) o.borderW = 0.015; stChanged(true); } }))),
         stSlider("Fade in", 0, 3, 0.05, () => o.fadeIn, (v) => (o.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => o.fadeOut, (v) => (o.fadeOut = v), (v) => v.toFixed(2) + "s")),
+      ...stOvFxPanels(o),
       vid ? panel("Sound",
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !o.mute, onchange: (e) => { stPush(); o.mute = !e.target.checked; stChanged(true); } }),
           h("span", {}, "Play this clip's sound", h("small", {}, "Mixed into the Game track."))),
@@ -2491,7 +2492,9 @@ function stBuildSpec(fileName, presetKey) {
       motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
       exposure: r.exposure, temp: r.temp, tint: r.tint, highlights: r.hi, shadows: r.sh, vibrance: r.vib, contrast: r.contrast, saturation: r.sat })),
     overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
-      x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer })),
+      x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer,
+      ...(() => { const e = { ...ST_OVFX0, ...o }; return { rot: e.rot, spin: e.spin, flipH: e.flipH, flipV: e.flipV, blur: e.blur, bright: e.bright, contrast: e.contrast, sat: e.sat,
+        glow: e.glow, glowColor: e.glowColor, shadowOpacity: e.shadowOpacity, shadowBlur: e.shadowBlur, shadowX: e.shadowX, shadowY: e.shadowY, shadowColor: e.shadowColor, anim: e.anim, animDur: e.animDur }; })() })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas,
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut }))],
@@ -2752,8 +2755,9 @@ function stSyncOverlays(t, gf) {
     if (o.fadeIn > 0 && lt < o.fadeIn) fade = Math.min(fade, lt / o.fadeIn);
     if (o.fadeOut > 0 && o.dur - lt < o.fadeOut) fade = Math.min(fade, (o.dur - lt) / o.fadeOut);
     const w = o.w * SW, hh = w * o.aspect, short = Math.min(w, hh);
+    const fx = stOvFxNow(o, lt, SH);
     Object.assign(el.style, { left: o.x * SW - w / 2 + "px", top: o.y * SH - hh / 2 + "px", width: w + "px", height: hh + "px", zIndex: o.layer,
-      opacity: clamp(o.opacity * fade, 0, 1), borderRadius: o.radius * short + "px" });
+      opacity: clamp(o.opacity * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
     Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
     if (v) {
       const want = o.from + lt, fwd = stUi.playing && stUi.rate > 0;
@@ -2765,6 +2769,63 @@ function stSyncOverlays(t, gf) {
       if (!fwd && !v.paused) v.pause();
     }
   }
+}
+// ---- image / picture-in-picture effects ----
+const ST_OVFX0 = { rot: 0, spin: 0, flipH: false, flipV: false, blur: 0, bright: 1, contrast: 1, sat: 1, glow: 0, glowColor: "#ffffff",
+  shadowOpacity: 0, shadowBlur: 16, shadowX: 8, shadowY: 8, shadowColor: "#000000", anim: "none", animDur: 0.4 };
+// the CSS that matches what the export draws at time lt into the overlay
+function stOvFxNow(o, lt, SH) {
+  const e = { ...ST_OVFX0, ...o }, S = SH / 1080;
+  let rot = e.rot + e.spin * lt, scale = 1, dy = 0, op = 1;
+  if (e.anim !== "none" && lt < e.animDur) {
+    const k = clamp(lt / e.animDur, 0, 1), out3 = 1 - Math.pow(1 - k, 3);
+    if (e.anim === "pop") { const c1 = 1.70158, c3 = c1 + 1; scale = 0.5 + 0.5 * (1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2)); op = k; }
+    else if (e.anim === "slide") { dy = (1 - out3) * 0.15 * SH; op = k; }
+    else { rot -= (1 - out3) * 180; scale = Math.max(0.01, out3); }
+  }
+  const transform = `translateY(${dy}px) rotate(${rot}deg) scale(${(e.flipH ? -1 : 1) * scale}, ${(e.flipV ? -1 : 1) * scale})`;
+  const f = [];
+  if (e.blur > 0) f.push(`blur(${(e.blur * S) / 2}px)`);
+  if (e.bright !== 1) f.push(`brightness(${e.bright})`);
+  if (e.contrast !== 1) f.push(`contrast(${e.contrast})`);
+  if (e.sat !== 1) f.push(`saturate(${e.sat})`);
+  if (e.glow > 0) { const g = `drop-shadow(0 0 ${(e.glow * S) / 2}px ${e.glowColor})`; f.push(g, g); }
+  if (e.shadowOpacity > 0) f.push(`drop-shadow(${e.shadowX * S}px ${e.shadowY * S}px ${(e.shadowBlur * S) / 2}px ${stRgba(e.shadowColor, e.shadowOpacity)})`);
+  return { transform, filter: f.join(" ") || "none", op };
+}
+function stOvFxPanels(o) {
+  for (const [k, v] of Object.entries(ST_OVFX0)) if (o[k] === undefined) o[k] = v;
+  const swatches = (key, cols) => h("div", { class: "st-row" }, ...cols.map((c) =>
+    h("button", { class: "st-swatch" + (o[key] === c ? " on" : ""), style: `background:${c}`, onclick: () => { stPush(); o[key] = c; stChanged(true); } })),
+    h("input", { type: "color", value: o[key], onchange: (e) => { stPush(); o[key] = e.target.value; stChanged(true); } }));
+  return [
+    panel("Rotate & flip",
+      stSlider("Rotation", -180, 180, 1, () => ((o.rot + 180) % 360 + 360) % 360 - 180, (v) => (o.rot = v), (v) => Math.round(v) + "°"),
+      h("div", { class: "st-row" },
+        ...[[-90, "↺ 90°"], [90, "↻ 90°"]].map(([d, l]) => h("button", { class: "btn ghost small", onclick: () => { stPush(); o.rot = ((o.rot + d + 180) % 360 + 360) % 360 - 180; stChanged(true); } }, l)),
+        h("button", { class: "btn ghost small" + (o.flipH ? " on" : ""), onclick: () => { stPush(); o.flipH = !o.flipH; stChanged(true); } }, "⇋ Flip"),
+        h("button", { class: "btn ghost small" + (o.flipV ? " on" : ""), onclick: () => { stPush(); o.flipV = !o.flipV; stChanged(true); } }, "⇵ Flip"),
+        h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(o, { rot: 0, spin: 0, flipH: false, flipV: false }); stChanged(true); } }, "Reset")),
+      stSlider("Spin", -360, 360, 5, () => o.spin, (v) => (o.spin = v), (v) => (v ? Math.round(v) + "°/s" : "off"))),
+    panel("Adjust",
+      stSlider("Brightness", 0, 2, 0.01, () => o.bright, (v) => (o.bright = v), (v) => Math.round(v * 100) + "%"),
+      stSlider("Contrast", 0, 2, 0.01, () => o.contrast, (v) => (o.contrast = v), (v) => Math.round(v * 100) + "%"),
+      stSlider("Saturation", 0, 2, 0.01, () => o.sat, (v) => (o.sat = v), (v) => (v === 0 ? "black & white" : Math.round(v * 100) + "%")),
+      stSlider("Blur", 0, 60, 0.5, () => o.blur, (v) => (o.blur = v), (v) => (v ? v + " px" : "off"))),
+    panel("Glow",
+      stSlider("Size", 0, 100, 1, () => o.glow, (v) => (o.glow = v), (v) => (v ? v + " px" : "off")),
+      swatches("glowColor", ["#ffffff", "#fcc800", "#e0234e", "#4cc3ff", "#3ddc84", "#b06cff"])),
+    panel("Drop shadow",
+      stSlider("Strength", 0, 1, 0.01, () => o.shadowOpacity, (v) => (o.shadowOpacity = v), (v) => (v ? Math.round(v * 100) + "%" : "off")),
+      stSlider("Blur", 0, 80, 1, () => o.shadowBlur, (v) => (o.shadowBlur = v), (v) => v + " px"),
+      stSlider("Left / right", -80, 80, 1, () => o.shadowX, (v) => (o.shadowX = v), (v) => v + " px"),
+      stSlider("Up / down", -80, 80, 1, () => o.shadowY, (v) => (o.shadowY = v), (v) => v + " px"),
+      swatches("shadowColor", ["#000000", "#ffffff", "#e0234e", "#fcc800"])),
+    panel("Animation",
+      h("span", { class: "muted small" }, "How it comes in"),
+      stSegBtns([["none", "None"], ["pop", "Pop"], ["slide", "Slide up"], ["spin", "Spin in"]], o.anim, (v) => (o.anim = v)),
+      o.anim !== "none" ? stSlider("Length", 0.1, 2, 0.05, () => o.animDur, (v) => (o.animDur = v), (v) => v.toFixed(2) + "s") : null),
+  ];
 }
 // move / resize an overlay right in the preview
 function stOvDrag(e, id) {
