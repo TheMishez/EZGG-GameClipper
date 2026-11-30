@@ -614,15 +614,15 @@ function stRenderInspectorInner() {
         h("div", { class: "st-kv" }, h("span", {}, "Track"), h("b", {}, "V" + o.layer), h("span", {}, "Starts"), h("b", {}, fmtT(o.at)), h("span", {}, "Length"), h("b", {}, fmtT(o.dur))),
         h("span", { class: "muted small" }, "Position"),
         h("div", { class: "st-posgrid" }, [[0, 0], [0.5, 0], [1, 0], [0, 0.5], [0.5, 0.5], [1, 0.5], [0, 1], [0.5, 1], [1, 1]].map(([x, y]) => h("button", { onclick: pos(x, y) }, ""))),
-        stSlider("Size", 0.05, 1, 0.01, () => o.w, (v) => (o.w = v), (v) => Math.round(v * 100) + "%"),
-        stSlider("Left/right", 0, 1, 0.005, () => o.x, (v) => (o.x = v), (v) => Math.round(v * 100) + "%"),
-        stSlider("Up/down", 0, 1, 0.005, () => o.y, (v) => (o.y = v), (v) => Math.round(v * 100) + "%"),
+        stKfSlider("ov", o, "w", "Size", 0.05, 1, 0.01, (v) => Math.round(v * 100) + "%"),
+        stKfSlider("ov", o, "x", "Left/right", 0, 1, 0.005, (v) => Math.round(v * 100) + "%"),
+        stKfSlider("ov", o, "y", "Up/down", 0, 1, 0.005, (v) => Math.round(v * 100) + "%"),
         h("div", { class: "st-row" },
           h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(o, { x: 0.5, y: 0.5, w: 1 }); stChanged(true); } }, "Full screen"),
           h("button", { class: "btn ghost small", onclick: () => { stPush(); o.layer = o.layer === 2 ? 3 : 2; stChanged(true); } }, o.layer === 2 ? "Move to V3 (on top)" : "Move to V2")),
         h("p", { class: "muted small" }, "Or drag it in the preview; drag the corner dot to resize.")),
       panel("Look",
-        stSlider("Opacity", 0, 1, 0.01, () => o.opacity, (v) => (o.opacity = v), (v) => Math.round(v * 100) + "%"),
+        stKfSlider("ov", o, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
         stSlider("Corners", 0, 0.5, 0.01, () => o.radius, (v) => (o.radius = v), (v) => (v >= 0.5 ? "circle" : Math.round(v * 200) + "%")),
         stSlider("Border", 0, 0.08, 0.002, () => o.borderW, (v) => (o.borderW = v), (v) => (v ? (v * 100).toFixed(1) + "%" : "off")),
         h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Border color"),
@@ -630,6 +630,7 @@ function stRenderInspectorInner() {
             h("button", { class: "st-swatch" + (o.border === col ? " on" : ""), style: `background:${col}`, onclick: () => { stPush(); o.border = col; if (!o.borderW) o.borderW = 0.015; stChanged(true); } }))),
         stSlider("Fade in", 0, 3, 0.05, () => o.fadeIn, (v) => (o.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => o.fadeOut, (v) => (o.fadeOut = v), (v) => v.toFixed(2) + "s")),
+      stKfPanel("ov", o),
       ...stOvFxPanels(o),
       vid ? panel("Sound",
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !o.mute, onchange: (e) => { stPush(); o.mute = !e.target.checked; stChanged(true); } }),
@@ -691,9 +692,10 @@ function stRenderInspectorInner() {
         stSlider("Volume", 0, 200, 5, () => c.vol, (v) => (c.vol = v), (v) => v + "%"),
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: c.mute, onchange: (e) => { stPush(); c.mute = e.target.checked; stChanged(); } }), h("span", {}, "Mute this clip"))),
       panel("Zoom & position",
-        stSlider("Zoom", 1, 3, 0.05, () => c.zoom, (v) => (c.zoom = v), (v) => v.toFixed(2) + "×"),
-        stSlider("Left/right", 0, 1, 0.01, () => c.panX, (v) => (c.panX = v), (v) => Math.round(v * 100) + "%"),
-        stSlider("Up/down", 0, 1, 0.01, () => c.panY, (v) => (c.panY = v), (v) => Math.round(v * 100) + "%"),
+        stKfSlider("clip", c, "zoom", "Zoom", 1, 3, 0.05, (v) => v.toFixed(2) + "×"),
+        stKfSlider("clip", c, "panX", "Left/right", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
+        stKfSlider("clip", c, "panY", "Up/down", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
+        stKfPanel("clip", c),
         h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
       stColorPanel(c),
       ...stFxPanel(c));
@@ -714,7 +716,7 @@ function stRenderInspectorInner() {
       h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "Font"),
         sel(ST_FONTS.map((f) => [f, f]), t.font, (v) => (t.font = v)),
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: t.bold, onchange: (e) => { stPush(); t.bold = e.target.checked; stChanged(true); } }), h("span", {}, "Bold"))),
-      stSlider("Size", 2, 25, 0.5, () => t.size, (v) => (t.size = v), (v) => v + "%"),
+      stKfSlider("title", t, "size", "Size", 2, 25, 0.5, (v) => v + "%"),
       colorRow("Text", () => t.color, (v) => (t.color = v)),
       t.style === "outline" || t.style === "card" ? colorRow("Outline", () => t.outline, (v) => (t.outline = v)) : null,
       t.style === "outline" || t.style === "card" ? stSlider("Thickness", 0, 4, 0.1, () => t.outlineW, (v) => (t.outlineW = v), (v) => v.toFixed(1) + "×") : null,
@@ -724,10 +726,13 @@ function stRenderInspectorInner() {
         t.style === "killfeed" || t.style === "card" ? h("p", { class: "muted small" }, t.style === "card" ? "End cards are centred and darken the whole picture." : "Kill-feed lines sit top-right like in CS2.") :
           stSegBtns([["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"], ["custom", "Free"]], t.pos, (v) => (t.pos = v)),
         t.pos === "custom" && t.style !== "killfeed" && t.style !== "card" ? h("p", { class: "muted small" }, "Drag the text in the preview to place it.") : null,
+        t.pos === "custom" && t.style !== "killfeed" && t.style !== "card" ? stKfSlider("title", t, "x", "Left/right", 0, 1, 0.005, (v) => Math.round(v * 100) + "%") : null,
+        t.pos === "custom" && t.style !== "killfeed" && t.style !== "card" ? stKfSlider("title", t, "y", "Up/down", 0, 1, 0.005, (v) => Math.round(v * 100) + "%") : null,
         h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "In"), sel(ST_ANIM_IN, t.animIn, (v) => (t.animIn = v)),
           h("span", { class: "muted small" }, "Out"), sel(ST_ANIM_OUT, t.animOut, (v) => (t.animOut = v))),
         h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(t.at)), h("span", {}, "Length"), h("b", {}, fmtT(t.dur))),
-        h("p", { class: "muted small" }, "Drag the text block on the timeline to move it; drag its edges to change how long it shows.")));
+        h("p", { class: "muted small" }, "Drag the text block on the timeline to move it; drag its edges to change how long it shows.")),
+      t.style !== "killfeed" && t.style !== "card" ? stKfPanel("title", t) : null);
   } else {
     const m = it;
     box.append(panel((m.track === "sfx" ? "Sound effect · " : "Music · ") + m.name,
@@ -763,8 +768,9 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   const W = v.videoWidth || 1920, H = v.videoHeight || 1080, ar = stCanvasAr();
   let cw = W, ch = H;
   if (st.fill === "crop") { if (W / H > ar) cw = H * ar; else ch = W / ar; }
-  cw /= c.zoom; ch /= c.zoom;
-  let cx = (W - cw) * c.panX, cy = (H - ch) * c.panY;
+  const srcT = v.currentTime || c.in, zm = kfAt(c, "zoom", srcT);
+  cw /= zm; ch /= zm;
+  let cx = (W - cw) * kfAt(c, "panX", srcT), cy = (H - ch) * kfAt(c, "panY", srcT);
   if (mo.z > 1.0001 || mo.ox || mo.oy) {  // shake / punch-in / region zoom, like the export
     const nw = cw / mo.z, nh = ch / mo.z;
     cx = clamp(cx + ((cw - nw) / 2) * (1 + (mo.px || 0)) + mo.ox * cw, 0, W - nw); cy = clamp(cy + ((ch - nh) / 2) * (1 + (mo.py || 0)) + mo.oy * ch, 0, H - nh);
@@ -1196,7 +1202,7 @@ function stDrawCensors(t) {
       el.onpointerdown = (e) => stCensorDrag(e, r.id, e.target.dataset?.d || "");
       layer.append(el);
     }
-    const b = r.box, x = b.x * SW, y = b.y * SH, w = b.w * SW, hh = b.h * SH;
+    const lt = t - r.at, x = kfAt(r, "x", lt) * SW, y = kfAt(r, "y", lt) * SH, w = kfAt(r, "w", lt) * SW, hh = kfAt(r, "h", lt) * SH;
     Object.assign(el.style, { left: x + "px", top: y + "px", width: w + "px", height: hh + "px", borderRadius: r.round ? "50%" : "2px" });
     el.classList.toggle("sel", r.id === selId);
     if (r.viz) { el.classList.add("viz"); el.style.backdropFilter = "none"; stVizPaint(el.firstChild, r, t, w, hh, SH); continue; }
@@ -1224,19 +1230,21 @@ function stCensorDrag(e, id, dir) {
   if (!r) return;
   e.preventDefault(); e.stopPropagation();
   if (stUi.sel?.id !== id) { stUi.sel = { kind: "fxr", id }; stRenderInspector(); stDrawTimeline(); }
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY, b0 = { ...r.box };
+  const lt0 = stUi.t - r.at;
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY;
+  const b0 = { x: kfAt(r, "x", lt0), y: kfAt(r, "y", lt0), w: kfAt(r, "w", lt0), h: kfAt(r, "h", lt0) };
   stPush();
   const MIN = 0.02;
   const move = (ev) => {
     const dx = (ev.clientX - x0) / SW, dy = (ev.clientY - y0) / SH;
-    if (!dir) { r.box.x = clamp(b0.x + dx, 0, 1 - b0.w); r.box.y = clamp(b0.y + dy, 0, 1 - b0.h); }
+    if (!dir) { kfPut(r, "x", lt0, clamp(b0.x + dx, 0, 1 - b0.w)); kfPut(r, "y", lt0, clamp(b0.y + dy, 0, 1 - b0.h)); }
     else {
       let L = b0.x, T = b0.y, R = b0.x + b0.w, B = b0.y + b0.h;
       if (dir.includes("w")) L = clamp(L + dx, 0, R - MIN);
       if (dir.includes("e")) R = clamp(R + dx, L + MIN, 1);
       if (dir.includes("n")) T = clamp(T + dy, 0, B - MIN);
       if (dir.includes("s")) B = clamp(B + dy, T + MIN, 1);
-      r.box = { x: L, y: T, w: R - L, h: B - T };
+      kfPut(r, "x", lt0, L); kfPut(r, "y", lt0, T); kfPut(r, "w", lt0, R - L); kfPut(r, "h", lt0, B - T);
     }
     stDrawCensors(stUi.t);
   };
@@ -1415,7 +1423,7 @@ function stVizPanel(r) {
       sl("Blur", 0, 80, 1, "shadowBlur", (v) => v + " px"), sl("Left / right", -60, 60, 1, "shadowX", (v) => v + " px"), sl("Up / down", -60, 60, 1, "shadowY", (v) => v + " px"),
       col("Colour", "shadowColor")),
     panel("Position and size",
-      ...["x", "y", "w", "h"].map((k) => stSlider({ x: "Left", y: "Top", w: "Width", h: "Height" }[k], 0, 1, 0.01, () => r.box[k], (v) => (r.box[k] = v), (v) => Math.round(v * 100) + "%")),
+      ...["x", "y", "w", "h"].map((k) => stKfSlider("fxr", r, k, { x: "Left", y: "Top", w: "Width", h: "Height" }[k], 0, 1, 0.01, (v) => Math.round(v * 100) + "%")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
         ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
   ];
@@ -1447,7 +1455,8 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
         ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
-    panel("Position and size", S2("Left", "x"), S2("Top", "y"), S2("Width", "w"), S2("Height", "h")),
+    panel("Position and size", ...[["x", "Left"], ["y", "Top"], ["w", "Width"], ["h", "Height"]].map(([k, l]) => stKfSlider("fxr", r, k, l, 0, 1, 0.01, (v) => Math.round(v * 100) + "%"))),
+    stKfPanel("fxr", r),
   ];
 }
 function stEase(p, e) {
@@ -1519,6 +1528,19 @@ function stSeek(t) {
   stUi.t = clamp(t, 0, stTotal());
   if (stUi.playing) { stUi.clock0 = performance.now(); stUi.t0 = stUi.t; }
   stPlace(stUi.t);
+  stKfRefresh();
+}
+// sliders of an animated item show the value at the playhead, so refresh them when it moves
+function stKfRefresh() {
+  const it = stSelItem();
+  if (stUi.playing || !kfAny(it)) return;
+  clearTimeout(stUi.kfT);
+  stUi.kfT = setTimeout(() => {
+    if (document.activeElement?.closest?.(".st-insp")) return;  // don't yank a field being typed in
+    const box = $(".st-insp"), y = box?.scrollTop;
+    stRenderInspector();
+    if (box && $(".st-insp")) $(".st-insp").scrollTop = y;
+  }, 90);
 }
 function stTick() {
   if (!stUi.playing) return;
@@ -1560,6 +1582,7 @@ function stStop() {
   for (const s of $("#stStage") ? stSlots() : []) s.v.pause();
   for (const el of stUi.audio.values()) el.pause();
   if ($("#stPlay")) $("#stPlay").textContent = "▶";
+  stKfRefresh();
 }
 // keep the playhead visible while playing
 function stFollow() {
@@ -1604,7 +1627,8 @@ function stDrawTimeline() {
   const isSel = (kind, id) => stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"));
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
-      h("div", { class: "st-h l", "data-edge": "l" }), body, h("div", { class: "st-h r", "data-edge": "r" }));
+      h("div", { class: "st-h l", "data-edge": "l" }), body, h("div", { class: "st-h r", "data-edge": "r" }),
+      ...kfTimes(kind, item).filter((t) => t >= 0 && t <= w + 0.01).map((t) => h("i", { class: "st-kfdot", style: `left:${t * pps}px` })));
 
   // T: text
   // overlapping texts get their own lane so every block stays clickable
@@ -2110,12 +2134,13 @@ function stSetupTimelineInput() {
     if (!c || !slot || e.button !== 0 || e.target.closest(".st-ov")) return;
     stUi.sel = { kind: "clip", id: c.id };
     stPush();
-    const p0 = { x: e.clientX, y: e.clientY, panX: c.panX, panY: c.panY };
+    const p0 = { x: e.clientX, y: e.clientY, panX: kfAt(c, "panX", stItemLt("clip", c)), panY: kfAt(c, "panY", stItemLt("clip", c)) };
     const box = slot.box.getBoundingClientRect(), v = slot.v.getBoundingClientRect();
     const freeX = v.width - box.width, freeY = v.height - box.height;
     const mv = (ev) => {
-      if (freeX > 1) c.panX = clamp(p0.panX - (ev.clientX - p0.x) / freeX, 0, 1);
-      if (freeY > 1) c.panY = clamp(p0.panY - (ev.clientY - p0.y) / freeY, 0, 1);
+      const lt = stItemLt("clip", c);
+      if (freeX > 1) kfPut(c, "panX", lt, clamp(p0.panX - (ev.clientX - p0.x) / freeX, 0, 1));
+      if (freeY > 1) kfPut(c, "panY", lt, clamp(p0.panY - (ev.clientY - p0.y) / freeY, 0, 1));
       stPlace(stUi.t);
     };
     window.addEventListener("pointermove", mv);
@@ -2460,12 +2485,13 @@ function stBuildSpec(fileName, presetKey) {
   const [w, hgt] = stDims(p);
   const fps = p.fps ?? st.custom.fps;
   const total = stTotal();
+  const kfOut = (it) => (kfAny(it) ? { kf: it.kf, kfEase: it.kfEase || "smooth" } : {});
   const name = (fileName || st.name || "video").replace(/[\\/:*?"<>|]/g, "_").trim() || "video";
   const dir = exportsDir(st.clips[0].src);
   return {
     out: dir + name + ".mp4",
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, slowAudio: c.slowAudio || "tape", volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
-      zoom: c.zoom, panX: c.panX, panY: c.panY, brightness: c.bright, contrast: c.contrast, saturation: c.sat,
+      zoom: c.zoom, panX: c.panX, panY: c.panY, ...kfOut(c), brightness: c.bright, contrast: c.contrast, saturation: c.sat,
       ramp: c.ramp?.length ? c.ramp : undefined,
       color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,
         splitShadows: c.color.splitSh, splitHighlights: c.color.splitHi, splitAmount: c.color.splitAmt },
@@ -2477,12 +2503,12 @@ function stBuildSpec(fileName, presetKey) {
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
-      x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, mode: r.censor, amount: r.camt ?? 0.6, round: !!r.round })),
+      x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, mode: r.censor, amount: r.camt ?? 0.6, round: !!r.round, ...kfOut(r) })),
     visualizers: st.fxr.filter((r) => r.viz && r.at < total).map((r) => {
       const z = { ...ST_VIZ0, ...r.viz }, vd = stVizData(r);
       let b64 = "";
       for (let i = 0; i < vd.data.length; i += 0x8000) b64 += String.fromCharCode.apply(null, vd.data.subarray(i, i + 0x8000));
-      return { start: r.at, end: Math.min(total, r.at + r.dur), x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, fps: vd.fps, style: z.style, bars: z.bars,
+      return { start: r.at, end: Math.min(total, r.at + r.dur), x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, ...kfOut(r), fps: vd.fps, style: z.style, bars: z.bars,
         thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
         shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
     }),
@@ -2492,12 +2518,12 @@ function stBuildSpec(fileName, presetKey) {
       motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
       exposure: r.exposure, temp: r.temp, tint: r.tint, highlights: r.hi, shadows: r.sh, vibrance: r.vib, contrast: r.contrast, saturation: r.sat })),
     overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
-      x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer,
+      x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...(() => { const e = { ...ST_OVFX0, ...o }; return { rot: e.rot, spin: e.spin, flipH: e.flipH, flipV: e.flipV, blur: e.blur, bright: e.bright, contrast: e.contrast, sat: e.sat,
         glow: e.glow, glowColor: e.glowColor, shadowOpacity: e.shadowOpacity, shadowBlur: e.shadowBlur, shadowX: e.shadowX, shadowY: e.shadowY, shadowColor: e.shadowColor, anim: e.anim, animDur: e.animDur }; })() })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas,
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
-      font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut }))],
+      font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
     inputs: S.ui?.showInputs !== false, exact: true, render: get("export.render") || "auto",
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
@@ -2728,6 +2754,80 @@ function stMixerPanel() {
     h("p", { class: "muted small" }, "The preview plays the game track at your Game level; the Mic track is only separate in the export."));
 }
 
+
+// ---------------- keyframes ----------------
+// it.kf = { prop: [[t, v], ...] } sorted by t. t = seconds from the item's start on the timeline
+// (clips: seconds of the clip's own footage, so trimming doesn't move them). Smooth ease between keys.
+const KF_BOX = new Set(["x", "y", "w", "h"]);  // blur / visualizer boxes keep these in it.box
+function kfStatic(it, prop) { return it.box && KF_BOX.has(prop) ? it.box[prop] : it[prop]; }
+function kfSetStatic(it, prop, v) { if (it.box && KF_BOX.has(prop)) it.box[prop] = v; else it[prop] = v; }
+function kfAt(it, prop, t, def = kfStatic(it, prop)) {
+  const k = it?.kf?.[prop];
+  if (!k?.length) return def;
+  if (t <= k[0][0]) return k[0][1];
+  const n = k.length;
+  if (t >= k[n - 1][0]) return k[n - 1][1];
+  let i = 1;
+  while (k[i][0] < t) i++;
+  const [t0, v0] = k[i - 1], [t1, v1] = k[i];
+  let p = (t - t0) / Math.max(1e-6, t1 - t0);
+  if (it.kfEase !== "linear") p = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  return v0 + (v1 - v0) * p;
+}
+const kfHas = (it, prop) => !!it?.kf?.[prop]?.length;
+const kfAny = (it) => !!it?.kf && Object.values(it.kf).some((k) => k.length);
+const kfIdx = (it, prop, t) => it?.kf?.[prop]?.findIndex(([x]) => Math.abs(x - t) < 0.035) ?? -1;
+// with keyframes: change (or add) the key at t. Without: change the plain value.
+function kfPut(it, prop, t, v) {
+  if (!kfHas(it, prop)) return kfSetStatic(it, prop, v);
+  const k = it.kf[prop], i = kfIdx(it, prop, t);
+  if (i >= 0) k[i][1] = v;
+  else { k.push([t, v]); k.sort((a, b) => a[0] - b[0]); }
+}
+function kfToggle(it, prop, t) {
+  it.kf ??= {};
+  const i = kfIdx(it, prop, t);
+  if (i >= 0) { it.kf[prop].splice(i, 1); if (!it.kf[prop].length) { kfSetStatic(it, prop, kfAt(it, prop, t)); delete it.kf[prop]; } }
+  else { const v = kfAt(it, prop, t); (it.kf[prop] ??= []).push([t, v]); it.kf[prop].sort((a, b) => a[0] - b[0]); }
+}
+// the item's own time at the playhead
+function stItemLt(kind, it) {
+  if (kind === "clip") {
+    const L = stTimes(), i = st.clips.indexOf(it), lt = stUi.t - (L.start[i] ?? 0);
+    return lt >= 0 && lt < (L.dur[i] ?? 0) ? cMap(it).src(lt) : it.in;
+  }
+  return stUi.t - it.at;
+}
+// timeline seconds (from the block's left edge) of every key, for the diamonds
+function kfTimes(kind, it) {
+  if (!kfAny(it)) return [];
+  const ts = [...new Set(Object.values(it.kf).flat().map(([t]) => +t.toFixed(3)))];
+  return kind === "clip" ? ts.map((t) => (t - it.in) / (it.speed || 1)) : ts;
+}
+// a slider that can be keyframed: the ◆ adds / removes a key at the playhead
+function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
+  const lt = () => stItemLt(kind, it);
+  const row = stSlider(label, min, max, step, () => kfAt(it, prop, lt()), (v) => kfPut(it, prop, lt(), v), fmt);
+  const here = kfIdx(it, prop, lt()) >= 0, has = kfHas(it, prop);
+  row.append(h("button", { class: "st-kf" + (here ? " on" : has ? " has" : ""), title: here ? "Remove the keyframe here" : "Add a keyframe here (animate this)",
+    onclick: () => { stPush(); kfToggle(it, prop, lt()); stChanged(true); } }, "◆"));
+  return row;
+}
+function stKfPanel(kind, it) {
+  if (!kfAny(it)) return panel("Keyframes",
+    h("p", { class: "muted small" }, "Animate it: move the playhead, press ◆ next to a setting, change the value, then move the playhead and change it again. It glides between them."));
+  const L = stTimes(), base = kind === "clip" ? L.start[st.clips.indexOf(it)] : it.at;
+  const times = kfTimes(kind, it).sort((a, b) => a - b).map((t) => base + t), now = stUi.t;
+  const prev = [...times].reverse().find((t) => t < now - 0.02), next = times.find((t) => t > now + 0.02);
+  return panel("Keyframes",
+    h("div", { class: "st-kv" }, h("span", {}, "Keys"), h("b", {}, String(times.length))),
+    h("div", { class: "st-row" },
+      h("button", { class: "btn ghost small", disabled: prev === undefined, onclick: () => stSeek(prev + 0.001) }, "◀ Previous"),
+      h("button", { class: "btn ghost small", disabled: next === undefined, onclick: () => stSeek(next + 0.001) }, "Next ▶")),
+    stSegBtns([["smooth", "Smooth"], ["linear", "Steady"]], it.kfEase || "smooth", (v) => (it.kfEase = v)),
+    h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const p of Object.keys(it.kf)) kfSetStatic(it, p, kfAt(it, p, stItemLt(kind, it))); delete it.kf; stChanged(true); } }, "Remove all keyframes"));
+}
+
 // ---------------- overlays in the preview ----------------
 function stSyncOverlays(t, gf) {
   const host = $("#stOvs");
@@ -2754,10 +2854,10 @@ function stSyncOverlays(t, gf) {
     let fade = 1;
     if (o.fadeIn > 0 && lt < o.fadeIn) fade = Math.min(fade, lt / o.fadeIn);
     if (o.fadeOut > 0 && o.dur - lt < o.fadeOut) fade = Math.min(fade, (o.dur - lt) / o.fadeOut);
-    const w = o.w * SW, hh = w * o.aspect, short = Math.min(w, hh);
-    const fx = stOvFxNow(o, lt, SH);
-    Object.assign(el.style, { left: o.x * SW - w / 2 + "px", top: o.y * SH - hh / 2 + "px", width: w + "px", height: hh + "px", zIndex: o.layer,
-      opacity: clamp(o.opacity * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
+    const ox = kfAt(o, "x", lt), oy = kfAt(o, "y", lt), w = kfAt(o, "w", lt) * SW, hh = w * o.aspect, short = Math.min(w, hh);
+    const fx = stOvFxNow({ ...o, rot: kfAt(o, "rot", lt, o.rot || 0) }, lt, SH);
+    Object.assign(el.style, { left: ox * SW - w / 2 + "px", top: oy * SH - hh / 2 + "px", width: w + "px", height: hh + "px", zIndex: o.layer,
+      opacity: clamp(kfAt(o, "opacity", lt) * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
     Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
     if (v) {
       const want = o.from + lt, fwd = stUi.playing && stUi.rate > 0;
@@ -2800,7 +2900,7 @@ function stOvFxPanels(o) {
     h("input", { type: "color", value: o[key], onchange: (e) => { stPush(); o[key] = e.target.value; stChanged(true); } }));
   return [
     panel("Rotate & flip",
-      stSlider("Rotation", -180, 180, 1, () => ((o.rot + 180) % 360 + 360) % 360 - 180, (v) => (o.rot = v), (v) => Math.round(v) + "°"),
+      stKfSlider("ov", o, "rot", "Rotation", -180, 180, 1, (v) => Math.round(v) + "°"),
       h("div", { class: "st-row" },
         ...[[-90, "↺ 90°"], [90, "↻ 90°"]].map(([d, l]) => h("button", { class: "btn ghost small", onclick: () => { stPush(); o.rot = ((o.rot + d + 180) % 360 + 360) % 360 - 180; stChanged(true); } }, l)),
         h("button", { class: "btn ghost small" + (o.flipH ? " on" : ""), onclick: () => { stPush(); o.flipH = !o.flipH; stChanged(true); } }, "⇋ Flip"),
@@ -2840,15 +2940,17 @@ function stOvDrag(e, id) {
   stPush();
   const SW = $("#stStage").clientWidth, SH = $("#stStage").clientHeight;
   const resize = e.target.classList.contains("st-ovhandle");
-  const p0 = { x: e.clientX, y: e.clientY, ox: o.x, oy: o.y, w: o.w };
+  const lt0 = stUi.t - o.at;
+  const p0 = { x: e.clientX, y: e.clientY, ox: kfAt(o, "x", lt0), oy: kfAt(o, "y", lt0), w: kfAt(o, "w", lt0) };
   const mv = (ev) => {
     const dx = (ev.clientX - p0.x) / SW, dy = (ev.clientY - p0.y) / SH;
-    if (resize) o.w = clamp(p0.w + dx * 2, 0.03, 2);
+    if (resize) kfPut(o, "w", lt0, clamp(p0.w + dx * 2, 0.03, 2));
     else {
-      o.x = p0.ox + dx; o.y = p0.oy + dy;
+      let nx = p0.ox + dx, ny = p0.oy + dy;
       // snap to centre lines
-      if (Math.abs(o.x - 0.5) < 0.012) o.x = 0.5;
-      if (Math.abs(o.y - 0.5) < 0.012) o.y = 0.5;
+      if (Math.abs(nx - 0.5) < 0.012) nx = 0.5;
+      if (Math.abs(ny - 0.5) < 0.012) ny = 0.5;
+      kfPut(o, "x", lt0, nx); kfPut(o, "y", lt0, ny);
     }
     stPlace(stUi.t);
   };
@@ -3188,8 +3290,9 @@ function stTitleAnim(ti, t) {
 function stTitleEl(ti, t, SH, SW) {
   const an = stTitleAnim(ti, t);
   if (an.a <= 0.004 || an.n === 0) return null;
-  const kfs = ti.style === "killfeed";
-  const px = SH * (kfs ? ti.size * 0.55 : ti.size) / 100 * an.sc;
+  const kfs = ti.style === "killfeed", tlt = t - ti.at;
+  const tsize = kfAt(ti, "size", tlt), tx = kfAt(ti, "x", tlt), ty = kfAt(ti, "y", tlt);
+  const px = SH * (kfs ? tsize * 0.55 : tsize) / 100 * an.sc;
   const rgba = (hx, al) => { const v = parseInt((hx || "#000000").slice(1), 16); return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${al})`; };
   const span = h("span", {}, ti.text.slice(0, an.n), an.n < ti.text.length ? h("i", { class: "st-tw" }, ti.text.slice(an.n)) : null);
   const o = Math.max(1, (px / 14) * (ti.outlineW ?? 1));
@@ -3201,7 +3304,7 @@ function stTitleEl(ti, t, SH, SW) {
   if (kfs) return h("div", { class: cls, style: css + `transform:${move};` }, span);
   if (ti.style === "card") return h("div", { class: cls, style: css + `background:${rgba(ti.boxColor, ti.boxAlpha ?? 0.75)};` }, h("div", { style: `transform:${move}` }, span));
   if (ti.pos === "custom") {
-    const el = h("div", { class: cls + " custom", "data-title": ti.id, style: css + `left:${ti.x * 100}%;top:${ti.y * 100}%;transform:translate(-50%,-50%) ${move};` }, span);
+    const el = h("div", { class: cls + " custom", "data-title": ti.id, style: css + `left:${tx * 100}%;top:${ty * 100}%;transform:translate(-50%,-50%) ${move};` }, span);
     return el;
   }
   return h("div", { class: cls + " " + ti.pos, "data-title": ti.id, style: css + `transform:${ti.pos === "center" ? "translateY(-50%) " : ""}${move};` }, span);
@@ -3219,11 +3322,13 @@ document.addEventListener("pointerdown", (e) => {
     const r = el.getBoundingClientRect();
     ti.x = (r.left + r.width / 2 - stage.left) / stage.width; ti.y = (r.top + r.height / 2 - stage.top) / stage.height; ti.pos = "custom";
   }
-  const p0 = { x: e.clientX, y: e.clientY, tx: ti.x, ty: ti.y };
+  const lt0 = stUi.t - ti.at;
+  const p0 = { x: e.clientX, y: e.clientY, tx: kfAt(ti, "x", lt0), ty: kfAt(ti, "y", lt0) };
   const mv = (ev) => {
-    ti.x = clamp(p0.tx + (ev.clientX - p0.x) / stage.width, 0, 1);
-    ti.y = clamp(p0.ty + (ev.clientY - p0.y) / stage.height, 0, 1);
-    if (Math.abs(ti.x - 0.5) < 0.012) ti.x = 0.5;
+    let nx = clamp(p0.tx + (ev.clientX - p0.x) / stage.width, 0, 1);
+    if (Math.abs(nx - 0.5) < 0.012) nx = 0.5;
+    kfPut(ti, "x", lt0, nx);
+    kfPut(ti, "y", lt0, clamp(p0.ty + (ev.clientY - p0.y) / stage.height, 0, 1));
     stPaint();
   };
   window.addEventListener("pointermove", mv);

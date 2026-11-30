@@ -62,6 +62,43 @@ std::string DescribeException() {
 
 namespace {
 
+// keyframes: per property, [time, value] pairs (time = seconds from the item's start, clips: source seconds)
+struct Kf {
+  std::map<std::string, std::vector<std::pair<double, double>>> k;
+  bool linear = false;
+  bool Empty() const { return k.empty(); }
+  bool Has(const char* p) const { auto it = k.find(p); return it != k.end() && !it->second.empty(); }
+  double At(const char* p, double t, double def) const {
+    auto it = k.find(p);
+    if (it == k.end() || it->second.empty()) return def;
+    const auto& v = it->second;
+    if (t <= v.front().first) return v.front().second;
+    if (t >= v.back().first) return v.back().second;
+    size_t i = 1;
+    while (v[i].first < t) ++i;
+    double q = (t - v[i - 1].first) / std::max(1e-6, v[i].first - v[i - 1].first);
+    if (!linear) q = q < 0.5 ? 4 * q * q * q : 1 - std::pow(-2 * q + 2, 3) / 2;  // same ease as the Studio
+    return v[i - 1].second + (v[i].second - v[i - 1].second) * q;
+  }
+};
+
+Kf ParseKf(const winrt::Windows::Data::Json::JsonObject& o) {
+  using namespace winrt::Windows::Data::Json;
+  Kf f;
+  if (!o.HasKey(L"kf") || o.GetNamedValue(L"kf").ValueType() != JsonValueType::Object) return f;
+  for (auto kv : o.GetNamedObject(L"kf")) {
+    if (kv.Value().ValueType() != JsonValueType::Array) continue;
+    std::vector<std::pair<double, double>> v;
+    for (auto e : kv.Value().GetArray())
+      if (e.ValueType() == JsonValueType::Array && e.GetArray().Size() >= 2)
+        v.push_back({e.GetArray().GetNumberAt(0), e.GetArray().GetNumberAt(1)});
+    std::sort(v.begin(), v.end());
+    if (!v.empty()) f.k[winrt::to_string(kv.Key())] = std::move(v);
+  }
+  f.linear = o.HasKey(L"kfEase") && o.GetNamedValue(L"kfEase").ValueType() == JsonValueType::String && o.GetNamedString(L"kfEase") == L"linear";
+  return f;
+}
+
 struct Segment {
   std::wstring src;
   double start = 0, end = 0, speed = 1;
@@ -71,6 +108,7 @@ struct Segment {
   double fadeIn = 0, fadeOut = 0;  // seconds of dip-to-colour at the start / end
   COLORREF fadeColor = RGB(0, 0, 0);
   double zoom = 1, panX = -1, panY = 0.5;  // panX < 0 = use the global cropX
+  Kf kf;  // zoom / panX / panY over the clip's source time
   double bright = 1, contrast = 1, sat = 1;
   // colour page
   double exposure = 0, temp = 0, tint = 0, hi = 0, sh = 0, vib = 0, splitAmt = 0;
@@ -96,7 +134,7 @@ struct Segment {
   double trDur = 0;
   std::string trEase = "inout";
   bool Plain() const {
-    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && bright == 1 &&
+    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && kf.Empty() && bright == 1 &&
            contrast == 1 && sat == 1;
   }
 };
@@ -115,6 +153,7 @@ struct Title {
   COLORREF outline = RGB(0, 0, 0), boxColor = RGB(0, 0, 0);
   double outlineW = 1, boxAlpha = 0.6;
   std::string animIn = "none", animOut = "none";
+  Kf kf;  // x / y / size
   int hlStart = 0, hlLen = 0;  // subtitles: the word being spoken, in another colour (one line)
   COLORREF hlColor = RGB(254, 206, 18);
 };
@@ -151,6 +190,7 @@ struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   COLORREF glowColor = RGB(255, 255, 255), shadowColor = RGB(0, 0, 0);
   std::string anim = "none";  // entrance: none | pop | slide | spin
   double animDur = 0.4;
+  Kf kf;  // x / y / w / rot / opacity
   bool Fancy() const {
     return rot != 0 || spin != 0 || blur > 0 || bright != 1 || contrast != 1 || sat != 1 || flipH || flipV || glow > 0 ||
            shadowOpacity > 0 || anim != "none";
@@ -187,6 +227,7 @@ struct Spec {
     double start = 0, end = 0, x = 0, y = 0, w = 0, h = 0, amount = 0.6;
     std::string mode = "blur";
     bool round = false;
+    Kf kf;  // x / y / w / h
   };
   std::vector<Censor> censors;
   struct Viz {  // sound visualizer: bar heights worked out by the app (fps frames x bars, 0..255)
@@ -194,6 +235,7 @@ struct Spec {
     std::string style = "mirror";  // bars | mirror | vertical | circle | wave
     int bars = 48;
     std::vector<uint8_t> data;
+    Kf kf;  // x / y / w / h
     double thick = 0.6, opacity = 1;  // bar width as a share of its slot
     bool round = true;
     uint32_t color = 0xE0234E, outlineColor = 0xFFFFFF, glowColor = 0xE0234E, shadowColor = 0;
@@ -286,6 +328,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.zoom = std::clamp(Num(so, L"zoom", 1), 1.0, 4.0);
       g.panX = so.HasKey(L"panX") ? std::clamp(Num(so, L"panX", 0.5), 0.0, 1.0) : -1;
       g.panY = std::clamp(Num(so, L"panY", 0.5), 0.0, 1.0);
+      g.kf = ParseKf(so);
       g.bright = std::clamp(Num(so, L"brightness", 1), 0.0, 3.0);
       g.contrast = std::clamp(Num(so, L"contrast", 1), 0.0, 3.0);
       g.sat = std::clamp(Num(so, L"saturation", 1), 0.0, 3.0);
@@ -397,6 +440,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       t.boxAlpha = std::clamp(Num(to, L"boxAlpha", 0.6), 0.0, 1.0);
       t.animIn = Utf8(Str(to, L"animIn"));
       t.animOut = Utf8(Str(to, L"animOut"));
+      t.kf = ParseKf(to);
       t.hlStart = std::max(0, (int)Num(to, L"hlStart", 0));
       t.hlLen = std::max(0, (int)Num(to, L"hlLen", 0));
       if (Str(to, L"hlColor").size() == 7) t.hlColor = hexColor(Str(to, L"hlColor"));
@@ -459,6 +503,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.anim = Utf8(Str(ov, L"anim"));
       if (x.anim != "pop" && x.anim != "slide" && x.anim != "spin") x.anim = "none";
       x.animDur = std::clamp(Num(ov, L"animDur", 0.4), 0.05, 5.0);
+      x.kf = ParseKf(ov);
       x.layer = (int)Num(ov, L"layer", 2);
       if (!x.src.empty() && x.dur > 0.05) s.overlays.push_back(x);
     }
@@ -526,6 +571,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       c.mode = Utf8(Str(r, L"mode"));
       if (c.mode != "pixel" && c.mode != "black") c.mode = "blur";
       c.round = r.HasKey(L"round") && r.GetNamedValue(L"round").ValueType() == JsonValueType::Boolean && r.GetNamedBoolean(L"round");
+      c.kf = ParseKf(r);
       if (c.end > c.start + 0.02 && c.w > 0.002 && c.h > 0.002) s.censors.push_back(c);
     }
   if (o.HasKey(L"visualizers") && o.GetNamedValue(L"visualizers").ValueType() == JsonValueType::Array)
@@ -545,6 +591,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       z.thick = std::clamp(Num(r, L"thick", 0.6), 0.05, 1.0);
       z.opacity = std::clamp(Num(r, L"opacity", 1), 0.0, 1.0);
       z.round = !r.HasKey(L"round") || r.GetNamedValue(L"round").ValueType() != JsonValueType::Boolean || r.GetNamedBoolean(L"round");
+      z.kf = ParseKf(r);
       auto col = [&](const wchar_t* k, uint32_t d) {
         const std::wstring hx = Str(r, k);
         return hx.size() == 7 ? uint32_t(std::wcstoul(hx.c_str() + 1, nullptr, 16)) : d;
@@ -2546,7 +2593,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (!openOv(k)) continue;
       const double lt = t - x.at;
       double op = x.opacity * ovFade(x, lt);
-      double dw = x.w * ow, cxp = x.x * ow, cyp = x.y * oh, rotNow = x.rot + x.spin * lt, scale = 1;
+      op *= x.kf.At("opacity", lt, x.opacity) / std::max(1e-6, x.opacity);
+      double dw = x.kf.At("w", lt, x.w) * ow, cxp = x.kf.At("x", lt, x.x) * ow, cyp = x.kf.At("y", lt, x.y) * oh;
+      double rotNow = x.kf.At("rot", lt, x.rot) + x.spin * lt, scale = 1;
       // entrance animation (same curves as the Studio preview)
       if (x.anim != "none" && lt < x.animDur) {
         const double k = std::clamp(lt / x.animDur, 0.0, 1.0);
@@ -2557,7 +2606,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       dw *= scale;
       if (x.image) {
         const double dh = dw * o.ih / o.iw, sh = std::min(dw, dh);
-        if (x.Fancy()) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        if (x.Fancy() || rotNow != 0) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
         else painter.Overlay(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
         continue;
       }
@@ -2575,7 +2624,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       else continue;
       if (pitch > 0) {
         const double dh = dw * o.v->h / o.v->w, sh = std::min(dw, dh);
-        if (x.Fancy()) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        if (x.Fancy() || rotNow != 0) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
         else painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
       }
       if (l2) b2->Unlock2D(); else buf->Unlock();
@@ -2840,6 +2889,13 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     regionPanY = std::clamp(regionPanY, -1.0, 1.0);
     // camera shake / kill punch-in: move and tighten the crop for this frame
     RECT crop = T.crop;
+    if (!T.g->kf.Empty()) {  // animated zoom / pan: the crop follows the keyframes at this source time
+      Segment kg;
+      kg.zoom = std::clamp(T.g->kf.At("zoom", src, T.g->zoom), 1.0, 4.0);
+      kg.panX = std::clamp(T.g->kf.At("panX", src, T.g->panX < 0 ? s.cropX : T.g->panX), 0.0, 1.0);
+      kg.panY = std::clamp(T.g->kf.At("panY", src, T.g->panY), 0.0, 1.0);
+      crop = cropFor(T.v->w, T.v->h, &kg);
+    }
     const Segment& G = regioned ? Gm : *T.g;
     double zx = regionZoom, ox = 0, oy = 0, flash = 0;
     if (G.shake > 0) {
@@ -3046,15 +3102,32 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
     painter.Use(0);
     drawOverlays(t);
-    for (const auto& c : s.censors)  // after the video and overlays, under titles
-      if (t >= c.start && t < c.end) painter.Censor(c);
-    for (const auto& z : s.vizzes)
-      if (t >= z.start && t < z.end) painter.Visualizer(z, t);
+    for (const auto& c0 : s.censors)  // after the video and overlays, under titles
+      if (t >= c0.start && t < c0.end) {
+        Spec::Censor c = c0;
+        const double lt = t - c0.start;
+        c.x = c0.kf.At("x", lt, c0.x); c.y = c0.kf.At("y", lt, c0.y); c.w = c0.kf.At("w", lt, c0.w); c.h = c0.kf.At("h", lt, c0.h);
+        painter.Censor(c);
+      }
+    for (const auto& z0 : s.vizzes)
+      if (t >= z0.start && t < z0.end) {
+        if (z0.kf.Empty()) { painter.Visualizer(z0, t); continue; }
+        Spec::Viz z = z0;  // (copies the bar data; only when it's animated)
+        const double lt = t - z0.start;
+        z.x = z0.kf.At("x", lt, z0.x); z.y = z0.kf.At("y", lt, z0.y); z.w = z0.kf.At("w", lt, z0.w); z.h = z0.kf.At("h", lt, z0.h);
+        painter.Visualizer(z, t);
+      }
     painter.Text(s.text, s.textPos);
     {
       int kf = 0;
       for (auto& tt : s.titles)
-        if (t >= tt.start && t < tt.end) painter.DrawTitle(tt, t, tt.style == "killfeed" ? kf++ : 0);
+        if (t >= tt.start && t < tt.end) {
+          if (tt.kf.Empty()) { painter.DrawTitle(tt, t, tt.style == "killfeed" ? kf++ : 0); continue; }
+          Title k2 = tt;
+          const double lt = t - tt.start;
+          k2.x = tt.kf.At("x", lt, tt.x); k2.y = tt.kf.At("y", lt, tt.y); k2.size = tt.kf.At("size", lt, tt.size);
+          painter.DrawTitle(k2, t, tt.style == "killfeed" ? kf++ : 0);
+        }
     }
     if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc);
     painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything

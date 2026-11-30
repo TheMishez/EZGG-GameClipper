@@ -870,3 +870,11 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 .st-censor.viz { cursor: move; }
 .st-censor.viz.sel { outline-style: dotted; }
+
+/* keyframes */
+.st-kf { flex: none; width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--dim); font-size: 11px; line-height: 1; cursor: pointer; padding: 0; }
+.st-kf:hover { color: var(--text); border-color: var(--accent); }
+.st-kf.has { color: rgba(var(--accent-rgb), .55); }
+.st-kf.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.st-kfdot { position: absolute; bottom: 2px; width: 8px; height: 8px; margin-left: -4px; background: var(--accent); transform: rotate(45deg); border: 1px solid #000; pointer-events: none; z-index: 3; }
+.st-insp .ed-slider:has(> .st-kf) { grid-template-columns: 84px minmax(0, 1fr) 62px 22px; }
