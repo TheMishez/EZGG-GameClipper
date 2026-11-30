@@ -39,6 +39,7 @@ constexpr UINT WM_APP_RECORD = WM_APP + 4;
 constexpr int kHotkeyId = 1, kMarkHotkeyId = 2, kMuteHotkeyId = 3, kRecordHotkeyId = 4;
 
 static Toast g_toast;
+static std::atomic<int64_t> g_loopBeat{0};  // last time the main loop ran (QPC); the pipe reports if it's stuck
 static VodJob g_vod;
 static MicMeter g_meter;
 static Exporter g_export;
@@ -951,6 +952,7 @@ void Recorder::ToggleMute() {
 
 // ---------------- manual recording (F9) ----------------
 void Recorder::ToggleRecord() {
+  Log("Record pressed (%s)", recw_.Active() ? "stopping" : running_ ? "starting, replay is running" : "starting, capture is off");
   if (recw_.Active()) {
     FinishManual();
     if (manualPipeline_) {  // capture was started only for this recording
@@ -975,8 +977,11 @@ void Recorder::ToggleRecord() {
   types[0] = enc_.OutputType();
   if (deskOn_) types[1] = desk_.OutputType();
   if (micOn_ && !micMixed_) types[2] = mic_.OutputType();
+  if (!types[0]) Log("Record: the encoder has no output type yet");
   if (!recw_.Open(outDir_ + L"\\" + name + L".mp4", types)) {
+    Log("Record: couldn't open the recording file");
     g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position);
+    if (s_.sounds.recording) PlayCue(Cue::ClipFailed, s_.sounds.volume);
     return;
   }
   manualStart_ = QpcNow();
@@ -1288,7 +1293,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
     if (cmd == "cameras") return ListCamerasJson();
-    if (cmd == "record") { PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0); return "{\"ok\":true}"; }
+    if (cmd == "record") {
+      const double stuck = double(QpcNow() - g_loopBeat.load()) / 1e7;
+      if (stuck > 3) Log("Record asked for, but the main loop has been busy for %.0f s", stuck);
+      PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0);
+      return "{\"ok\":true}";
+    }
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));
     if (cmd.rfind("thumb\t", 0) == 0) {
@@ -1348,6 +1358,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   bool run = true;
   while (run) {
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
+    g_loopBeat = QpcNow();
     MSG m;
     while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
       if (m.hwnd) {  // tray window

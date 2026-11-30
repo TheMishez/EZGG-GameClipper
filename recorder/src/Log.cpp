@@ -1,3 +1,4 @@
+#include <share.h>
 #include "Common.h"
 #include <cstdarg>
 #include <cstdio>
@@ -8,7 +9,7 @@ static std::mutex g_logMtx;
 void LogInit(const std::wstring& path) {
   std::lock_guard lk(g_logMtx);
   if (g_log) fclose(g_log);
-  _wfopen_s(&g_log, path.c_str(), L"w");
+  g_log = _wfsopen(path.c_str(), L"w", _SH_DENYWR);  // others (the app's Logs page, Notepad) can read it while we run
 }
 
 void Log(const char* fmt, ...) {

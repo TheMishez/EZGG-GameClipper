@@ -16,10 +16,16 @@ bool MatchWriter::Open(const std::wstring& path, const std::vector<com_ptr<IMFMe
   for (size_t i = 0; i < types.size() && i < kMaxStreams; ++i) {
     if (!types[i]) continue;
     DWORD idx = 0;
-    if (SUCCEEDED(w_->AddStream(types[i].get(), &idx)) && SUCCEEDED(w_->SetInputMediaType(idx, types[i].get(), nullptr)))
-      map_[i] = idx;
+    const HRESULT ha = w_->AddStream(types[i].get(), &idx);
+    const HRESULT hs = SUCCEEDED(ha) ? w_->SetInputMediaType(idx, types[i].get(), nullptr) : ha;
+    if (SUCCEEDED(hs)) map_[i] = idx;
+    else Log("Recording file: stream %zu not added (AddStream 0x%08X, SetInputMediaType 0x%08X)", i, (unsigned)ha, (unsigned)hs);
   }
-  if (map_[0] == MAXDWORD) return false;
+  if (map_[0] == MAXDWORD) {
+    Log("Recording file: no video stream, can't record %s", Utf8(path).c_str());
+    w_ = nullptr;
+    return false;
+  }
   HR_CHECK(w_->BeginWriting(), "Match: BeginWriting");
   path_ = path;
   base_ = -1;
