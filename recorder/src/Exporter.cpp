@@ -24,6 +24,7 @@
 
 #include <wincodec.h>
 #include <ppl.h>
+#include <complex>
 #include <chrono>
 #include <functional>
 #include <condition_variable>
@@ -177,6 +178,17 @@ struct Spec {
     bool round = false;
   };
   std::vector<Censor> censors;
+  struct Viz {  // sound visualizer: bar heights worked out by the app (fps frames x bars, 0..255)
+    double start = 0, end = 0, x = 0, y = 0, w = 0, h = 0, fps = 30;
+    std::string style = "mirror";  // bars | mirror | vertical | circle | wave
+    int bars = 48;
+    std::vector<uint8_t> data;
+    double thick = 0.6, opacity = 1;  // bar width as a share of its slot
+    bool round = true;
+    uint32_t color = 0xE0234E, outlineColor = 0xFFFFFF, glowColor = 0xE0234E, shadowColor = 0;
+    double outline = 0, glow = 0, shadowX = 0, shadowY = 0, shadowBlur = 0, shadowOpacity = 0;  // px at 1080p
+  };
+  std::vector<Viz> vizzes;
   std::string render = "auto";  // effects on: "auto" (GPU, CPU if it fails), "gpu", "cpu"
   std::vector<double> pulses;  // output seconds of music beats (zoom bump)
   double pulseAmt = 0;
@@ -487,6 +499,49 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       c.round = r.HasKey(L"round") && r.GetNamedValue(L"round").ValueType() == JsonValueType::Boolean && r.GetNamedBoolean(L"round");
       if (c.end > c.start + 0.02 && c.w > 0.002 && c.h > 0.002) s.censors.push_back(c);
     }
+  if (o.HasKey(L"visualizers") && o.GetNamedValue(L"visualizers").ValueType() == JsonValueType::Array)
+    for (auto v : o.GetNamedArray(L"visualizers")) {
+      if (v.ValueType() != JsonValueType::Object) continue;
+      auto r = JsonAsObject(v);
+      Spec::Viz z;
+      z.start = Num(r, L"start", 0);
+      z.end = Num(r, L"end", 0);
+      z.x = std::clamp(Num(r, L"x", 0.2), -0.5, 1.5);
+      z.y = std::clamp(Num(r, L"y", 0.7), -0.5, 1.5);
+      z.w = std::clamp(Num(r, L"w", 0.6), 0.01, 2.0);
+      z.h = std::clamp(Num(r, L"h", 0.2), 0.01, 2.0);
+      z.fps = std::clamp(Num(r, L"fps", 30), 1.0, 120.0);
+      z.style = Utf8(Str(r, L"style"));
+      z.bars = std::clamp(int(Num(r, L"bars", 48)), 2, 256);
+      z.thick = std::clamp(Num(r, L"thick", 0.6), 0.05, 1.0);
+      z.opacity = std::clamp(Num(r, L"opacity", 1), 0.0, 1.0);
+      z.round = !r.HasKey(L"round") || r.GetNamedValue(L"round").ValueType() != JsonValueType::Boolean || r.GetNamedBoolean(L"round");
+      auto col = [&](const wchar_t* k, uint32_t d) {
+        const std::wstring hx = Str(r, k);
+        return hx.size() == 7 ? uint32_t(std::wcstoul(hx.c_str() + 1, nullptr, 16)) : d;
+      };
+      z.color = col(L"color", z.color);
+      z.outlineColor = col(L"outlineColor", z.outlineColor);
+      z.glowColor = col(L"glowColor", z.color);
+      z.shadowColor = col(L"shadowColor", 0);
+      z.outline = std::clamp(Num(r, L"outline", 0), 0.0, 40.0);
+      z.glow = std::clamp(Num(r, L"glow", 0), 0.0, 120.0);
+      z.shadowX = std::clamp(Num(r, L"shadowX", 0), -200.0, 200.0);
+      z.shadowY = std::clamp(Num(r, L"shadowY", 0), -200.0, 200.0);
+      z.shadowBlur = std::clamp(Num(r, L"shadowBlur", 0), 0.0, 120.0);
+      z.shadowOpacity = std::clamp(Num(r, L"shadowOpacity", 0), 0.0, 1.0);
+      const std::string b64 = Utf8(Str(r, L"data"));
+      static const std::string T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      uint32_t acc = 0;
+      int nb = 0;
+      for (char ch : b64) {
+        const size_t p = T.find(ch);
+        if (p == std::string::npos) continue;
+        acc = (acc << 6) | uint32_t(p);
+        if ((nb += 6) >= 8) { nb -= 8; z.data.push_back(uint8_t((acc >> nb) & 255)); }
+      }
+      if (z.end > z.start + 0.02 && !z.data.empty()) s.vizzes.push_back(z);
+    }
   if (o.HasKey(L"pulses") && o.GetNamedValue(L"pulses").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"pulses"))
       if (v.ValueType() == JsonValueType::Number) s.pulses.push_back(v.GetNumber());
@@ -515,7 +570,7 @@ bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
-      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || !s.censors.empty() || (!s.pulses.empty() && s.pulseAmt > 0)) return false;
+      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || !s.censors.empty() || !s.vizzes.empty() || (!s.pulses.empty() && s.pulseAmt > 0)) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -1710,6 +1765,147 @@ struct Painter {
     });
   }
 
+  // sound visualizer: bars / lines built from segments, drawn with a distance field so the outline,
+  // glow and drop shadow all come from the same shape (matches the Studio preview's canvas drawing)
+  void Visualizer(const Spec::Viz& z, double t) {
+    const int frames = int(z.data.size() / z.bars);
+    if (frames <= 0) return;
+    const int fi = std::clamp(int((t - z.start) * z.fps), 0, frames - 1);
+    const uint8_t* lv = &z.data[size_t(fi) * z.bars];
+    const double S = oh / 1080.0;  // sizes are in 1080p pixels
+    const double X = z.x * ow, Y = z.y * oh, W = z.w * ow, H = z.h * oh, cx = X + W / 2, cy = Y + H / 2;
+    struct Seg { double ax, ay, bx, by, r; };
+    std::vector<Seg> segs;
+    const int n = z.bars;
+    auto val = [&](int i) { return std::max(0.02, lv[i] / 255.0); };
+    if (z.style == "vertical") {
+      const double slot = H / n, r = std::max(0.5, slot * z.thick / 2);
+      for (int i = 0; i < n; ++i) { const double y = Y + (i + 0.5) * slot, hw = val(i) * W / 2; segs.push_back({cx - hw, y, cx + hw, y, r}); }
+    } else if (z.style == "circle") {
+      const double base = std::min(W, H) * 0.28, len = std::min(W, H) * 0.22, r = std::max(0.5, (2 * 3.14159265 * base / n) * z.thick / 2);
+      for (int i = 0; i < n; ++i) {
+        const double a = 2 * 3.14159265 * i / n - 3.14159265 / 2, c = std::cos(a), sn = std::sin(a), l = base + val(i) * len;
+        segs.push_back({cx + c * base, cy + sn * base, cx + c * l, cy + sn * l, r});
+      }
+    } else if (z.style == "wave") {
+      const double r = std::max(0.75, z.thick * 6 * S);
+      for (int sgn = -1; sgn <= 1; sgn += 2)
+        for (int i = 0; i + 1 < n; ++i) {
+          const double x0 = X + W * i / (n - 1), x1 = X + W * (i + 1) / (n - 1);
+          segs.push_back({x0, cy + sgn * val(i) * H / 2, x1, cy + sgn * val(i + 1) * H / 2, r});
+        }
+    } else {
+      const double slot = W / n, r = std::max(0.5, slot * z.thick / 2);
+      const bool mirror = z.style != "bars";
+      for (int i = 0; i < n; ++i) {
+        const double x = X + (i + 0.5) * slot, hh = val(i) * H;
+        if (mirror) segs.push_back({x, cy - hh / 2, x, cy + hh / 2, r});
+        else segs.push_back({x, Y + H, x, Y + H - hh, r});
+      }
+    }
+    // working area: the shapes plus room for the outline, glow and shadow
+    const double ol = z.outline * S, gl = z.glow * S / 2, sb = z.shadowBlur * S / 2;
+    const double extra = ol + 3 * std::max(gl, sb) + std::max(std::fabs(z.shadowX), std::fabs(z.shadowY)) * S + 4;
+    double mnx = 1e9, mny = 1e9, mxx = -1e9, mxy = -1e9;
+    for (auto& g : segs) {
+      mnx = std::min({mnx, g.ax - g.r, g.bx - g.r}); mxx = std::max({mxx, g.ax + g.r, g.bx + g.r});
+      mny = std::min({mny, g.ay - g.r, g.by - g.r}); mxy = std::max({mxy, g.ay + g.r, g.by + g.r});
+    }
+    const int ax0 = std::clamp(int(mnx - extra), 0, ow), ay0 = std::clamp(int(mny - extra), 0, oh);
+    const int ax1 = std::clamp(int(mxx + extra) + 1, 0, ow), ay1 = std::clamp(int(mxy + extra) + 1, 0, oh);
+    const int aw = ax1 - ax0, ah = ay1 - ay0;
+    if (aw < 2 || ah < 2) return;
+    // distance from each pixel to the nearest bar (negative inside)
+    std::vector<float> D(size_t(aw) * ah, 1e9f);
+    for (auto& g : segs) {
+      const double pad = g.r + ol + 2;
+      const int x0 = std::max(ax0, int(std::min(g.ax, g.bx) - pad)), x1 = std::min(ax1, int(std::max(g.ax, g.bx) + pad) + 1);
+      const int y0 = std::max(ay0, int(std::min(g.ay, g.by) - pad)), y1 = std::min(ay1, int(std::max(g.ay, g.by) + pad) + 1);
+      const double dx = g.bx - g.ax, dy = g.by - g.ay, L2 = dx * dx + dy * dy, L = std::sqrt(L2);
+      const double ux = L > 1e-9 ? dx / L : 1, uy = L > 1e-9 ? dy / L : 0;
+      for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+          const double px = x + 0.5 - g.ax, py = y + 0.5 - g.ay;
+          double d;
+          if (z.round) {
+            const double tt = L2 > 1e-9 ? std::clamp((px * dx + py * dy) / L2, 0.0, 1.0) : 0;
+            d = std::hypot(px - tt * dx, py - tt * dy) - g.r;
+          } else {  // square ends: a box along the segment
+            const double u = px * ux + py * uy - L / 2, v = -px * uy + py * ux;
+            const double qx = std::fabs(u) - L / 2, qy = std::fabs(v) - g.r;
+            d = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0);
+          }
+          float& o = D[size_t(y - ay0) * aw + (x - ax0)];
+          if (d < o) o = float(d);
+        }
+    }
+    std::vector<float> fill(D.size()), shape(D.size());
+    for (size_t i = 0; i < D.size(); ++i) {
+      fill[i] = std::clamp(0.5f - D[i], 0.f, 1.f);
+      shape[i] = std::clamp(0.5f - (D[i] - float(ol)), 0.f, 1.f);  // bars + outline
+    }
+    auto blurred = [&](const std::vector<float>& src, double radius) {
+      std::vector<float> a = src, b(src.size());
+      const int r = std::max(1, int(radius + 0.5));
+      for (int pass = 0; pass < 3; ++pass) {
+        ParRows(ah, [&](int y0, int y1) {
+          for (int y = y0; y < y1; ++y) {
+            const float* in = &a[size_t(y) * aw];
+            float* out = &b[size_t(y) * aw];
+            double acc = 0;
+            for (int x = -r; x <= r; ++x) acc += (x >= 0 && x < aw) ? in[x] : 0;
+            for (int x = 0; x < aw; ++x) {
+              out[x] = float(acc / (2 * r + 1));
+              acc += (x + r + 1 < aw ? in[x + r + 1] : 0) - (x - r >= 0 ? in[x - r] : 0);
+            }
+          }
+        });
+        ParRows(aw, [&](int x0, int x1) {
+          for (int x = x0; x < x1; ++x) {
+            double acc = 0;
+            for (int y = -r; y <= r; ++y) acc += (y >= 0 && y < ah) ? b[size_t(y) * aw + x] : 0;
+            for (int y = 0; y < ah; ++y) {
+              a[size_t(y) * aw + x] = float(acc / (2 * r + 1));
+              acc += (y + r + 1 < ah ? b[size_t(y + r + 1) * aw + x] : 0) - (y - r >= 0 ? b[size_t(y - r) * aw + x] : 0);
+            }
+          }
+        });
+      }
+      return a;
+    };
+    const size_t stride = size_t(ow) * 4;
+    auto paint = [&](const std::vector<float>& m, uint32_t rgb, double alpha, int ox, int oy) {
+      const float cr = float((rgb >> 16) & 255), cg = float((rgb >> 8) & 255), cb = float(rgb & 255);
+      ParRows(ah, [&](int y0, int y1) {
+        for (int yy = y0; yy < y1; ++yy) {
+          const int y = ay0 + yy + oy;
+          if (y < 0 || y >= oh) continue;
+          uint8_t* row = bits + y * stride;
+          for (int xx = 0; xx < aw; ++xx) {
+            const int x = ax0 + xx + ox;
+            if (x < 0 || x >= ow) continue;
+            const float a = float(m[size_t(yy) * aw + xx] * alpha);
+            if (a <= 0.002f) continue;
+            uint8_t* p = row + x * 4;
+            p[0] = uint8_t(p[0] + (cb - p[0]) * a);
+            p[1] = uint8_t(p[1] + (cg - p[1]) * a);
+            p[2] = uint8_t(p[2] + (cr - p[2]) * a);
+          }
+        }
+      });
+    };
+    GdiFlush();
+    if (z.shadowOpacity > 0)
+      paint(z.shadowBlur > 0 ? blurred(shape, sb) : shape, z.shadowColor, z.shadowOpacity * z.opacity, int(z.shadowX * S), int(z.shadowY * S));
+    if (z.glow > 0) {
+      auto g = blurred(shape, gl);
+      for (auto& v : g) v = std::min(1.f, v * 1.6f);  // a glow should read as light, not a faint haze
+      paint(g, z.glowColor, z.opacity, 0, 0);
+    }
+    if (ol > 0) paint(shape, z.outlineColor, z.opacity, 0, 0);
+    paint(fill, z.color, z.opacity, 0, 0);
+  }
+
   void DrawTitle(const Title& t, double tNow, int kf) {
     const double lt = tNow - t.start, d = t.end - t.start;
     auto ease3 = [](double p) { return 1 - std::pow(1 - std::clamp(p, 0.0, 1.0), 3); };
@@ -2662,6 +2858,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     drawOverlays(t);
     for (const auto& c : s.censors)  // after the video and overlays, under titles
       if (t >= c.start && t < c.end) painter.Censor(c);
+    for (const auto& z : s.vizzes)
+      if (t >= z.start && t < z.end) painter.Visualizer(z, t);
     painter.Text(s.text, s.textPos);
     {
       int kf = 0;
@@ -2720,16 +2918,18 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 // Peaks for the timeline: one byte per 1/50 s (1/10 s for long files) per audio stream, base64 in a JSON
 // cached at %APPDATA%\EZGGClipper\peaks\<name>_<bytes>.json. Built on a background thread.
 namespace {
-std::wstring PeaksPath(const std::wstring& media) {
+std::wstring CachePath(const std::wstring& media, const wchar_t* sub) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!GetFileAttributesExW(media.c_str(), GetFileExInfoStandard, &fa)) return {};
   const uint64_t size = (uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
   std::wstring stem = media.substr(media.find_last_of(L"\\/") + 1);
   stem = stem.substr(0, stem.find_last_of(L'.'));
-  std::wstring dir = AppDataDir() + L"\\peaks";
+  std::wstring dir = AppDataDir() + L"\\" + sub;
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir + L"\\" + stem + L"_" + std::to_wstring(size) + L".json";
 }
+std::wstring PeaksPath(const std::wstring& media) { return CachePath(media, L"peaks"); }
+std::wstring SpectrumPath(const std::wstring& media) { return CachePath(media, L"spectrum"); }
 std::string B64(const std::vector<uint8_t>& d) {
   static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   std::string o;
@@ -2798,14 +2998,112 @@ bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
   fclose(f);
   return true;
 }
+// Sound visualizer data: 64 frequency bands, 30 times a second, every audio track of the file added together.
+// Values are 0..255 (loudness on a 50 dB scale, relative to the loudest moment of the file).
+void FftInPlace(std::vector<std::complex<float>>& a) {
+  const size_t n = a.size();
+  for (size_t i = 1, j = 0; i < n; ++i) {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) std::swap(a[i], a[j]);
+  }
+  for (size_t len = 2; len <= n; len <<= 1) {
+    const float ang = -2.f * 3.14159265f / float(len);
+    const std::complex<float> wl(std::cos(ang), std::sin(ang));
+    for (size_t i = 0; i < n; i += len) {
+      std::complex<float> w(1, 0);
+      for (size_t k = 0; k < len / 2; ++k) {
+        const auto u = a[i + k], v = a[i + k + len / 2] * w;
+        a[i + k] = u + v;
+        a[i + k + len / 2] = u - v;
+        w *= wl;
+      }
+    }
+  }
+}
+bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
+  constexpr int kFps = 30, kBands = 64, kN = 2048;
+  com_ptr<IMFSourceReader> r;
+  if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, r.put()))) return false;
+  std::vector<DWORD> streams;
+  for (DWORD i = 0;; ++i) {
+    com_ptr<IMFMediaType> nt;
+    HRESULT hr = r->GetNativeMediaType(i, 0, nt.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) break;
+    if (FAILED(hr)) continue;
+    GUID major{};
+    nt->GetGUID(MF_MT_MAJOR_TYPE, &major);
+    if (major == MFMediaType_Audio) streams.push_back(i);
+  }
+  PROPVARIANT dv;
+  double dur = 0;
+  if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &dv))) {
+    dur = double(dv.uhVal.QuadPart) / 1e7;
+    PropVariantClear(&dv);
+  }
+  r = nullptr;
+  const size_t frames = size_t(dur * kFps) + 1;
+  std::vector<float> pw(frames * kBands, 0.f);
+  std::vector<float> win(kN);
+  for (int i = 0; i < kN; ++i) win[i] = 0.5f - 0.5f * std::cos(2 * 3.14159265f * i / (kN - 1));
+  std::vector<std::complex<float>> fa(kN);
+  for (DWORD st : streams) {
+    AudioIn in;
+    if (!in.Open(media, 0, st)) continue;
+    // FFT bin ranges for log-spaced bands, 40 Hz .. 16 kHz
+    const double hiHz = std::min(16000.0, in.rate / 2.0 - 100);
+    std::vector<int> edge(kBands + 1);
+    for (int b = 0; b <= kBands; ++b)
+      edge[b] = std::clamp(int(40.0 * std::pow(hiHz / 40.0, double(b) / kBands) * kN / in.rate), 1, kN / 2 - 1);
+    for (size_t f = 0; f < frames; ++f) {
+      const int64_t center = int64_t(double(f) / kFps * in.rate), from = center - kN / 2;
+      in.Ensure(center + kN / 2);
+      if (in.base < 0) break;
+      const int64_t have = in.base + int64_t(in.buf.size() / 2);
+      for (int i = 0; i < kN; ++i) {
+        const int64_t s = from + i;
+        float v = 0;
+        if (s >= in.base && s < have) { const size_t j = size_t(s - in.base) * 2; v = (in.buf[j] + in.buf[j + 1]) * (0.5f / 32768.f); }
+        fa[i] = {v * win[i], 0.f};
+      }
+      FftInPlace(fa);
+      for (int b = 0; b < kBands; ++b) {
+        const int lo = edge[b], hi = std::max(edge[b] + 1, edge[b + 1]);
+        float acc = 0;
+        for (int k = lo; k < hi; ++k) acc += std::norm(fa[k]);
+        const double fc = 40.0 * std::pow(hiHz / 40.0, (b + 0.5) / kBands);
+        pw[f * kBands + b] += float(acc / (hi - lo) * std::pow(fc / 400.0, 0.9));  // tilt so highs show up too
+      }
+      if (from > kN) in.Drop(from - kN);
+      if (in.eof && in.base + int64_t(in.buf.size() / 2) <= from) break;
+    }
+  }
+  float peak = 1e-12f;
+  for (float v : pw) peak = std::max(peak, v);
+  const double top = 10 * std::log10(peak);
+  std::vector<uint8_t> q(pw.size());
+  for (size_t i = 0; i < pw.size(); ++i) {
+    const double db = 10 * std::log10(pw[i] + 1e-12);
+    q[i] = uint8_t(std::clamp((db - (top - 50)) / 50.0, 0.0, 1.0) * 255 + 0.5);
+  }
+  std::string json = "{\"ok\":true,\"fps\":" + std::to_string(kFps) + ",\"bands\":" + std::to_string(kBands) +
+                     ",\"dur\":" + std::to_string(dur) + ",\"data\":\"" + B64(q) + "\"}";
+  FILE* f = _wfopen(out.c_str(), L"wb");
+  if (!f) return false;
+  fwrite(json.data(), 1, json.size(), f);
+  fclose(f);
+  return true;
+}
+
 std::mutex g_peakM;
-std::deque<std::wstring> g_peakQ;
+std::deque<std::pair<std::wstring, bool>> g_peakQ;  // media, spectrum?
 std::set<std::wstring> g_peakBusy;
 bool g_peakThread = false;
 }  // namespace
 
-std::string PeaksRequest(const std::wstring& media) {
-  const std::wstring path = PeaksPath(media);
+static std::string CacheRequest(const std::wstring& media, bool spectrum) {
+  const std::wstring path = spectrum ? SpectrumPath(media) : PeaksPath(media);
   if (path.empty()) return "{\"ok\":false,\"error\":\"missing\"}";
   {
     std::lock_guard lk(g_peakM);
@@ -2816,7 +3114,7 @@ std::string PeaksRequest(const std::wstring& media) {
   std::lock_guard lk(g_peakM);
   if (!g_peakBusy.count(path)) {
     g_peakBusy.insert(path);
-    g_peakQ.push_back(media);
+    g_peakQ.push_back({media, spectrum});
     if (!g_peakThread) {
       g_peakThread = true;
       std::thread([] {
@@ -2824,18 +3122,20 @@ std::string PeaksRequest(const std::wstring& media) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         for (;;) {
           std::wstring m;
+          bool spec = false;
           {
             std::lock_guard lk2(g_peakM);
             if (g_peakQ.empty()) { g_peakThread = false; break; }
-            m = g_peakQ.front();
+            m = g_peakQ.front().first;
+            spec = g_peakQ.front().second;
             g_peakQ.pop_front();
           }
-          const std::wstring out = PeaksPath(m);
+          const std::wstring out = spec ? SpectrumPath(m) : PeaksPath(m);
           bool built = false;
-          try { built = !out.empty() && BuildPeaks(m, out); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
+          try { built = !out.empty() && (spec ? BuildSpectrum(m, out) : BuildPeaks(m, out)); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
           if (!out.empty() && !built) {
             FILE* f = _wfopen(out.c_str(), L"wb");  // remember "no audio" so we don't retry forever
-            if (f) { fputs("{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
+            if (f) { fputs(spec ? "{\"ok\":true,\"fps\":30,\"bands\":64,\"dur\":0,\"data\":\"\"}" : "{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
           }
           std::lock_guard lk2(g_peakM);
           g_peakBusy.erase(out);
@@ -2846,6 +3146,9 @@ std::string PeaksRequest(const std::wstring& media) {
   }
   return "{\"ok\":false,\"pending\":true}";
 }
+
+std::string PeaksRequest(const std::wstring& media) { return CacheRequest(media, false); }
+std::string SpectrumRequest(const std::wstring& media) { return CacheRequest(media, true); }
 
 // ---------------- subtitles (whisper.cpp, offline) ----------------
 // transcribe\t{"src":..., "stream": -1 (all sound) | n, "model": "small", "lang": "auto"}

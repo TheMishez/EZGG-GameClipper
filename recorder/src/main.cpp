@@ -1316,6 +1316,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return "{\"ok\":true}";
     }
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
+    if (cmd.rfind("spectrum\t", 0) == 0) return SpectrumRequest(Wide(cmd.substr(9)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));
     if (cmd.rfind("thumb\t", 0) == 0) {
       std::wstring mp4 = Wide(cmd.substr(6)), jpg = ThumbPath(mp4);

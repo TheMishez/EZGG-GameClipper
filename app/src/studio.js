@@ -325,6 +325,9 @@ function stRenderBin() {
         ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
         onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
     list.append(grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
+      h("h4", { class: "st-binh" }, "Sound visualizer"),
+      h("p", { class: "muted small" }, "Bars that move with the music or the game sound. Outline, glow and drop shadow are in its settings."),
+      h("div", { class: "st-trgrid" }, ST_VIZ_STYLES.map(([v, l]) => h("div", { class: "st-tritem st-fxitem", onclick: () => stAddViz(v) }, h("i", {}, "🎵"), h("span", {}, l)))),
       h("h4", { class: "st-binh" }, "Hide part of the video"),
       h("p", { class: "muted small" }, "A name, a chat, your crosshair code… Adds a box at the playhead that you drag over it on the video."),
       h("div", { class: "st-row" },
@@ -345,6 +348,7 @@ function stRenderBin() {
       } }, "Cross dissolve on every cut"),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); st.clips.forEach((c) => (c.tr = null)); if (stUi.sel?.kind === "trans") stUi.sel = null; stChanged(true); } }, "Remove all transitions"));
   } else if (stUi.binTab === "audio") {
+    list.append(h("button", { class: "btn ghost small", style: "width:100%", onclick: () => stAddViz("mirror") }, "🎵 Add a sound visualizer"));
     list.append(
       h("button", { class: "btn small", style: "width:100%", onclick: async () => {
         const p = await invoke("pick_media", { kind: "audio" });
@@ -1178,7 +1182,7 @@ function stDrawCensors(t) {
   const layer = $("#stCensors");
   if (!layer || !st) return;
   const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
-  const live = st.fxr.filter((r) => r.censor && t >= r.at && t < r.at + r.dur);
+  const live = st.fxr.filter((r) => (r.censor || r.viz) && t >= r.at && t < r.at + r.dur);
   const selId = stUi.sel?.kind === "fxr" ? stUi.sel.id : null;
   const keep = new Set(live.map((r) => r.id));
   for (const el of [...layer.children]) if (!keep.has(el.dataset.id)) el.remove();
@@ -1194,6 +1198,7 @@ function stDrawCensors(t) {
     const b = r.box, x = b.x * SW, y = b.y * SH, w = b.w * SW, hh = b.h * SH;
     Object.assign(el.style, { left: x + "px", top: y + "px", width: w + "px", height: hh + "px", borderRadius: r.round ? "50%" : "2px" });
     el.classList.toggle("sel", r.id === selId);
+    if (r.viz) { el.classList.add("viz"); el.style.backdropFilter = "none"; stVizPaint(el.firstChild, r, t, w, hh, SH); continue; }
     el.classList.toggle("black", r.censor === "black");
     const amt = r.camt ?? 0.6;
     el.style.backdropFilter = r.censor === "blur" ? `blur(${Math.max(2, amt * Math.min(SW, SH) * 0.03).toFixed(1)}px)` : "none";
@@ -1238,6 +1243,183 @@ function stCensorDrag(e, id, dir) {
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
 }
+
+// ---------------- sound visualizer ----------------
+const ST_VIZ0 = { style: "mirror", source: "all", bars: 48, thick: 0.55, round: true, sym: true, sens: 1, smooth: 0.6,
+  color: "#e0234e", opacity: 1, outline: 0, outlineColor: "#ffffff", glow: 18, glowColor: "#e0234e",
+  shadowX: 0, shadowY: 0, shadowBlur: 0, shadowColor: "#000000", shadowOpacity: 0 };
+const ST_VIZ_STYLES = [["bars", "Bars"], ["mirror", "Mirror"], ["vertical", "Vertical"], ["circle", "Circle"], ["wave", "Wave"]];
+const ST_VIZ_BOX = { bars: { x: 0.2, y: 0.72, w: 0.6, h: 0.2 }, mirror: { x: 0.2, y: 0.7, w: 0.6, h: 0.22 }, vertical: { x: 0.12, y: 0.15, w: 0.08, h: 0.7 },
+  circle: { x: 0.36, y: 0.25, w: 0.28, h: 0.5 }, wave: { x: 0.15, y: 0.72, w: 0.7, h: 0.18 } };
+function stAddViz(style = "mirror") {
+  if (!st.clips.length) return toast("Add a clip first");
+  const total = stTotal();
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < total && x.at + x.dur > 0);
+  stPush();
+  const r = { id: uid(), at: 0, dur: total, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
+    viz: { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
+  st.fxr.push(r);
+  stUi.sel = { kind: "fxr", id: r.id };
+  stChanged(true);
+  toast("Sound visualizer added for the whole video. Drag it on the preview, resize from its corners, and style it on the right.", 6000);
+}
+// frequency bands of a file (64 bands, 30 a second), worked out by the recorder and cached
+function stSpectrum(src) {
+  stUi.spec ??= new Map();
+  const hit = stUi.spec.get(src);
+  if (hit) return hit.data || null;
+  const job = { data: null, tries: 0 };
+  stUi.spec.set(src, job);
+  const ask = async () => {
+    try {
+      const r = await rec("spectrum\t" + src);
+      if (r.ok && r.file) {
+        const j = await (await fetch(convertFileSrc(r.file))).json();
+        job.data = { fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)) };
+        stUi.vizCache?.clear();
+        stPlace(stUi.t);
+        return;
+      }
+      if (r.pending && job.tries++ < 120) setTimeout(ask, 1000);
+    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
+  };
+  ask();
+  return null;
+}
+// bar heights for the whole item, 30 frames a second (the export uses exactly the same numbers)
+function stVizData(r) {
+  const z = r.viz, FPS = 30;
+  const L = stTimes();
+  const key = JSON.stringify([r.at, r.dur, z.source, z.bars, z.sens, z.smooth, z.sym, st.music.map((m) => [m.src, m.at, m.from, m.dur, m.mute]),
+    st.clips.map((c, i) => [c.src, L.start[i], L.dur[i], c.in, c.out, c.speed, c.mute, c.reverse, c.freeze])]);
+  stUi.vizCache ??= new Map();
+  const hit = stUi.vizCache.get(r.id);
+  if (hit && hit.key === key) return hit;
+  const frames = Math.max(1, Math.ceil(r.dur * FPS)), n = z.bars, out = new Uint8Array(frames * n);
+  let ready = true;
+  const lv = new Float32Array(64), prev = new Float32Array(n);
+  const add = (src, srcT) => {
+    const sp = stSpectrum(src);
+    if (!sp) { ready = false; return; }
+    const f = Math.floor(srcT * sp.fps);
+    if (f < 0 || (f + 1) * sp.bands > sp.d.length) return;
+    for (let b = 0; b < 64 && b < sp.bands; b++) lv[b] = Math.max(lv[b], sp.d[f * sp.bands + b] / 255);
+  };
+  // which band each bar shows (symmetric: lows in the middle, highs at both ends)
+  const bandOf = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    const k = z.sym ? Math.abs((j + 0.5) / n - 0.5) * 2 : (j + 0.5) / n;
+    bandOf[j] = Math.min(63, k * 56);
+  }
+  for (let f = 0; f < frames; f++) {
+    const t = r.at + f / FPS;
+    lv.fill(0);
+    if (z.source !== "video") for (const m of st.music) if (!m.mute && (m.track || "music") === "music" && t >= m.at && t < m.at + m.dur) add(m.src, (m.from || 0) + (t - m.at));
+    if (z.source !== "music")
+      st.clips.forEach((c, i) => { const lt = t - L.start[i]; if (!c.mute && !c.freeze && lt >= 0 && lt < L.dur[i]) add(c.src, cMap(c).src(lt)); });
+    for (let j = 0; j < n; j++) {
+      const p = bandOf[j], a = Math.floor(p), w = p - a;
+      let v = lv[a] * (1 - w) + lv[Math.min(63, a + 1)] * w;
+      v = Math.min(1, Math.pow(Math.max(0, (v - 0.3) / 0.7), 1.4) * z.sens);
+      const k = v > prev[j] ? 0.75 : 1 - z.smooth;     // quick up, smooth down
+      prev[j] += (v - prev[j]) * k;
+      out[f * n + j] = Math.round(prev[j] * 255);
+    }
+  }
+  const res = { key, data: out, frames, fps: FPS, ready };
+  if (ready) stUi.vizCache.set(r.id, res);
+  return res;
+}
+function stVizSegs(z, lv, X, Y, W, H, S) {
+  const n = z.bars, segs = [], val = (i) => Math.max(0.02, lv[i] / 255), cx = X + W / 2, cy = Y + H / 2;
+  if (z.style === "vertical") {
+    const slot = H / n, r = Math.max(0.5, (slot * z.thick) / 2);
+    for (let i = 0; i < n; i++) { const y = Y + (i + 0.5) * slot, hw = (val(i) * W) / 2; segs.push([cx - hw, y, cx + hw, y, r]); }
+  } else if (z.style === "circle") {
+    const base = Math.min(W, H) * 0.28, len = Math.min(W, H) * 0.22, r = Math.max(0.5, ((2 * Math.PI * base) / n) * z.thick / 2);
+    for (let i = 0; i < n; i++) { const a = (2 * Math.PI * i) / n - Math.PI / 2, l = base + val(i) * len; segs.push([cx + Math.cos(a) * base, cy + Math.sin(a) * base, cx + Math.cos(a) * l, cy + Math.sin(a) * l, r]); }
+  } else if (z.style === "wave") {
+    const r = Math.max(0.75, z.thick * 6 * S);
+    for (const sg of [-1, 1]) for (let i = 0; i + 1 < n; i++)
+      segs.push([X + (W * i) / (n - 1), cy + (sg * val(i) * H) / 2, X + (W * (i + 1)) / (n - 1), cy + (sg * val(i + 1) * H) / 2, r]);
+  } else {
+    const slot = W / n, r = Math.max(0.5, (slot * z.thick) / 2);
+    for (let i = 0; i < n; i++) { const x = X + (i + 0.5) * slot, hh = val(i) * H; segs.push(z.style === "bars" ? [x, Y + H, x, Y + H - hh, r] : [x, cy - hh / 2, x, cy + hh / 2, r]); }
+  }
+  return segs;
+}
+const stRgba = (hex, a) => { const v = parseInt((hex || "#000000").slice(1), 16); return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${a})`; };
+// draw on the preview: same shapes and passes as the export (shadow, glow, outline, bars)
+function stVizPaint(cv, r, t, w, hh, SH) {
+  const z = { ...ST_VIZ0, ...r.viz }, S = SH / 1080;
+  const vd = stVizData(r), f = Math.max(0, Math.min(vd.frames - 1, Math.floor((t - r.at) * vd.fps)));
+  const lv = vd.data.subarray(f * z.bars, (f + 1) * z.bars);
+  const pad = Math.ceil(z.outline * S + 1.5 * Math.max(z.glow, z.shadowBlur) * S + Math.max(Math.abs(z.shadowX), Math.abs(z.shadowY)) * S + 30);
+  const dpr = window.devicePixelRatio || 1, CW = Math.round((w + 2 * pad) * dpr), CH = Math.round((hh + 2 * pad) * dpr);
+  if (cv.width !== CW || cv.height !== CH) { cv.width = CW; cv.height = CH; }
+  Object.assign(cv.style, { display: "block", left: -pad + "px", top: -pad + "px", width: w + 2 * pad + "px", height: hh + 2 * pad + "px", imageRendering: "auto" });
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, CW, CH);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const segs = stVizSegs(z, lv, pad, pad, w, hh, S), ol = z.outline * S;
+  const stroke = (extra, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineCap = z.round ? "round" : "butt";
+    for (const [ax, ay, bx, by, rr] of segs) { ctx.lineWidth = 2 * (rr + extra); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx + (ax === bx && ay === by ? 0.01 : 0), by); ctx.stroke(); }
+  };
+  // shadow-only passes: draw the shape far away and throw its shadow back into place
+  const shadowPass = (color, blur, ox, oy, times = 1) => {
+    ctx.save();
+    ctx.translate(-100000, 0);
+    ctx.shadowColor = color; ctx.shadowBlur = blur; ctx.shadowOffsetX = (100000 + ox) * dpr; ctx.shadowOffsetY = oy * dpr;
+    for (let i = 0; i < times; i++) stroke(ol, "#000");
+    ctx.restore();
+  };
+  ctx.globalAlpha = z.opacity;
+  if (z.shadowOpacity > 0) shadowPass(stRgba(z.shadowColor, z.shadowOpacity), z.shadowBlur * S * dpr, z.shadowX * S, z.shadowY * S);
+  if (z.glow > 0) shadowPass(stRgba(z.glowColor || z.color, 1), z.glow * S * dpr, 0, 0, 2);
+  if (ol > 0) stroke(ol, z.outlineColor);
+  stroke(0, z.color);
+  ctx.globalAlpha = 1;
+}
+function stVizPanel(r) {
+  const z = (r.viz = { ...ST_VIZ0, ...r.viz });
+  const sl = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => z[key], (v) => (z[key] = v), fmt || ((v) => Math.round(v)));
+  const col = (label, key) => h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:70px" }, label),
+    ...["#e0234e", "#fcc800", "#ffffff", "#4cc3ff", "#3ddc84", "#b06cff", "#000000"].map((c) =>
+      h("button", { class: "st-swatch" + (z[key] === c ? " on" : ""), style: `background:${c}`, onclick: () => { stPush(); z[key] = c; stChanged(true); } })),
+    h("input", { type: "color", value: z[key], onchange: (e) => { stPush(); z[key] = e.target.value; stChanged(true); } }));
+  const vd = stVizData(r);
+  return [
+    panel("🎵 Sound visualizer",
+      h("div", { class: "st-kv" }, h("span", {}, "From"), h("b", {}, fmtT(r.at)), h("span", {}, "To"), h("b", {}, fmtT(r.at + r.dur))),
+      vd.ready ? null : h("p", { class: "muted small" }, "Listening to the sound… it moves as soon as that's done."),
+      h("p", { class: "muted small" }, "Drag it on the preview to move it, drag a corner or edge to resize. Drag the block's ends on the timeline to show it for only part of the video."),
+      stSegBtns(ST_VIZ_STYLES, z.style, (v) => { z.style = v; r.box = { ...ST_VIZ_BOX[v] }; }),
+      h("span", { class: "muted small" }, "Moves to"),
+      stSegBtns([["all", "All sound"], ["music", "Music only"], ["video", "Game / video"]], z.source, (v) => (z.source = v)),
+      sl("Bars", 8, 128, 1, "bars"),
+      stSlider("Bar thickness", 0.1, 1, 0.01, () => z.thick, (v) => (z.thick = v), (v) => Math.round(v * 100) + "%"),
+      stSlider("Sensitivity", 0.3, 3, 0.05, () => z.sens, (v) => (z.sens = v), (v) => v.toFixed(2) + "×"),
+      stSlider("Smoothness", 0, 0.95, 0.01, () => z.smooth, (v) => (z.smooth = v), (v) => Math.round(v * 100)),
+      h("div", { class: "st-row" },
+        h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: z.round, onchange: (e) => { stPush(); z.round = e.target.checked; stChanged(true); } }), h("span", {}, "Round ends")),
+        h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: z.sym, onchange: (e) => { stPush(); z.sym = e.target.checked; stChanged(true); } }), h("span", {}, "Bass in the middle")))),
+    panel("Colour", col("Bars", "color"), stSlider("Opacity", 0.1, 1, 0.01, () => z.opacity, (v) => (z.opacity = v), (v) => Math.round(v * 100) + "%")),
+    panel("Outline", sl("Thickness", 0, 20, 0.5, "outline", (v) => (v ? v + " px" : "off")), col("Colour", "outlineColor")),
+    panel("Glow (blur)", sl("Size", 0, 80, 1, "glow", (v) => (v ? v + " px" : "off")), col("Colour", "glowColor")),
+    panel("Drop shadow",
+      stSlider("Strength", 0, 1, 0.01, () => z.shadowOpacity, (v) => (z.shadowOpacity = v), (v) => (v ? Math.round(v * 100) + "%" : "off")),
+      sl("Blur", 0, 80, 1, "shadowBlur", (v) => v + " px"), sl("Left / right", -60, 60, 1, "shadowX", (v) => v + " px"), sl("Up / down", -60, 60, 1, "shadowY", (v) => v + " px"),
+      col("Colour", "shadowColor")),
+    panel("Position and size",
+      ...["x", "y", "w", "h"].map((k) => stSlider({ x: "Left", y: "Top", w: "Width", h: "Height" }[k], 0, 1, 0.01, () => r.box[k], (v) => (r.box[k] = v), (v) => Math.round(v * 100) + "%")),
+      h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+  ];
+}
+
 // "Hide part of the video" buttons inside the Look group (a clip's Effects tab or an FX block)
 function stCensorBtns(clip, fxr) {
   let at = () => stUi.t;
@@ -2295,7 +2477,15 @@ function stBuildSpec(fileName, presetKey) {
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
       x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, mode: r.censor, amount: r.camt ?? 0.6, round: !!r.round })),
-    fxRegions: st.fxr.filter((r) => !r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
+    visualizers: st.fxr.filter((r) => r.viz && r.at < total).map((r) => {
+      const z = { ...ST_VIZ0, ...r.viz }, vd = stVizData(r);
+      let b64 = "";
+      for (let i = 0; i < vd.data.length; i += 0x8000) b64 += String.fromCharCode.apply(null, vd.data.subarray(i, i + 0x8000));
+      return { start: r.at, end: Math.min(total, r.at + r.dur), x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, fps: vd.fps, style: z.style, bars: z.bars,
+        thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
+        shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
+    }),
+    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
       blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
       grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
       motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
@@ -3404,6 +3594,7 @@ function stFxrSummary(r) {
     on.map(([n, v]) => h("span", { class: "st-chip" }, n, " ", h("b", {}, v))));
 }
 function stFxrPanel(r) {
+  if (r.viz) return stVizPanel(r);
   if (r.censor) return stCensorPanel(r);
   const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
   return [
@@ -3451,6 +3642,7 @@ function stFxrPanel(r) {
 }
 
 function stFxrName(r) {
+  if (r.viz) return "Sound visualizer";
   if (r.censor) return ST_CENSOR_NAMES[r.censor] || "Censor";
   const p = ST_FXR_PRESETS.find(([, v]) => Object.entries(v).every(([k, x]) => r[k] === x));
   if (p) return p[0];

@@ -1693,6 +1693,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.111", [
+    "Studio: sound visualizer (Effects tab or Music tab). Bars, Mirror, Vertical, Circle or Wave that move with the music or game sound",
+    "Style it: colour, bar count and thickness, outline, glow (blur) and drop shadow. Drag and resize it on the preview",
+    "Blur / pixelate / black-box an area, now also in the Look group, and resizable from any corner or edge",
+  ]],
   ["0.1.108", [
     "Studio: blur, pixelate or black-box part of the video (Effects tab → Hide part of the video, or right-click a clip). Drag the box over a name or chat on the preview",
     "Fixed: F9 / Record did nothing after a game closed (the recorder could freeze while stopping the webcam)",

@@ -867,3 +867,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-binh { margin: 16px 0 4px; font-size: 13px; }
 
 .st-censorbtns { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+.st-censor.viz { cursor: move; }
+.st-censor.viz.sel { outline-style: dotted; }
