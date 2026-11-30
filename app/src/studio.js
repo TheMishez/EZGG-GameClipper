@@ -1238,6 +1238,18 @@ function stCensorDrag(e, id, dir) {
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
 }
+// "Hide part of the video" buttons inside the Look group (a clip's Effects tab or an FX block)
+function stCensorBtns(clip, fxr) {
+  let at = () => stUi.t;
+  if (clip) at = () => { const L = stTimes(), i = st.clips.indexOf(clip), a = L.start[i] ?? 0; return stUi.t >= a && stUi.t < a + (L.dur[i] ?? 0) ? stUi.t : a; };
+  if (fxr) at = () => (stUi.t >= fxr.at && stUi.t < fxr.at + fxr.dur ? stUi.t : fxr.at);
+  return h("div", { class: "st-censorbtns" },
+    h("span", { class: "muted small" }, "Hide part of the video (a name, a chat…): adds a box you drag over it on the preview"),
+    h("div", { class: "st-row" },
+      h("button", { class: "btn small", onclick: () => stAddCensor("blur", at()) }, "🔲 Blur area"),
+      h("button", { class: "btn ghost small", onclick: () => stAddCensor("pixel", at()) }, "▦ Pixelate area"),
+      h("button", { class: "btn ghost small", onclick: () => stAddCensor("black", at()) }, "■ Black box")));
+}
 function stCensorPanel(r) {
   const S2 = (label, key, fmt) => stSlider(label, 0, 1, 0.01, () => r.box[key], (v) => { r.box[key] = v; if (key === "x") r.box.x = Math.min(v, 1 - r.box.w); if (key === "y") r.box.y = Math.min(v, 1 - r.box.h); }, fmt || ((v) => Math.round(v * 100) + "%"));
   return [
@@ -2865,7 +2877,7 @@ function stFxPanel(c) {
         h("li", {}, "Click ", h("span", { class: "st-fxbtn" }, "✦ FX A→B"), " under the preview. A purple block appears on the FX 1 track."),
         h("li", {}, "Drag its ends to set where it starts and stops, then pick effects for it on the right.")),
       h("small", { class: "muted" }, "The sliders below change this whole clip.")),
-    panel("Look", ...ST_FX_GROUPS.Look.map(sl), stPopHue(f)),
+    panel("Look", ...ST_FX_GROUPS.Look.map(sl), stPopHue(f), stCensorBtns(c)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(sl),
       h("span", { class: "muted small" }, "Mirror / flip"),
       stSegBtns([["none", "Off"], ["h", "Flip ↔"], ["v", "Flip ↕"], ["sym", "Mirror"]], f.mirror || "none", (v) => (f.mirror = v))),
@@ -3412,7 +3424,7 @@ function stFxrPanel(r) {
       S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
       S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
-    panel("Look", ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r)),
+    panel("Look", ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Stylize", ...ST_FX_GROUPS.Stylize.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Retro", ...ST_FX_GROUPS.Retro.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
