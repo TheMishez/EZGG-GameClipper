@@ -1693,6 +1693,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.114", [
+    "Subtitles: TikTok-style 2–4 words at a time, a box behind the word being said, and a Pop that makes it jump",
+    "Subtitle quick looks: TikTok box, Big pop, One word, Karaoke, Clean",
+    "Studio templates (🧩 Templates): save your intro, outro, text, logos, effects, music and look, then add them to any video in one click",
+  ]],
   ["0.1.113", [
     "Studio keyframes: press ◆ next to a setting to animate it. Works for image position, size, rotation and opacity; clip zoom and pan; text position and size; blur and visualizer boxes",
     "Blur boxes can follow something that moves: put the box on it and press Follow",
