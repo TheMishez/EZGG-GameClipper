@@ -171,6 +171,12 @@ struct Spec {
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
   std::vector<FxRegion> fxRegions;
+  struct Censor {  // blur / pixelate / black box over part of the picture (x, y, w, h: 0..1 of the frame)
+    double start = 0, end = 0, x = 0, y = 0, w = 0, h = 0, amount = 0.6;
+    std::string mode = "blur";
+    bool round = false;
+  };
+  std::vector<Censor> censors;
   std::string render = "auto";  // effects on: "auto" (GPU, CPU if it fails), "gpu", "cpu"
   std::vector<double> pulses;  // output seconds of music beats (zoom bump)
   double pulseAmt = 0;
@@ -464,6 +470,23 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.sat = std::clamp(Num(r, L"saturation", 1), 0.0, 3.0);
       if (x.end > x.start + 0.02) s.fxRegions.push_back(x);
     }
+  if (o.HasKey(L"censors") && o.GetNamedValue(L"censors").ValueType() == JsonValueType::Array)
+    for (auto v : o.GetNamedArray(L"censors")) {
+      if (v.ValueType() != JsonValueType::Object) continue;
+      auto r = JsonAsObject(v);
+      Spec::Censor c;
+      c.start = Num(r, L"start", 0);
+      c.end = Num(r, L"end", 0);
+      c.x = std::clamp(Num(r, L"x", 0.4), 0.0, 1.0);
+      c.y = std::clamp(Num(r, L"y", 0.4), 0.0, 1.0);
+      c.w = std::clamp(Num(r, L"w", 0.2), 0.0, 1.0);
+      c.h = std::clamp(Num(r, L"h", 0.2), 0.0, 1.0);
+      c.amount = std::clamp(Num(r, L"amount", 0.6), 0.0, 1.0);
+      c.mode = Utf8(Str(r, L"mode"));
+      if (c.mode != "pixel" && c.mode != "black") c.mode = "blur";
+      c.round = r.HasKey(L"round") && r.GetNamedValue(L"round").ValueType() == JsonValueType::Boolean && r.GetNamedBoolean(L"round");
+      if (c.end > c.start + 0.02 && c.w > 0.002 && c.h > 0.002) s.censors.push_back(c);
+    }
   if (o.HasKey(L"pulses") && o.GetNamedValue(L"pulses").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"pulses"))
       if (v.ValueType() == JsonValueType::Number) s.pulses.push_back(v.GetNumber());
@@ -492,7 +515,7 @@ bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
-      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || (!s.pulses.empty() && s.pulseAmt > 0)) return false;
+      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || !s.censors.empty() || (!s.pulses.empty() && s.pulseAmt > 0)) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -1583,6 +1606,110 @@ struct Painter {
     }
   }
   // tNow = output seconds; kf = index among kill-feed lines on screen (stacking)
+  // blur / pixelate / black box over part of the current surface
+  void Censor(const Spec::Censor& c) {
+    const int x0 = std::clamp(int(c.x * ow), 0, ow), y0 = std::clamp(int(c.y * oh), 0, oh);
+    const int x1 = std::clamp(int((c.x + c.w) * ow + 0.5), 0, ow), y1 = std::clamp(int((c.y + c.h) * oh + 0.5), 0, oh);
+    const int rw = x1 - x0, rh = y1 - y0;
+    if (rw < 2 || rh < 2) return;
+    GdiFlush();
+    const size_t stride = size_t(ow) * 4;
+    // oval: only pixels inside the ellipse change
+    auto inside = [&](int x, int y) {
+      if (!c.round) return true;
+      const double dx = (x + 0.5 - x0 - rw / 2.0) / (rw / 2.0), dy = (y + 0.5 - y0 - rh / 2.0) / (rh / 2.0);
+      return dx * dx + dy * dy <= 1.0;
+    };
+    if (c.mode == "black") {
+      ParRows(rh, [&](int a, int b) {
+        for (int y = y0 + a; y < y0 + b; ++y) {
+          uint8_t* row = bits + y * stride;
+          for (int x = x0; x < x1; ++x)
+            if (inside(x, y)) { row[x * 4] = row[x * 4 + 1] = row[x * 4 + 2] = 0; }
+        }
+      });
+      return;
+    }
+    // work on a copy of the area (plus a margin, so the blur doesn't darken at the edges)
+    const int pad = c.mode == "blur" ? std::max(2, int(c.amount * std::min(ow, oh) * 0.03)) : 0;
+    const int bx0 = std::max(0, x0 - pad * 3), by0 = std::max(0, y0 - pad * 3);
+    const int bx1 = std::min(ow, x1 + pad * 3), by1 = std::min(oh, y1 + pad * 3);
+    const int bw = bx1 - bx0, bh = by1 - by0;
+    std::vector<float> img(size_t(bw) * bh * 3);
+    for (int y = 0; y < bh; ++y) {
+      const uint8_t* row = bits + (by0 + y) * stride + bx0 * 4;
+      float* o = &img[size_t(y) * bw * 3];
+      for (int x = 0; x < bw; ++x) { o[x * 3] = row[x * 4]; o[x * 3 + 1] = row[x * 4 + 1]; o[x * 3 + 2] = row[x * 4 + 2]; }
+    }
+    if (c.mode == "pixel") {
+      const int blk = std::max(4, int((0.2 + c.amount) * std::min(ow, oh) * 0.045));
+      for (int by = y0; by < y1; by += blk)
+        for (int bxx = x0; bxx < x1; bxx += blk) {
+          const int ey = std::min(y1, by + blk), ex = std::min(x1, bxx + blk);
+          double sum[3] = {0, 0, 0};
+          int n = 0;
+          for (int y = by; y < ey; ++y)
+            for (int x = bxx; x < ex; ++x) {
+              const float* p = &img[(size_t(y - by0) * bw + (x - bx0)) * 3];
+              sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2];
+              n++;
+            }
+          if (!n) continue;
+          for (int y = by; y < ey; ++y) {
+            uint8_t* row = bits + y * stride;
+            for (int x = bxx; x < ex; ++x)
+              if (inside(x, y))
+                for (int k = 0; k < 3; ++k) row[x * 4 + k] = uint8_t(sum[k] / n + 0.5);
+          }
+        }
+      return;
+    }
+    // blur: three box-blur passes each way (close to a gaussian), strong enough to hide text and faces
+    std::vector<float> tmp(img.size());
+    auto boxH = [&](std::vector<float>& src, std::vector<float>& dst, int r) {
+      ParRows(bh, [&](int a, int b) {
+        for (int y = a; y < b; ++y) {
+          const float* in = &src[size_t(y) * bw * 3];
+          float* out = &dst[size_t(y) * bw * 3];
+          for (int k = 0; k < 3; ++k) {
+            double acc = 0;
+            for (int x = -r; x <= r; ++x) acc += in[std::clamp(x, 0, bw - 1) * 3 + k];
+            for (int x = 0; x < bw; ++x) {
+              out[x * 3 + k] = float(acc / (2 * r + 1));
+              acc += in[std::min(x + r + 1, bw - 1) * 3 + k] - in[std::max(x - r, 0) * 3 + k];
+            }
+          }
+        }
+      });
+    };
+    auto boxV = [&](std::vector<float>& src, std::vector<float>& dst, int r) {
+      ParRows(bw, [&](int a, int b) {
+        for (int x = a; x < b; ++x)
+          for (int k = 0; k < 3; ++k) {
+            double acc = 0;
+            for (int y = -r; y <= r; ++y) acc += src[(size_t(std::clamp(y, 0, bh - 1)) * bw + x) * 3 + k];
+            for (int y = 0; y < bh; ++y) {
+              dst[(size_t(y) * bw + x) * 3 + k] = float(acc / (2 * r + 1));
+              acc += src[(size_t(std::min(y + r + 1, bh - 1)) * bw + x) * 3 + k] - src[(size_t(std::max(y - r, 0)) * bw + x) * 3 + k];
+            }
+          }
+      });
+    };
+    for (int pass = 0; pass < 3; ++pass) {
+      boxH(img, tmp, pad);
+      boxV(tmp, img, pad);
+    }
+    ParRows(rh, [&](int a, int b) {
+      for (int y = y0 + a; y < y0 + b; ++y) {
+        uint8_t* row = bits + y * stride;
+        const float* p = &img[size_t(y - by0) * bw * 3];
+        for (int x = x0; x < x1; ++x)
+          if (inside(x, y))
+            for (int k = 0; k < 3; ++k) row[x * 4 + k] = uint8_t(std::clamp(p[(x - bx0) * 3 + k], 0.f, 255.f));
+      }
+    });
+  }
+
   void DrawTitle(const Title& t, double tNow, int kf) {
     const double lt = tNow - t.start, d = t.end - t.start;
     auto ease3 = [](double p) { return 1 - std::pow(1 - std::clamp(p, 0.0, 1.0), 3); };
@@ -2533,6 +2660,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
     painter.Use(0);
     drawOverlays(t);
+    for (const auto& c : s.censors)  // after the video and overlays, under titles
+      if (t >= c.start && t < c.end) painter.Censor(c);
     painter.Text(s.text, s.textPos);
     {
       int kf = 0;

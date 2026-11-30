@@ -1693,6 +1693,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.108", [
+    "Studio: blur, pixelate or black-box part of the video (Effects tab → Hide part of the video, or right-click a clip). Drag the box over a name or chat on the preview",
+    "Fixed: F9 / Record did nothing after a game closed (the recorder could freeze while stopping the webcam)",
+    "Logs page shows the current run again",
+  ]],
   ["0.1.105", [
     "Studio: Del on a speed section (time-lapse / slow-mo) now removes the speed and keeps the footage. Press Del again to delete the footage",
     "“Remove speed” in the right-click menu and the Speed tab joins the clip back together",

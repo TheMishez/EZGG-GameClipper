@@ -234,6 +234,7 @@ function renderStudio(view) {
             ...[0, 1].map((k) => h("canvas", { class: "st-splitz hidden", id: "stSplit" + k })),
             h("div", { class: "st-fade", id: "stDip" }),
             h("div", { class: "st-ovs", id: "stOvs" }),
+            h("div", { class: "st-censors", id: "stCensors" }),
             h("div", { class: "st-fade", id: "stGFade" }),
             h("div", { class: "st-titles", id: "stTitles" }),
             h("div", { class: "st-empty", id: "stEmpty" }, "Drag clips from the left onto the timeline, or press + on a clip."))),
@@ -323,7 +324,13 @@ function stRenderBin() {
       grid.append(h("div", { class: "st-tritem st-fxitem", draggable: true, title: l,
         ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
         onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
-    list.append(grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"));
+    list.append(grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
+      h("h4", { class: "st-binh" }, "Hide part of the video"),
+      h("p", { class: "muted small" }, "A name, a chat, your crosshair code… Adds a box at the playhead that you drag over it on the video."),
+      h("div", { class: "st-row" },
+        h("button", { class: "btn small", onclick: () => stAddCensor("blur") }, "🔲 Blur area"),
+        h("button", { class: "btn ghost small", onclick: () => stAddCensor("pixel") }, "▦ Pixelate area"),
+        h("button", { class: "btn ghost small", onclick: () => stAddCensor("black") }, "■ Black box")));
   } else if (stUi.binTab === "trans") {
     list.append(h("p", { class: "muted small" }, "Drag one onto a cut between two clips, or click to add it to the cut nearest the playhead. You can also click the ◆ on any cut."));
     const grid = h("div", { class: "st-trgrid" });
@@ -779,6 +786,7 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
+  slot.map = { cx, cy, cw, ch, dx, dy, dw, dh };  // stage <-> video pixels (censor pixelate preview)
   Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
   // film grain / cinema bars / pixelate (overlays inside the clip box)
   const fxo = c.fx || {};
@@ -1147,6 +1155,95 @@ function stPlace(t) {
     if (stUi.ov && stUi.ovSrc !== c.src) { stUi.ovSrc = c.src; stUi.ov.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ovSrc === c.src) stUi.ov.setData(inp); }); }
   }
   stPaint();
+  stDrawCensors(t);
+}
+
+// ---------------- blur / censor an area ----------------
+const ST_CENSOR_NAMES = { blur: "Blur area", pixel: "Pixelate area", black: "Black box" };
+function stAddCensor(mode, at) {
+  if (!st.clips.length) return toast("Add a clip first");
+  const total = stTotal(), a = clamp(at ?? stUi.t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 3);
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  stPush();
+  const r = { id: uid(), at: a, dur: b - a, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
+    censor: mode || "blur", box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
+  st.fxr.push(r);
+  stUi.sel = { kind: "fxr", id: r.id };
+  stChanged(true);
+  if (stUi.t < a || stUi.t >= b) stSeek(a + 0.01);
+  toast("Drag the box on the video over what you want hidden. Drag its corner to resize. Drag the block's ends on the timeline to set how long.", 6000);
+}
+// preview: blur / black boxes as layers on the stage, pixelate drawn from the clip on screen
+function stDrawCensors(t) {
+  const layer = $("#stCensors");
+  if (!layer || !st) return;
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  const live = st.fxr.filter((r) => r.censor && t >= r.at && t < r.at + r.dur);
+  const selId = stUi.sel?.kind === "fxr" ? stUi.sel.id : null;
+  const keep = new Set(live.map((r) => r.id));
+  for (const el of [...layer.children]) if (!keep.has(el.dataset.id)) el.remove();
+  for (const r of live) {
+    let el = layer.querySelector(`[data-id="${r.id}"]`);
+    if (!el) {
+      el = h("div", { class: "st-censor", "data-id": r.id }, h("canvas"), h("i", { class: "st-cgrip", title: "Drag to resize" }));
+      el.onpointerdown = (e) => stCensorDrag(e, r.id, e.target.classList.contains("st-cgrip"));
+      layer.append(el);
+    }
+    const b = r.box, x = b.x * SW, y = b.y * SH, w = b.w * SW, hh = b.h * SH;
+    Object.assign(el.style, { left: x + "px", top: y + "px", width: w + "px", height: hh + "px", borderRadius: r.round ? "50%" : "2px" });
+    el.classList.toggle("sel", r.id === selId);
+    el.classList.toggle("black", r.censor === "black");
+    const amt = r.camt ?? 0.6;
+    el.style.backdropFilter = r.censor === "blur" ? `blur(${Math.max(2, amt * Math.min(SW, SH) * 0.03).toFixed(1)}px)` : "none";
+    const cv = el.firstChild;
+    cv.style.display = r.censor === "pixel" ? "block" : "none";
+    if (r.censor === "pixel") {
+      const slot = stUi.ovSlot, m = slot?.map, v = slot?.v;
+      const blk = Math.max(3, (0.2 + amt) * Math.min(SW, SH) * 0.045);
+      const bw = Math.max(1, Math.round(w / blk)), bh = Math.max(1, Math.round(hh / blk));
+      if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+      if (m && v?.readyState >= 2) {
+        const sx = m.cx + ((x - m.dx) / m.dw) * m.cw, sy = m.cy + ((y - m.dy) / m.dh) * m.ch;
+        try { cv.getContext("2d").drawImage(v, sx, sy, (w / m.dw) * m.cw, (hh / m.dh) * m.ch, 0, 0, bw, bh); } catch {}
+      }
+    }
+  }
+  layer.style.pointerEvents = live.some((r) => r.id === selId) ? "auto" : "none";
+}
+// move / resize the box with the mouse (in 0..1 of the frame, like the export)
+function stCensorDrag(e, id, resize) {
+  const r = st.fxr.find((x) => x.id === id);
+  if (!r) return;
+  e.preventDefault(); e.stopPropagation();
+  if (stUi.sel?.id !== id) { stUi.sel = { kind: "fxr", id }; stRenderInspector(); stDrawTimeline(); }
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY, b0 = { ...r.box };
+  stPush();
+  const move = (ev) => {
+    const dx = (ev.clientX - x0) / SW, dy = (ev.clientY - y0) / SH;
+    if (resize) { r.box.w = clamp(b0.w + dx, 0.02, 1 - b0.x); r.box.h = clamp(b0.h + dy, 0.02, 1 - b0.y); }
+    else { r.box.x = clamp(b0.x + dx, 0, 1 - b0.w); r.box.y = clamp(b0.y + dy, 0, 1 - b0.h); }
+    stDrawCensors(stUi.t);
+  };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); stChanged(false); stRenderInspector(); };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+function stCensorPanel(r) {
+  const S2 = (label, key, fmt) => stSlider(label, 0, 1, 0.01, () => r.box[key], (v) => { r.box[key] = v; if (key === "x") r.box.x = Math.min(v, 1 - r.box.w); if (key === "y") r.box.y = Math.min(v, 1 - r.box.h); }, fmt || ((v) => Math.round(v * 100) + "%"));
+  return [
+    panel("🔲 " + ST_CENSOR_NAMES[r.censor],
+      h("div", { class: "st-kv" }, h("span", {}, "From"), h("b", {}, fmtT(r.at)), h("span", {}, "To"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
+      h("p", { class: "muted small" }, "Drag the box on the video to move it, drag its bottom-right corner to resize. Drag the block's ends on the timeline to set how long it stays."),
+      stSegBtns([["blur", "Blur"], ["pixel", "Pixelate"], ["black", "Black box"]], r.censor, (v) => (r.censor = v)),
+      r.censor !== "black" ? stSlider("Strength", 0.1, 1, 0.01, () => r.camt ?? 0.6, (v) => (r.camt = v), (v) => Math.round(v * 100)) : null,
+      stSegBtns([[false, "Box"], [true, "Oval"]], !!r.round, (v) => (r.round = v)),
+      h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start at playhead"),
+        h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
+      h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+    panel("Position and size", S2("Left", "x"), S2("Top", "y"), S2("Width", "w"), S2("Height", "h")),
+  ];
 }
 function stEase(p, e) {
   p = clamp(p, 0, 1);
@@ -1612,6 +1709,7 @@ function stBlockMenu(e, kind, id) {
     fxable ? ["📋  Paste effects", () => stPasteFx(), { hint: "Ctrl+Shift+V", disabled: !stUi.fxClip }] : null,
     kind === "clip" ? "-" : null,
     kind === "clip" ? ["❄  Freeze frame at playhead", () => stFreezeAt(it), { disabled: !inside || it.freeze > 0 }] : null,
+    kind === "clip" ? ["🔲  Blur an area here", () => stAddCensor("blur", t)] : null,
     kind === "clip" && stSpedUp(it) ? ["⏱  Remove speed (back to normal)", () => stRemoveSpeed(it)] : null,
     kind === "clip" ? [it.reverse ? "▶  Play forwards" : "⏪  Play backwards", () => { stPush(); it.reverse = !it.reverse; stChanged(true); }, { disabled: it.freeze > 0 }] : null,
     kind === "clip" ? ["✦  Effect on this clip only (FX block)", () => { stUi.markA = (() => { const L = stTimes(), i = st.clips.indexOf(it); return L.start[i]; })(); stUi.markB = stUi.markA + cOut(it); stAddFxRegion(); }] : null,
@@ -2173,7 +2271,9 @@ function stBuildSpec(fileName, presetKey) {
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     ...stPulseSpec(total),
-    fxRegions: st.fxr.filter((r) => r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
+    censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
+      x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, mode: r.censor, amount: r.camt ?? 0.6, round: !!r.round })),
+    fxRegions: st.fxr.filter((r) => !r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
       blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
       grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
       motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
@@ -3282,6 +3382,7 @@ function stFxrSummary(r) {
     on.map(([n, v]) => h("span", { class: "st-chip" }, n, " ", h("b", {}, v))));
 }
 function stFxrPanel(r) {
+  if (r.censor) return stCensorPanel(r);
   const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
   return [
     panel("Effect region (A → B)",
@@ -3328,6 +3429,7 @@ function stFxrPanel(r) {
 }
 
 function stFxrName(r) {
+  if (r.censor) return ST_CENSOR_NAMES[r.censor] || "Censor";
   const p = ST_FXR_PRESETS.find(([, v]) => Object.entries(v).every(([k, x]) => r[k] === x));
   if (p) return p[0];
   const on = [["zoom", r.zoom > 1], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],

@@ -849,3 +849,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .info-body b { color: var(--text); }
 .info-body ol { margin: 8px 0; padding-left: 18px; display: grid; gap: 6px; }
 .info-body p { margin: 6px 0; }
+
+/* Studio: blur / censor an area */
+.st-censors { position: absolute; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.st-censor { position: absolute; pointer-events: auto; cursor: move; overflow: hidden; touch-action: none; }
+.st-censor.black { background: #000; }
+.st-censor canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
+.st-censor.sel { outline: 2px dashed var(--accent); outline-offset: 1px; }
+.st-censor .st-cgrip { display: none; position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; background: var(--accent); border-radius: 3px 0 3px 0; cursor: nwse-resize; }
+.st-censor.sel .st-cgrip { display: block; }
+.st-binh { margin: 16px 0 4px; font-size: 13px; }
