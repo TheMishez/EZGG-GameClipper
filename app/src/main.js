@@ -1693,6 +1693,10 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.113", [
+    "Studio keyframes: press ◆ next to a setting to animate it. Works for image position, size, rotation and opacity; clip zoom and pan; text position and size; blur and visualizer boxes",
+    "Blur boxes can follow something that moves: put the box on it and press Follow",
+  ]],
   ["0.1.112", [
     "Studio: images and picture-in-picture can be rotated (or spin), flipped, and get brightness, contrast, saturation, blur, glow and drop shadow",
     "New entrance animations for images: Pop, Slide up, Spin in",

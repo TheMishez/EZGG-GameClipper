@@ -878,3 +878,5 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-kf.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .st-kfdot { position: absolute; bottom: 2px; width: 8px; height: 8px; margin-left: -4px; background: var(--accent); transform: rotate(45deg); border: 1px solid #000; pointer-events: none; z-index: 3; }
 .st-insp .ed-slider:has(> .st-kf) { grid-template-columns: 84px minmax(0, 1fr) 62px 22px; }
+
+.st-trackbar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center; background: rgba(0,0,0,.8); border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; font-size: 13px; }

@@ -797,7 +797,7 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
-  slot.map = { cx, cy, cw, ch, dx, dy, dw, dh };  // stage <-> video pixels (censor pixelate preview)
+  slot.map = v._map = { cx, cy, cw, ch, dx, dy, dw, dh };  // stage <-> video pixels (censor pixelate preview)
   Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
   // film grain / cinema bars / pixelate (overlays inside the clip box)
   const fxo = c.fx || {};
@@ -1441,6 +1441,148 @@ function stCensorBtns(clip, fxr) {
       h("button", { class: "btn ghost small", onclick: () => stAddCensor("pixel", at()) }, "▦ Pixelate area"),
       h("button", { class: "btn ghost small", onclick: () => stAddCensor("black", at()) }, "■ Black box")));
 }
+
+// ---------------- follow a moving thing (motion tracking) ----------------
+// Steps the preview frame by frame, finds where the patch under the box went (template match on a small
+// grey copy of the frame) and writes x / y keyframes for the box.
+const stWaitFrame = (v) => new Promise((res) => {
+  if (!v.seeking && v.readyState >= 2) return requestAnimationFrame(() => res());
+  const done = () => { clearTimeout(to); res(); };
+  const to = setTimeout(done, 1500);
+  v.addEventListener("seeked", () => requestAnimationFrame(done), { once: true });
+});
+function stGrab(cv, k) {
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  const W = Math.max(8, Math.round(SW * k)), H = Math.max(8, Math.round(SH * k));
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  for (const sl of stSlots()) {
+    const m = sl.v._map;
+    if (sl.box.classList.contains("hidden") || !m || sl.v.readyState < 2) continue;
+    g.drawImage(sl.v, m.cx, m.cy, m.cw, m.ch, m.dx * k, m.dy * k, m.dw * k, m.dh * k);
+    break;
+  }
+  const d = g.getImageData(0, 0, W, H).data, out = new Float32Array(W * H);
+  for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  return { W, H, px: out };
+}
+function stCutPatch(f, x0, y0, tw, th) {
+  const p = new Float32Array(tw * th);
+  for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) p[y * tw + x] = f.px[clamp(y0 + y, 0, f.H - 1) * f.W + clamp(x0 + x, 0, f.W - 1)];
+  return p;
+}
+// best spot for the patch near (px, py): sum of absolute differences with the brightness evened out
+function stMatch(f, tpl, tw, th, px, py, rad, wt) {
+  let tm = 0; for (const v of tpl) tm += v; tm /= tpl.length;
+  const stride = Math.max(1, Math.floor(Math.sqrt((tw * th) / 400)));  // sample ~400 pixels of the patch
+  let best = Infinity, bx = px, by = py;
+  for (let oy = -rad; oy <= rad; oy++) {
+    const y0 = py + oy; if (y0 < -th / 3 || y0 + th > f.H + th / 3) continue;
+    for (let ox = -rad; ox <= rad; ox++) {
+      const x0 = px + ox; if (x0 < -tw / 3 || x0 + tw > f.W + tw / 3) continue;
+      let m = 0, n = 0;
+      const P = (x, y) => f.px[clamp(y0 + y, 0, f.H - 1) * f.W + clamp(x0 + x, 0, f.W - 1)];
+      for (let y = 0; y < th; y += stride) for (let x = 0; x < tw; x += stride) { m += P(x, y); n++; }
+      m /= n;
+      let sad = 0;
+      for (let y = 0; y < th; y += stride) {
+        for (let x = 0; x < tw; x += stride) sad += wt[y * tw + x] * Math.abs(P(x, y) - m - (tpl[y * tw + x] - tm));
+        if (sad >= best * n) break;
+      }
+      sad /= n;
+      if (sad < best) { best = sad; bx = x0; by = y0; }
+    }
+  }
+  return { x: bx, y: by, err: best };
+}
+// drop keys that a straight line between their neighbours already gets right (keeps the timeline readable)
+function kfThin(k, tol = 0.003) {
+  if (k.length < 3) return k;
+  const out = [k[0]];
+  let a = 0;
+  for (let i = 2; i < k.length; i++) {
+    const [t0, v0] = k[a], [t1, v1] = k[i];
+    let ok = true;
+    for (let j = a + 1; j < i && ok; j++) ok = Math.abs(v0 + ((v1 - v0) * (k[j][0] - t0)) / Math.max(1e-6, t1 - t0) - k[j][1]) <= tol;
+    if (!ok) { out.push(k[i - 1]); a = i - 1; }
+  }
+  out.push(k[k.length - 1]);
+  return out;
+}
+async function stTrack(r, dir = 1) {
+  if (stUi.tracking) return;
+  stStop();
+  const t0 = clamp(stUi.t, r.at, r.at + r.dur - 0.05), tEnd = dir > 0 ? r.at + r.dur : r.at;
+  if (Math.abs(tEnd - t0) < 0.1) return toast(dir > 0 ? "Move the playhead before the end of the box first." : "Move the playhead after the start of the box first.");
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  const lt0 = t0 - r.at, bw = kfAt(r, "w", lt0), bh = kfAt(r, "h", lt0);
+  // work on a small copy: the box ends up ~36px across, the frame at most 480px wide
+  const k = Math.min(480 / SW, 36 / Math.max(8, Math.min(bw * SW, bh * SH)), 1);
+  const cv = document.createElement("canvas");
+  const step = 1 / 15, n = Math.ceil(Math.abs(tEnd - t0) / step);
+  stUi.tracking = { stop: false };
+  const bar = h("div", { class: "st-trackbar" }, h("span", {}, "Following… 0%"), h("button", { class: "btn ghost small", onclick: () => (stUi.tracking.stop = true) }, "Stop"));
+  stage.append(bar);
+  stPush();
+  const pts = [];
+  try {
+    stSeek(t0); await stWaitFrame(stSlots()[0].v); await stWaitFrame(stSlots()[1].v);
+    let f;
+    try { f = stGrab(cv, k); }
+    catch { toast("Following can't read the video on this PC. You can still add keyframes by hand.", 6000); return; }
+    // track a patch a bit bigger than the box, so a tight box over a flat shape still has edges to follow
+    const padX = Math.round(bw * SW * k * 0.3) + 2, padY = Math.round(bh * SH * k * 0.3) + 2;
+    const tw = Math.max(6, Math.round(bw * SW * k)) + padX * 2, th = Math.max(6, Math.round(bh * SH * k)) + padY * 2;
+    let px = Math.round(kfAt(r, "x", lt0) * SW * k) - padX, py = Math.round(kfAt(r, "y", lt0) * SH * k) - padY;
+    let tpl = stCutPatch(f, px, py, tw, th);
+    // the box itself counts fully, the padding around it only a little (background changes under it)
+    const wt = new Float32Array(tw * th);
+    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) wt[y * tw + x] = x >= padX && x < tw - padX && y >= padY && y < th - padY ? 1 : 0.25;
+    const first = tpl.slice(), rad = Math.max(6, Math.round(Math.max(tw, th) * 0.6));
+    let fx = px, fy = py;  // sub-pixel smoothed position
+    let vx = 0, vy = 0, errAvg = -1;  // motion per step, typical match error
+    pts.push([lt0, kfAt(r, "x", lt0), kfAt(r, "y", lt0)]);
+    for (let i = 1; i <= n && !stUi.tracking.stop; i++) {
+      const t = dir > 0 ? Math.min(tEnd - 0.001, t0 + i * step) : Math.max(tEnd, t0 - i * step);
+      stSeek(t);
+      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden")) await stWaitFrame(sl.v);
+      f = stGrab(cv, k);
+      const gx = Math.round(px + vx), gy = Math.round(py + vy);  // where it should be if it keeps moving the same way
+      const m = stMatch(f, tpl, tw, th, gx, gy, rad, wt);
+      const lost = errAvg > 0 && m.err > errAvg * 2.5 + 4;  // hidden for a moment / bad match: keep gliding
+      if (lost) { px = gx; py = gy; vx *= 0.9; vy *= 0.9; }
+      else {
+        vx = vx * 0.5 + (m.x - px) * 0.5; vy = vy * 0.5 + (m.y - py) * 0.5;
+        px = m.x; py = m.y;
+        errAvg = errAvg < 0 ? m.err : errAvg * 0.85 + m.err * 0.15;
+      }
+      fx += (px - fx) * 0.85; fy += (py - fy) * 0.85;
+      // let the patch slowly adapt to changes in look, but stay anchored to what was picked
+      if (!lost) {
+        const cur = stCutPatch(f, px, py, tw, th);
+        for (let j = 0; j < tpl.length; j++) tpl[j] = tpl[j] * 0.8 + cur[j] * 0.1 + first[j] * 0.1;
+      }
+      pts.push([t - r.at, clamp((fx + padX) / k / SW, 0, 1 - bw), clamp((fy + padY) / k / SH, 0, 1 - bh)]);
+      bar.firstChild.textContent = `Following… ${Math.round((i / n) * 100)}%`;
+      if (i % 3 === 0) stDrawCensors?.(t);
+    }
+    pts.sort((a, b) => a[0] - b[0]);
+    r.kf ??= {};
+    for (const [prop, col] of [["x", 1], ["y", 2]]) {
+      const lo = pts[0][0] - 0.001, hi = pts[pts.length - 1][0] + 0.001;
+      const keep = (r.kf[prop] || []).filter(([t]) => t < lo || t > hi);
+      r.kf[prop] = kfThin([...keep, ...pts.map((p) => [+p[0].toFixed(3), p[col]])].sort((a, b) => a[0] - b[0]));
+    }
+    r.kfEase = "linear";
+    toast(stUi.tracking.stop ? "Stopped. The box follows up to where you stopped." : "Done. Scrub through it; drag the box at any moment to fix a spot.");
+  } finally {
+    bar.remove();
+    stUi.tracking = null;
+    stSeek(t0);
+    stChanged(true);
+  }
+}
 function stCensorPanel(r) {
   const S2 = (label, key, fmt) => stSlider(label, 0, 1, 0.01, () => r.box[key], (v) => { r.box[key] = v; if (key === "x") r.box.x = Math.min(v, 1 - r.box.w); if (key === "y") r.box.y = Math.min(v, 1 - r.box.h); }, fmt || ((v) => Math.round(v * 100) + "%"));
   return [
@@ -1455,6 +1597,11 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
         ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+    panel("Follow something that moves",
+      h("p", { class: "muted small" }, "Put the box over a name, face or anything else at the playhead, then press Follow. It tracks it to the end of the box and writes keyframes you can fix by hand."),
+      h("div", { class: "st-row" },
+        h("button", { class: "btn small", onclick: () => stTrack(r, 1) }, "▶ Follow forward"),
+        h("button", { class: "btn ghost small", onclick: () => stTrack(r, -1) }, "◀ Follow back"))),
     panel("Position and size", ...[["x", "Left"], ["y", "Top"], ["w", "Width"], ["h", "Height"]].map(([k, l]) => stKfSlider("fxr", r, k, l, 0, 1, 0.01, (v) => Math.round(v * 100) + "%"))),
     stKfPanel("fxr", r),
   ];
