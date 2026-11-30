@@ -166,6 +166,7 @@ function stImportFromSimple() {
   if (st.clips.length || !ed?.segs?.length) return;
   st.clips = ed.segs.filter((g) => g.end).map((g) => ({ ...mkClip(g.src, g.name, g.end, g.start, g.end), speed: g.speed }));
   st.name = ed.name || st.name;
+  setTimeout(stAttachWebcams, 0);
 }
 
 // ---------------- history + autosave ----------------
@@ -206,6 +207,7 @@ function renderStudio(view) {
   if (!st) st = newStudio();
   stMigrate(st);
   stStop();
+  setTimeout(stAttachWebcams, 0);  // clips already on the timeline that have a webcam
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
@@ -369,27 +371,41 @@ function stRenderBin() {
 async function stAddClip(src, name, at = null) {
   const dur = await probeDur(src);
   if (!dur) return toast("Couldn't read that clip (HEVC clips need the free HEVC Video Extensions to preview)", 5000);
-  // recorded with the webcam on? it comes along as a face cam overlay, already lined up
-  const cam = (typeof clips !== "undefined" ? clips.find((x) => x.path === src)?.webcam : null) || null;
-  const camInfo = cam?.path ? await probeMedia(cam.path, "video").catch(() => null) : null;
   stPush();
   const c = mkClip(src, name, dur);
   let i = st.clips.length;
   if (at !== null) { i = 0; while (i < st.clips.length && cStart(i) + cOut(st.clips[i]) / 2 < at) i++; }
   st.clips.splice(i, 0, c);
-  if (camInfo?.dur) {
-    const off = Number(cam.offset) || 0;           // webcam start relative to the clip
-    const from = Math.max(0, -off);
-    const odur = Math.min(camInfo.dur - from, dur - Math.max(0, off));
-    if (odur > 0.3) {
-      const layer = st.overlays.some((o) => o.layer === 2 && o.at < cStart(i) + dur && o.at + o.dur > cStart(i)) ? 3 : 2;
-      st.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at: cStart(i) + Math.max(0, off), from, srcDur: camInfo.dur, dur: odur,
-        aspect: camInfo.h / Math.max(1, camInfo.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
-        vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id });
-    }
-  }
   stUi.sel = { kind: "clip", id: c.id };
   stChanged(true);
+  stAttachWebcams();
+}
+
+// Clips recorded with the webcam on bring it along as a face cam overlay, lined up with the clip.
+// Runs whenever clips come into the Studio (added, opened from the Simple editor, auto-edit).
+async function stAttachWebcams() {
+  if (!st || typeof clips === "undefined") return;
+  let added = 0;
+  for (const c of [...st.clips]) {
+    if (c.camDone || st.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
+    const cam = clips.find((x) => x.path === c.src)?.webcam;
+    if (!cam?.path) continue;
+    c.camDone = true;  // once per clip: if you delete the webcam overlay, it stays deleted
+    const info = await probeMedia(cam.path, "video").catch(() => null);
+    const i = st.clips.indexOf(c);
+    if (!info?.dur || i < 0 || st.overlays.some((o) => o.webcamOf === c.id)) continue;
+    const off = Number(cam.offset) || 0;                   // where the webcam starts in the clip's own time
+    const a = Math.max(c.in, off), b = Math.min(c.out, off + info.dur);
+    if (b - a < 0.3) continue;
+    const at = cStart(i) + (a - c.in);
+    const layer = st.overlays.some((o) => o.layer === 2 && o.at < at + (b - a) && o.at + o.dur > at) ? 3 : 2;
+    if (!added) stPush();
+    st.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
+      aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
+      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id });
+    added++;
+  }
+  if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
 async function stAddMusic(src, name, at, track = "music") {
   const dur = await probeDur(src, "audio");
@@ -3120,6 +3136,7 @@ function stAutoEditDialog() {
         stUi.sel = null;
         stChanged(true);
         if (opt.feed) stAutoKillfeed();
+        stAttachWebcams();
         dlg.remove();
         toast(`Auto-edit: ${parts.length} moment(s), ${fmtT(stTotal())} long`, 3500);
       } }, "Build highlight video")));
