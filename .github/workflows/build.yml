@@ -69,11 +69,26 @@ jobs:
         with:
           workspaces: app/src-tauri
 
+      # Tauri downloads its installer tools (NSIS) on every build and that download sometimes comes back corrupt:
+      # keep them between builds, and try the build again if packaging fails
+      - uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\tauri
+          key: tauri-tools-nsis-3.13
+
       - name: Build app + installer (Tauri)
         working-directory: app
+        shell: pwsh
         run: |
           npm install
           npx tauri build
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Packaging failed, clearing downloaded tools and trying again"
+            Remove-Item -Recurse -Force "$env:LOCALAPPDATA\tauri" -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 10
+            npx tauri build
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
 
       - uses: actions/upload-artifact@v4
         with:
