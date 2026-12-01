@@ -1745,6 +1745,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.129", [
+    "Trimming clips is easier: grab the yellow handle at either end of a clip and slide it. The part you're cutting shows in red with how much is cut, and you can slide back out",
+    "Clip panel: ✂ Cut the start / Cut the end at the playhead",
+    "Your webcam now follows its clip: trim, move or split the clip and the face cam stays lined up and the same length",
+  ]],
   ["0.1.127", [
     "Fixed: webcam recordings couldn't be played back. Your camera recorded fine, but the file's video header didn't match the video, so players and the Studio couldn't show it. New recordings are saved correctly, and webcam files you already have are repaired automatically",
   ]],

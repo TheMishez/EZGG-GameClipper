@@ -185,6 +185,7 @@ function stUndo(redo = false) {
 }
 function stChanged(full = false) {
   stStop();
+  stSyncWebcams();
   clearTimeout(stUi.saveT);
   stUi.saveT = setTimeout(stSave, 800);
   if (full) { stRenderInspector(); stRenderBin(); }
@@ -207,6 +208,7 @@ function renderStudio(view) {
   if (!st) st = newStudio();
   stMigrate(st);
   stStop();
+  stSyncWebcams();  // (learns how existing webcams line up before anything is edited)
   setTimeout(stAttachWebcams, 0);  // clips already on the timeline that have a webcam
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
@@ -395,6 +397,29 @@ async function stAddClip(src, name, at = null) {
 
 // Clips recorded with the webcam on bring it along as a face cam overlay, lined up with the clip.
 // Runs whenever clips come into the Studio (added, opened from the Simple editor, auto-edit).
+// A clip's webcam overlay follows the clip: trim it, move it or split it and the face cam stays lined up.
+// o.camOff = where the webcam starts in the clip's own footage time; o.camSig = the clip as last lined up.
+function stSyncWebcams() {
+  if (!st?.overlays?.some((o) => o.webcamOf)) return;
+  const L = stTimes();
+  const gone = [];
+  for (const o of st.overlays) {
+    if (!o.webcamOf) continue;
+    const i = st.clips.findIndex((c) => c.id === o.webcamOf);
+    if (i < 0) { if (!stUi.drag) gone.push(o); continue; }  // its clip was deleted
+    const c = st.clips[i];
+    if ((c.speed || 1) !== 1 || c.ramp?.length || c.freeze || c.reverse) continue;  // only lines up at normal speed
+    const sig = `${c.in}|${c.out}|${L.start[i]}`;
+    if (o.camOff == null) o.camOff = c.in + (o.at - L.start[i]) - (o.from || 0);  // learn it from how it lines up now
+    else if (o.camSig === sig) continue;  // clip unchanged: leave any move / trim you made to the webcam alone
+    o.camSig = sig;
+    const a = Math.max(c.in, o.camOff), b = Math.min(c.out, o.camOff + (o.srcDur || 1e9));
+    o.at = L.start[i] + (a - c.in);
+    o.from = a - o.camOff;
+    o.dur = Math.max(0.05, b - a);
+  }
+  if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
+}
 async function stAttachWebcams() {
   if (!st || typeof clips === "undefined") return;
   let added = 0;
@@ -414,7 +439,7 @@ async function stAttachWebcams() {
     if (!added) stPush();
     st.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
-      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id });
+      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
     added++;
   }
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
@@ -660,7 +685,11 @@ function stRenderInspectorInner() {
     const ramped = c.ramp.length > 0;
     box.append(
       panel("Clip · " + c.name,
-        h("div", { class: "st-kv" }, h("span", {}, "In"), h("b", {}, fmtT(c.in)), h("span", {}, "Out"), h("b", {}, fmtT(c.out)), h("span", {}, "Length"), h("b", {}, fmtT(cOut(c))))),
+        h("div", { class: "st-kv" }, h("span", {}, "In"), h("b", {}, fmtT(c.in)), h("span", {}, "Out"), h("b", {}, fmtT(c.out)), h("span", {}, "Length"), h("b", {}, fmtT(cOut(c)))),
+        h("div", { class: "st-row" },
+          h("button", { class: "btn ghost small", title: "Cut off everything before the playhead", onclick: () => stTrimToPlayhead(c, "start") }, "✂ Cut the start"),
+          h("button", { class: "btn ghost small", title: "Cut off everything after the playhead", onclick: () => stTrimToPlayhead(c, "end") }, "Cut the end ✂")),
+        h("p", { class: "muted small" }, "Or drag the yellow handle at either end of the clip.")),
       c.freeze > 0 ? panel("Speed",
         h("b", {}, "❄ Freeze frame"),
         stSlider("Hold for", 0.2, 10, 0.1, () => c.freeze, (v) => (c.freeze = v), (v) => v.toFixed(1) + "s"),
@@ -2169,6 +2198,9 @@ function stSplitAt(kind, id, t) {
   if (src - c.in < 0.1 || c.out - src < 0.1) return false;
   stPush();
   const b = { ...JSON.parse(JSON.stringify(c)), id: uid(), in: src, fadeIn: 0 };
+  stSyncWebcams();
+  for (const o of st.overlays.filter((x) => x.webcamOf === c.id))  // the second half keeps its face cam too
+    st.overlays.push({ ...JSON.parse(JSON.stringify(o)), id: uid(), webcamOf: b.id, camSig: null });
   c.out = src; c.fadeOut = 0; c.tr = null;
   st.clips.splice(i + 1, 0, b);
   stUi.sel = { kind: "clip", id: b.id };
@@ -2387,7 +2419,9 @@ function stDragMove(e) {
       if (d.type === "music" && row?.dataset.kind === "music") it.track = row.classList.contains("t-sfx") ? "sfx" : "music";
     }
   }
+  if (d.type === "clip") stSyncWebcams();
   stDrawTimeline();
+  if (d.type === "clip" && (d.edge === "l" || d.edge === "r")) stTrimGhost(it, o, d, e);
   if (d.type === "clip" && (d.edge === "l" || d.edge === "r")) {
     const i = st.clips.indexOf(it), L = stTimes();
     stUi.t = clamp(L.start[i] + (d.edge === "l" ? 0 : L.dur[i] - 0.03), 0, L.total);
@@ -2397,7 +2431,23 @@ function stDragMove(e) {
   }
   stPlace(stUi.t);
 }
+// while trimming: the part being cut stays visible (red, striped) with how much is cut, so it feels like a slider
+function stTrimGhost(it, o, d, e) {
+  const blk = document.querySelector(`.st-block.k-clip[data-id="${it.id}"]`);
+  if (!blk) return;
+  const per = srcPer(it), pps = stUi.pps;
+  const cut = d.edge === "r" ? (o.out - it.out) / per : (it.in - o.in) / per;  // timeline seconds removed
+  if (d.edge === "r" && cut > 0.01)
+    blk.parentElement.append(h("div", { class: "st-trimghost", style: `left:${blk.offsetLeft + blk.offsetWidth}px;top:${blk.offsetTop}px;height:${blk.offsetHeight}px;width:${cut * pps}px` },
+      h("span", {}, "✂")));
+  document.querySelector(".st-trimtip")?.remove();
+  const tip = d.edge === "r"
+    ? `Ends at ${fmtT(it.out)}` + (cut > 0.01 ? ` · cutting ${cut.toFixed(1)} s` : cut < -0.01 ? ` · adding ${(-cut).toFixed(1)} s` : "")
+    : `Starts at ${fmtT(it.in)}` + (cut > 0.01 ? ` · cutting ${cut.toFixed(1)} s` : cut < -0.01 ? ` · adding ${(-cut).toFixed(1)} s` : "");
+  document.body.append(h("div", { class: "st-trimtip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` }, tip));
+}
 function stDragEnd() {
+  document.querySelector(".st-trimtip")?.remove();
   window.removeEventListener("pointermove", stDragMove);
   const d = stUi.drag;
   stUi.drag = null;
@@ -2414,6 +2464,17 @@ function stDragEnd() {
 }
 
 // ---------------- edit commands ----------------
+// cut off the start / end of a clip at the playhead
+function stTrimToPlayhead(c, side) {
+  const L = stTimes(), i = st.clips.indexOf(c);
+  const lt = stUi.t - L.start[i];
+  if (i < 0 || lt <= 0.05 || lt >= L.dur[i] - 0.05) return toast("Put the playhead inside this clip first, where you want the cut");
+  const src = cMap(c).src(lt);
+  stPush();
+  if (side === "end") { c.out = src; c.fadeOut = Math.min(c.fadeOut, (c.out - c.in) / 2); }
+  else { c.in = src; c.fadeIn = Math.min(c.fadeIn, (c.out - c.in) / 2); stUi.t = L.start[i]; }
+  stChanged(true);
+}
 function stSplit() {
   const t = stUi.t, s = stUi.sel;
   if ((s?.kind === "title" || s?.kind === "music" || s?.kind === "ov" || s?.kind === "sub" || s?.kind === "fxr") && stSplitAt(s.kind, s.id, t)) return;
