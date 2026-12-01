@@ -45,6 +45,14 @@ const ST_TRANS = [
   ["wipe_left", "Wipe left", "◧"], ["wipe_right", "Wipe right", "◨"], ["wipe_up", "Wipe up", "⬒"], ["wipe_down", "Wipe down", "⬓"],
 ];
 const trName = (t) => (ST_TRANS.find((x) => x[0] === t) || [t, t])[1];
+// how the sound goes across a transition: cross (smooth, equal power) | dip (out, then in) | cut (switches in the middle)
+const stTrAudioMode = (tr) => tr?.audio || (tr?.type?.startsWith("dip") ? "dip" : "cross");
+function stTrAudio(tr, p, incoming) {
+  const m = stTrAudioMode(tr);
+  if (m === "cut") return incoming ? (p >= 0.5 ? 1 : 0) : (p < 0.5 ? 1 : 0);
+  if (m === "dip") return incoming ? Math.max(0, 2 * p - 1) : Math.max(0, 1 - 2 * p);
+  return incoming ? Math.sin(p * Math.PI / 2) : Math.cos(p * Math.PI / 2);
+}
 
 // output time <-> source time for a clip (constant speed or speed-ramp keyframes), same math as the exporter
 function cMap(c) {
@@ -669,14 +677,17 @@ function stRenderInspectorInner() {
     box.append(panel("Transition",
       h("p", { class: "muted small" }, `Between “${c.name}” and “${st.clips[i + 1]?.name || ""}”`),
       h("div", { class: "st-trgrid small" }, ST_TRANS.map(([k, l, ic]) => h("div", { class: "st-tritem" + (c.tr.type === k ? " on" : ""), title: l, onclick: () => { stPush(); c.tr.type = k; stChanged(true); } }, h("i", {}, ic), h("span", {}, l)))),
-      stSlider("Length", 0.1, 3, 0.05, () => c.tr.dur, (v) => (c.tr.dur = v), (v) => v.toFixed(2) + "s"),
+      stSlider("Length", 0.1, 5, 0.05, () => c.tr.dur, (v) => (c.tr.dur = v), (v) => v.toFixed(2) + "s"),
       L.tr[i] + 0.01 < c.tr.dur ? h("p", { class: "warnline" }, `Shortened to ${L.tr[i].toFixed(2)}s: a transition can use at most about half of each clip.`) : null,
       h("span", { class: "muted small" }, "Easing"),
       stSegBtns([["linear", "Linear"], ["in", "Ease in"], ["out", "Ease out"], ["inout", "Smooth"]], c.tr.ease, (v) => (c.tr.ease = v)),
+      h("span", { class: "muted small" }, "Sound"),
+      stSegBtns([["cross", "Crossfade"], ["dip", "Dip"], ["cut", "Switch in the middle"]], stTrAudioMode(c.tr), (v) => (c.tr.audio = v)),
+      h("p", { class: "muted small" }, { cross: "Both sounds blend smoothly, no volume drop.", dip: "The first sound fades out, then the next fades in.", cut: "The sound switches at the halfway point while the picture blends." }[stTrAudioMode(c.tr)]),
       h("div", { class: "st-row" },
         h("button", { class: "btn ghost small", onclick: () => { stPush(); st.clips.slice(0, -1).forEach((x) => (x.tr = { ...c.tr })); stChanged(true); } }, "Use on every cut"),
         h("button", { class: "btn ghost small", onclick: () => stSetTransition(i, null) }, "Remove")),
-      h("p", { class: "muted small" }, "The clips overlap during a transition, so the video gets a little shorter.")));
+      h("p", { class: "muted small" }, "The clips overlap during a transition, so the video gets a little shorter. Tip: drag a clip onto its neighbour to set the overlap by hand.")));
     return;
   }
   if (kind === "clip") {
@@ -1085,9 +1096,8 @@ function stClipGain(L, i, lt) {
   let g = c.mute ? 0 : c.vol / 100;
   if (c.fadeIn > 0 && lt < c.fadeIn) g *= lt / c.fadeIn;
   if (c.fadeOut > 0 && L.dur[i] - lt < c.fadeOut) g *= Math.max(0, (L.dur[i] - lt) / c.fadeOut);
-  const curve = (type, p, inc) => type.startsWith("dip") ? (inc ? Math.max(0, 2 * p - 1) : Math.max(0, 1 - 2 * p)) : (inc ? Math.sin(p * Math.PI / 2) : Math.cos(p * Math.PI / 2));
-  if (i > 0 && L.tr[i - 1] > 0 && lt < L.tr[i - 1]) g *= curve(st.clips[i - 1].tr.type, lt / L.tr[i - 1], true);
-  if (L.tr[i] > 0 && lt > L.dur[i] - L.tr[i]) g *= curve(c.tr.type, (lt - (L.dur[i] - L.tr[i])) / L.tr[i], false);
+  if (i > 0 && L.tr[i - 1] > 0 && lt < L.tr[i - 1]) g *= stTrAudio(st.clips[i - 1].tr, lt / L.tr[i - 1], true);
+  if (L.tr[i] > 0 && lt > L.dur[i] - L.tr[i]) g *= stTrAudio(c.tr, (lt - (L.dur[i] - L.tr[i])) / L.tr[i], false);
   return g;
 }
 function stLoadSlot(slot, c, srcTime, force) {
@@ -1988,7 +1998,7 @@ function stSetTransition(i, type) {
   if (i < 0 || i + 1 >= st.clips.length) return toast("Transitions go between two clips. Add another clip first.");
   stPush();
   const c = st.clips[i];
-  c.tr = type ? { type, dur: c.tr?.dur || 0.5, ease: c.tr?.ease || "inout" } : null;
+  c.tr = type ? { type, dur: c.tr?.dur || 0.5, ease: c.tr?.ease || "inout", ...(c.tr?.audio ? { audio: c.tr.audio } : {}) } : null;
   stUi.sel = type ? { kind: "trans", id: c.id } : null;
   stChanged(true);
 }
@@ -2319,7 +2329,8 @@ function stSetupTimelineInput() {
       const L = stTimes(), i = kind === "clip" ? st.clips.indexOf(it) : -1;
       stUi.drag = { type: kind, id, edge: b.dataset.kind === "clipA" ? "" : e.target.dataset.edge || "", x0: e.clientX, orig: JSON.parse(JSON.stringify(it)), moved: false,
         tool: b.dataset.kind === "clipA" ? "select" : stUi.tool, i,
-        prev: i > 0 ? JSON.parse(JSON.stringify(st.clips[i - 1])) : null, next: i >= 0 && i + 1 < st.clips.length ? JSON.parse(JSON.stringify(st.clips[i + 1])) : null };
+        prev: i > 0 ? JSON.parse(JSON.stringify(st.clips[i - 1])) : null, next: i >= 0 && i + 1 < st.clips.length ? JSON.parse(JSON.stringify(st.clips[i + 1])) : null,
+        order0: [...st.clips], trPrev: i > 0 && st.clips[i - 1].tr ? { ...st.clips[i - 1].tr } : null, trSelf: it.tr ? { ...it.tr } : null };
       stRenderInspector();
       stDrawTimeline();
     }
@@ -2390,7 +2401,10 @@ function stDragMove(e) {
       const k = clamp(dt, lo, hi);
       P.out = d.prev.out + k * srcPer(P);
       N.in = d.next.in + k * srcPer(N);
+    } else if (d.type === "clip" && d.order0 && stSlideFade(d, it, dt)) {
+      // (crossfade made / changed by sliding onto a neighbour)
     } else {
+      if (d.fade) { stRestoreFades(d, it); d.fade = null; }
       const t = stTimeAt(e.clientX);
       const rest = st.clips.filter((c) => c.id !== it.id);
       let i = 0, acc = 0;
@@ -2422,6 +2436,10 @@ function stDragMove(e) {
   if (d.type === "clip") stSyncWebcams();
   stDrawTimeline();
   if (d.type === "clip" && (d.edge === "l" || d.edge === "r")) stTrimGhost(it, o, d, e);
+  document.querySelector(".st-fadetip")?.remove();
+  if (d.type === "clip" && d.fade)
+    document.body.append(h("div", { class: "st-trimtip st-fadetip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` },
+      d.fade.dur >= 0.05 ? `◐ Crossfade ${d.fade.dur.toFixed(2)} s · let go to keep it` : "No crossfade"));
   if (d.type === "clip" && (d.edge === "l" || d.edge === "r")) {
     const i = st.clips.indexOf(it), L = stTimes();
     stUi.t = clamp(L.start[i] + (d.edge === "l" ? 0 : L.dur[i] - 0.03), 0, L.total);
@@ -2430,6 +2448,37 @@ function stDragMove(e) {
     stUi.t = clamp(L.start[i], 0, L.total);
   }
   stPlace(stUi.t);
+}
+// Sliding a clip a little onto its neighbour overlaps them: that overlap becomes a crossfade. Slide back to shrink
+// it; slide well past it and the clip moves instead (like before).
+function stRestoreFades(d, it) {
+  st.clips = [...d.order0];
+  const i = st.clips.indexOf(it), P = st.clips[i - 1];
+  if (P) P.tr = d.trPrev ? { ...d.trPrev } : null;
+  it.tr = d.trSelf ? { ...d.trSelf } : null;
+}
+function stSlideFade(d, it, dt) {
+  stRestoreFades(d, it);
+  const i = st.clips.indexOf(it), P = st.clips[i - 1], N = st.clips[i + 1];
+  const room = (nb) => Math.min(5, 0.45 * Math.min(cOut(nb), cOut(it)));
+  const baseP = d.trPrev?.dur || 0, baseN = d.trSelf?.dur || 0;
+  let owner = null, dur = 0;
+  if (P && (dt < 0 || baseP > 0)) {       // onto the clip before (or shrinking that overlap)
+    dur = baseP - dt;
+    if (dur > room(P) + 0.4) return (d.fade = null, false);
+    owner = P;
+  } else if (N && dt > 0) {               // onto the clip after
+    dur = baseN + dt;
+    if (dur > room(N) + 0.4) return (d.fade = null, false);
+    owner = it;
+  } else return false;
+  if (Math.abs(dt) < 0.08 && !d.fade) return true;  // tiny wobble: nothing yet
+  const nb = owner === P ? P : N;
+  dur = Math.round(clamp(dur, 0, room(nb)) * 20) / 20;
+  const old = owner === P ? d.trPrev : d.trSelf;
+  owner.tr = dur < 0.05 ? null : { type: old?.type || "dissolve", dur, ease: old?.ease || "inout", ...(old?.audio ? { audio: old.audio } : {}) };
+  d.fade = { owner: owner.id, dur };
+  return true;
 }
 // while trimming: the part being cut stays visible (red, striped) with how much is cut, so it feels like a slider
 function stTrimGhost(it, o, d, e) {
@@ -2440,6 +2489,18 @@ function stTrimGhost(it, o, d, e) {
   if (d.edge === "r" && cut > 0.01)
     blk.parentElement.append(h("div", { class: "st-trimghost", style: `left:${blk.offsetLeft + blk.offsetWidth}px;top:${blk.offsetTop}px;height:${blk.offsetHeight}px;width:${cut * pps}px` },
       h("span", {}, "✂")));
+  if (d.edge === "l" && cut > 0.01) {
+    // hold this clip (and everything after it on V1, its sound and webcam) where it was while you drag, so the
+    // start visibly slides in over the red cut part; it all closes up when you let go
+    const shift = cut * pps, i = st.clips.indexOf(it);
+    const ids = new Set(st.clips.slice(i).map((c) => c.id));
+    const sel = [...ids].map((id) => `.st-block[data-id="${id}"]`);
+    for (const o of st.overlays) if (ids.has(o.webcamOf)) sel.push(`.st-block[data-id="${o.id}"]`);
+    for (const c of st.clips.slice(Math.max(0, i - 1))) sel.push(`[data-cut="${c.id}"]`, `[data-trans="${c.id}"]`);
+    document.querySelectorAll(sel.join(",")).forEach((x) => (x.style.transform = `translateX(${shift}px)`));
+    blk.parentElement.append(h("div", { class: "st-trimghost l", style: `left:${blk.offsetLeft}px;top:${blk.offsetTop}px;height:${blk.offsetHeight}px;width:${shift}px` },
+      h("span", {}, "✂")));
+  }
   document.querySelector(".st-trimtip")?.remove();
   const tip = d.edge === "r"
     ? `Ends at ${fmtT(it.out)}` + (cut > 0.01 ? ` · cutting ${cut.toFixed(1)} s` : cut < -0.01 ? ` · adding ${(-cut).toFixed(1)} s` : "")
@@ -2447,7 +2508,8 @@ function stTrimGhost(it, o, d, e) {
   document.body.append(h("div", { class: "st-trimtip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` }, tip));
 }
 function stDragEnd() {
-  document.querySelector(".st-trimtip")?.remove();
+  document.querySelectorAll(".st-trimtip").forEach((x) => x.remove());
+  if (stUi.drag?.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: stUi.drag.fade.owner };  // show its settings
   window.removeEventListener("pointermove", stDragMove);
   const d = stUi.drag;
   stUi.drag = null;
@@ -2838,7 +2900,7 @@ function stBuildSpec(fileName, presetKey) {
       freeze: c.freeze > 0 ? c.freeze : undefined, reverse: c.reverse ? true : undefined,
       smooth: c.smooth !== false, shutter: c.shutter > 0 ? c.shutter : undefined,
       fx: c.fx, kills: (c.fx.flash || c.fx.punch) ? stKills(c) : undefined,
-      transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease } : undefined })),
+      transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease, audio: stTrAudioMode(c.tr) } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,

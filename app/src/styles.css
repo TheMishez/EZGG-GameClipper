@@ -927,3 +927,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   background: repeating-linear-gradient(135deg, rgba(255,70,70,.22) 0 6px, rgba(255,70,70,.08) 6px 12px); display: flex; align-items: center; justify-content: center; }
 .st-trimghost span { color: rgba(255,140,140,.9); font-size: 14px; }
 .st-trimtip { position: fixed; z-index: 1000; pointer-events: none; background: rgba(0,0,0,.85); color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--accent); white-space: nowrap; }
+
+.st-trimghost.l { border-left: 1.5px dashed rgba(255,90,90,.8); border-right: none; border-radius: 6px 0 0 6px; }
+/* the cut button sits at the top of the cut, so the trim handles below it can be grabbed */
+.st-cut { top: 3px; transform: translate(-50%, 0); width: 16px; height: 16px; z-index: 6; }

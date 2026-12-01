@@ -137,6 +137,7 @@ struct Segment {
   std::string trType;                           // transition into the NEXT segment ("" = cut)
   double trDur = 0;
   std::string trEase = "inout";
+  std::string trAudio;  // sound across the transition: cross | dip | cut ("" = by type)
   bool Plain() const {
     return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && kf.Empty() && bright == 1 &&
            contrast == 1 && sat == 1;
@@ -399,6 +400,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
         g.trType = Utf8(Str(t, L"type"));
         g.trDur = std::clamp(Num(t, L"dur", 0.5), 0.0, 5.0);
         g.trEase = Utf8(Str(t, L"ease"));
+        g.trAudio = Utf8(Str(t, L"audio"));
         if (g.trDur < 0.04) g.trType.clear();
       }
       if (!g.src.empty() && g.end > g.start + 0.05) s.segs.push_back(g);
@@ -2736,16 +2738,18 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     double g = t.g->mute ? 0 : t.g->vol;
     if (t.g->fadeIn > 0 && lt < t.g->fadeIn) g *= lt / t.g->fadeIn;
     if (t.g->fadeOut > 0 && t.dur - lt < t.g->fadeOut) g *= std::max(0.0, (t.dur - lt) / t.g->fadeOut);
-    auto curve = [](const std::string& type, double p, bool incoming) {
-      if (type.rfind("dip", 0) == 0) return incoming ? std::max(0.0, 2 * p - 1) : std::max(0.0, 1 - 2 * p);
+    auto curve = [](const Segment& sg, double p, bool incoming) {
+      const std::string m = !sg.trAudio.empty() ? sg.trAudio : sg.trType.rfind("dip", 0) == 0 ? "dip" : "cross";
+      if (m == "cut") return incoming ? (p >= 0.5 ? 1.0 : 0.0) : (p < 0.5 ? 1.0 : 0.0);  // switches halfway
+      if (m == "dip") return incoming ? std::max(0.0, 2 * p - 1) : std::max(0.0, 1 - 2 * p);
       return incoming ? std::sin(p * 1.5707963) : std::cos(p * 1.5707963);  // equal-power crossfade
     };
     if (s.cutFade > 0) {  // soften plain cuts so they don't pop
       if (i > 0 && tr[i - 1].trDur <= 0 && lt < s.cutFade) g *= lt / s.cutFade;
       if (i + 1 < tr.size() && t.trDur <= 0 && t.dur - lt < s.cutFade) g *= std::max(0.0, (t.dur - lt) / s.cutFade);
     }
-    if (i > 0 && tr[i - 1].trDur > 0 && lt < tr[i - 1].trDur) g *= curve(tr[i - 1].g->trType, lt / tr[i - 1].trDur, true);
-    if (t.trDur > 0 && lt > t.dur - t.trDur) g *= curve(t.g->trType, (lt - (t.dur - t.trDur)) / t.trDur, false);
+    if (i > 0 && tr[i - 1].trDur > 0 && lt < tr[i - 1].trDur) g *= curve(*tr[i - 1].g, lt / tr[i - 1].trDur, true);
+    if (t.trDur > 0 && lt > t.dur - t.trDur) g *= curve(*t.g, (lt - (t.dur - t.trDur)) / t.trDur, false);
     return g;
   };
 

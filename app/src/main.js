@@ -1745,6 +1745,11 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.131", [
+    "Trimming the start of a clip works like the end: grab its yellow handle, slide it in, and the cut part shows in red; the webcam stays in sync",
+    "Crossfade by sliding: drag a clip onto the clip next to it and the overlap becomes a crossfade (slide back to shorten it, further to move the clip)",
+    "Crossfade settings: length up to 5 s, easing, the look, and the Sound (crossfade, dip, or switch in the middle)",
+  ]],
   ["0.1.129", [
     "Trimming clips is easier: grab the yellow handle at either end of a clip and slide it. The part you're cutting shows in red with how much is cut, and you can slide back out",
     "Clip panel: ✂ Cut the start / Cut the end at the playhead",
