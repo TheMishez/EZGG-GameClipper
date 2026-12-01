@@ -2449,6 +2449,7 @@ function stDragMove(e) {
     const len = cOut(it);
     if (d.edge === "fl") it.fadeIn = Math.round(clamp(o.fadeIn + dt, 0, len / 2) * 20) / 20;
     else if (d.edge === "fr") it.fadeOut = Math.round(clamp(o.fadeOut - dt, 0, len / 2) * 20) / 20;
+    else if ((d.edge === "l" || d.edge === "r") && stSectionRoll(d, it, o, dt)) { /* moved the border of a speed section */ }
     else if (d.edge === "l") it.in = clamp(o.in + dt * srcPer(it), 0, o.out - 0.2);
     else if (d.edge === "r") it.out = clamp(o.out + dt * srcPer(it), o.in + 0.2, o.dur);
     else if (d.tool === "slip") {
@@ -2499,7 +2500,13 @@ function stDragMove(e) {
   }
   if (d.type === "clip") stSyncWebcams();
   stDrawTimeline();
-  if (d.type === "clip" && (d.edge === "l" || d.edge === "r")) stTrimGhost(it, o, d, e);
+  if (d.type === "clip" && (d.edge === "l" || d.edge === "r") && !d.roll) stTrimGhost(it, o, d, e);
+  if (d.roll) {
+    document.querySelector(".st-trimtip")?.remove();
+    const len = (it.out - it.in) / srcPer(it);
+    document.body.append(h("div", { class: "st-trimtip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` },
+      `${srcPer(it) < 1 ? "Slow-mo" : srcPer(it) > 1 ? "Speed-up" : "Section"} ${len.toFixed(1)} s · nothing is cut`));
+  }
   document.querySelector(".st-fadetip")?.remove();
   if (d.type === "clip" && d.fade)
     document.body.append(h("div", { class: "st-trimtip st-fadetip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` },
@@ -2512,6 +2519,25 @@ function stDragMove(e) {
     stUi.t = clamp(L.start[i], 0, L.total);
   }
   stPlace(stUi.t);
+}
+// A speed section (slow-mo / speed-up made with "Speed for a section") sits between two pieces of the same
+// footage. Dragging its edge moves the border between them: the section gets shorter or longer and the
+// normal-speed footage next to it takes up the difference, so nothing is cut. Returns false for normal trims.
+function stSectionRoll(d, it, o, dt) {
+  const i = st.clips.indexOf(it);
+  const left = d.edge === "l", nb = st.clips[i + (left ? -1 : 1)], nb0 = left ? d.prev : d.next;
+  if (!nb || !nb0 || nb.src !== it.src || !(it.speedSec || nb.speedSec)) return false;
+  if (left ? Math.abs(nb0.out - o.in) > 0.03 : Math.abs(o.out - nb0.in) > 0.03) return false;  // not touching footage
+  const per = srcPer(it);
+  if (left) {
+    it.in = clamp(o.in + dt * per, nb0.in + 0.1, o.out - 0.1);
+    nb.out = it.in;
+  } else {
+    it.out = clamp(o.out + dt * per, o.in + 0.1, nb0.out - 0.1);
+    nb.in = it.out;
+  }
+  d.roll = true;
+  return true;
 }
 // Sliding a clip a little onto its neighbour overlaps them: that overlap becomes a crossfade. Slide back to shrink
 // it; slide well past it and the clip moves instead (like before).

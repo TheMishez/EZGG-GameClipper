@@ -1745,6 +1745,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.135", [
+    "Fixed: dragging the edge of a slow-mo (or speed-up) section cut the video. Now it only makes the slow-mo shorter or longer and the normal-speed footage next to it fills in",
+  ]],
   ["0.1.134", [
     "Studio timeline: empty tracks are slim so the busy ones get the room, and track names are easier to read",
     "Clips show readable names like “Inferno · 2K · 08:37” (hover for the full file name)",
