@@ -971,3 +971,10 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .cbtn.discord:hover { background: #5865f2; border-color: #5865f2; color: #fff; }
 .cbtn.x:hover { background: #fff; border-color: #fff; color: #000; }
 .side { display: flex; flex-direction: column; } .side > * { flex: none; } .side .community { margin-top: auto; }
+
+/* Simple editor: AI subtitle preview */
+.ed-frame { position: relative; }
+.ed-sub-preview { display:none; position:absolute; left:50%; bottom:9%; transform:translateX(-50%); z-index:8; width:90%; text-align:center; color:#fff; font:900 clamp(14px,3.2vw,30px)/1.15 Arial,sans-serif; white-space:normal; overflow-wrap:anywhere; pointer-events:none; }
+.ed-sub-preview.outline { -webkit-text-stroke:1.5px #000; paint-order:stroke fill; text-shadow:2px 2px 2px #000,-2px -2px 2px #000; }
+.ed-sub-preview.box { background:rgba(0,0,0,.72); border-radius:6px; padding:.18em .35em; width:max-content; max-width:90%; }
+.ed-sub-preview.plain { text-shadow:0 2px 5px #000,0 0 3px #000; }
