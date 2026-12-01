@@ -1220,8 +1220,8 @@ std::string Recorder::CamPreviewJson(const std::wstring& deviceId) {
   } else TheCamPreview().Get(deviceId, f, w, h, name, err);
   const std::string head = "\"name\":\"" + JsonEscape(Wide(name)) + "\",\"recording\":" + (recording ? "true" : "false");
   if (f.empty()) return "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(err)) + "\"," + head + "}";
-  static std::atomic<int> flip{0};  // two files in turn, so the page never reads one that's half written
-  const std::wstring path = AppDataDir() + L"\\campreview-" + std::to_wstring(flip++ & 1) + L".jpg";
+  static std::atomic<int> flip{0};  // a few files in turn, so the page never reads one that's being rewritten
+  const std::wstring path = AppDataDir() + L"\\campreview-" + std::to_wstring(flip++ % 4) + L".jpg";
   if (!CamJpeg(f, w, h, path)) return "{\"ok\":false,\"error\":\"couldn't make the preview picture\"," + head + "}";
   return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\",\"w\":" + std::to_string(w) + ",\"h\":" + std::to_string(h) + "," + head + "}";
 }

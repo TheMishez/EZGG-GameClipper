@@ -74,4 +74,4 @@ class CamPreview {
 CamPreview& TheCamPreview();
 
 // NV12 -> small JPEG (at most maxW wide) for the preview
-bool CamJpeg(const std::vector<uint8_t>& nv12, UINT w, UINT h, const std::wstring& path, UINT maxW = 480);
+bool CamJpeg(const std::vector<uint8_t>& nv12, UINT w, UINT h, const std::wstring& path, UINT maxW = 640);

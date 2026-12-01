@@ -838,7 +838,8 @@ function cameraPreview() {
       msg.textContent = "Can't reach the recorder. Is the clipper running?";
     } finally { busy = false; }
   };
-  const start = () => { stop(); msg.textContent = "Starting the camera…"; tick(); timer = setInterval(tick, 110); };
+  // ask for the next picture as soon as the last one is up (about 30 a second)
+  const start = () => { stop(); msg.textContent = "Starting the camera…"; tick(); timer = setInterval(tick, 33); };
   btn.onclick = () => { on = !on; paint(); on ? start() : stop(); };
   paint();
   if (on) start();
@@ -1744,6 +1745,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.125", [
+    "Camera preview is smoother (about 30 fps) and sharper",
+  ]],
   ["0.1.124", [
     "📷 Camera preview in Settings → Recording → Webcam: see what your camera sees to check it works and is framed right",
   ]],

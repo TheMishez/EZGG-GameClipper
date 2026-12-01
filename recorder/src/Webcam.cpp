@@ -184,9 +184,9 @@ bool Webcam::Upload(IMFSample* s, ID3D11Texture2D*& out) {
     locked2d ? b2->Unlock2D() : buf->Unlock();
     return false;
   }
-  // someone has the Settings preview open: keep a copy of a frame ~15 times a second
+  // someone has the Settings preview open: keep a copy of a frame ~30 times a second
   const uint64_t now = GetTickCount64();
-  if (now < snapUntil_ && now - snapLast_ >= 66) {
+  if (now < snapUntil_ && now - snapLast_ >= 30) {
     snapLast_ = now;
     std::lock_guard lk(snapM_);
     snap_.resize(size_t(w_) * h_ * 3 / 2);
