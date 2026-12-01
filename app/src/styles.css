@@ -961,3 +961,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 .hevc-box { margin-top: 8px; padding: 10px 12px !important; font-size: 12.5px; line-height: 1.45; }
 .hevc-box .row-btns { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+
+/* sidebar: community links */
+.community { margin-top: auto; padding: 14px 12px 12px; border-top: 1px solid var(--line); }
+.community-h { display: block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim, #777); margin: 0 0 8px 4px; }
+.community-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.cbtn { display: flex; align-items: center; justify-content: center; gap: 7px; height: 34px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel2, #1b1b1b); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.cbtn svg { width: 15px; height: 15px; fill: currentColor; }
+.cbtn.discord:hover { background: #5865f2; border-color: #5865f2; color: #fff; }
+.cbtn.x:hover { background: #fff; border-color: #fff; color: #000; }
+.side { display: flex; flex-direction: column; } .side > * { flex: none; } .side .community { margin-top: auto; }

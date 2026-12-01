@@ -25,6 +25,10 @@ let outDir = "";
 
 // ---------------- helpers ----------------
 const get = (path) => (path ? path.split(".").reduce((o, k) => (o == null ? o : o[k]), S) : undefined);
+// EZGGco links (same as ezggco.com)
+const LINKS = { discord: "https://discord.gg/Shy9t3n9yQ", x: "https://x.com/EZGGco", site: "https://ezggco.com" };
+function openLink(url) { invoke("open_path", { path: url }).catch(() => {}); }
+document.addEventListener("click", (e) => { const b = e.target.closest?.(".cbtn[data-url]"); if (b) openLink(b.dataset.url); });
 function set(path, val) {
   const ks = path.split(".");
   let o = S;
@@ -562,7 +566,12 @@ const PAGES = [
           h("p", { class: "muted" }, "Recorder log: %APPDATA%\\EZGGClipper\\recorder.log"),
           h("div", { class: "st-row" }, h("button", { class: "btn ghost small", onclick: sendLogs }, "📦 Send logs (for bug reports)"),
             h("button", { class: "btn ghost small", onclick: showWelcome }, "Run the setup again"),
-            h("button", { class: "btn ghost small", onclick: () => showWhatsNew(true) }, "What's new")));
+            h("button", { class: "btn ghost small", onclick: () => showWhatsNew(true) }, "What's new")),
+          h("p", { class: "muted" }, "Questions, ideas or a bug? Come say hi:"),
+          h("div", { class: "st-row" },
+            h("button", { class: "btn small", onclick: () => openLink(LINKS.discord) }, "Join the Discord"),
+            h("button", { class: "btn ghost small", onclick: () => openLink(LINKS.x) }, "Follow @EZGGco on X"),
+            h("button", { class: "btn ghost small", onclick: () => openLink(LINKS.site) }, "ezggco.com")));
       } }] },
       { title: "Updates", rows: [
         { k: "ui.autoUpdate", type: "toggle", label: "Check for updates when the app opens" },
@@ -1760,6 +1769,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.141", [
+    "Community buttons at the bottom of the sidebar (and on the About page): join the EZGGco Discord or follow @EZGGco on X",
+  ]],
   ["0.1.140", [
     "Clips always play: if your PC can't play HEVC (it needs Microsoft's HEVC Video Extensions), the clipper records H.264 instead. Install HEVC from Settings → Recording → Encoder for smaller files, and it switches back by itself",
   ]],
