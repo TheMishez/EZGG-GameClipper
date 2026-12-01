@@ -222,10 +222,12 @@ function renderStudio(view) {
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
       h("button", { class: "btn ghost small", onclick: stProjectsMenu }, "📁 Projects"),
-      h("button", { class: "btn ghost small", onclick: stTemplatesDialog, title: "Save this video's intro, outro, text, logos and look to reuse on other videos" }, "🧩 Templates"),
       h("button", { class: "btn ghost small", title: "Undo (Ctrl+Z)", onclick: () => stUndo() }, "↶"),
       h("button", { class: "btn ghost small", title: "Redo (Ctrl+Y)", onclick: () => stUndo(true) }, "↷"),
-      h("button", { class: "btn ghost small", title: "Keyboard shortcuts (?)", onclick: stShortcuts }, "⌨ Shortcuts"),
+      h("button", { class: "btn ghost small", title: "More: templates, keyboard shortcuts", onclick: (e) => stMoreMenu(e.currentTarget, [
+        ["🧩", "Templates", "Reuse an intro, outro, text, logos or a look", stTemplatesDialog],
+        ["⌨", "Keyboard shortcuts", "Press ? any time", stShortcuts],
+      ]) }, "⋯"),
       h("span", { class: "muted small", id: "stSaved" }),
       h("span", { class: "spacer" }),
       h("div", { class: "seg", id: "stCanvas" }, Object.keys(ST_CANVAS).map((k) => h("button", { "data-v": k, class: st.canvas === k ? "on" : "", onclick: () => { stPush(); st.canvas = k; stMark(); stLayout(); stChanged(); } }, k))),
@@ -256,14 +258,16 @@ function renderStudio(view) {
           h("span", { id: "stInputsBtn" }),
           h("span", { class: "spacer" }),
           h("div", { class: "seg st-tools", id: "stTools" }, ST_TOOLS.map(([v, l, key, ic]) => h("button", { "data-v": v, class: stUi.tool === v ? "on" : "", title: `${l} (${key})`, onclick: () => stSetTool(v) }, ic))),
-          h("button", { class: "btn ghost small", title: "Add a marker (M)", onclick: stAddMarker }, "⚑"),
-          h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX A→B"),
-          h("button", { class: "btn ghost small", title: "Split at playhead (S)", onclick: stSplit }, "✂ Split"),
-          h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉ Duplicate"),
-          h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: stDelete }, "🗑 Delete"),
-          h("span", { class: "muted small" }, "Zoom"),
-          h("input", { type: "range", id: "stZoom", min: 4, max: 300, value: stUi.pps, style: "width:110px", oninput: (e) => { stUi.pps = Number(e.target.value); stDrawTimeline(); } }),
-          h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", onclick: stZoomFit }, "⤢ Fit"),
+          h("i", { class: "st-tsep" }),
+          h("div", { class: "st-tgroup" },
+            h("button", { class: "btn ghost small", title: "Split at the playhead (S)", onclick: stSplit }, "✂"),
+            h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉"),
+            h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: stDelete }, "🗑"),
+            h("button", { class: "btn ghost small", title: "Add a marker (M)", onclick: stAddMarker }, "⚑"),
+            h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX")),
+          h("i", { class: "st-tsep" }),
+          h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", min: 4, max: 300, value: stUi.pps, style: "width:96px", oninput: (e) => { stUi.pps = Number(e.target.value); stDrawTimeline(); } }),
+          h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", onclick: stZoomFit }, "⤢"),
           h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"),
           h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview: effects only show while paused, so long or effect-heavy edits play smoothly. Exports always have everything.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "⚡"))),
       h("div", { class: "st-insp", id: "stInsp" })),
@@ -576,6 +580,17 @@ function stPanelActive(title, it, kind) {
   }
   return false;
 }
+// small drop-down for less-used commands: items = [icon, label, hint, fn]
+function stMoreMenu(anchor, items) {
+  document.querySelector(".st-more")?.remove();
+  const r = anchor.getBoundingClientRect();
+  const close = () => { menu.remove(); document.removeEventListener("pointerdown", away, true); };
+  const away = (e) => { if (!menu.contains(e.target) && e.target !== anchor) close(); };
+  const menu = h("div", { class: "st-more", style: `left:${Math.min(r.left, innerWidth - 270)}px;top:${r.bottom + 6}px` },
+    ...items.map(([ic, l, hint, fn]) => h("button", { onclick: () => { close(); fn(); } }, h("i", {}, ic), h("span", {}, h("b", {}, l), h("small", {}, hint)))));
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
+}
 function stCollapsePanels() {
   const box = $("#stInsp");
   if (!box) return;
@@ -601,6 +616,39 @@ function stCollapsePanels() {
       try { localStorage.setItem("ezgg.studio.open", JSON.stringify(stUi.open)); } catch {}
     };
   });
+  stInspSearch(box, panels, kind);
+}
+// Find a setting: filters the panels to the ones that have it (and opens them). Fold all closes everything.
+function stInspSearch(box, panels, kind) {
+  if (panels.length < 3 || box.querySelector(".st-isearch")) return;
+  const selKey = (stUi.sel?.kind || "") + ":" + (stUi.sel?.id || "");
+  if (stUi.inspQKey !== selKey) { stUi.inspQ = ""; stUi.inspQKey = selKey; }
+  const apply = (q) => {
+    q = q.trim().toLowerCase();
+    let shown = 0;
+    for (const p of panels) {
+      const hit = !q || p.textContent.toLowerCase().includes(q);
+      p.style.display = hit ? "" : "none";
+      if (q && hit) p.classList.remove("closed");
+      shown += hit;
+    }
+    none.style.display = q && !shown ? "" : "none";
+  };
+  const inp = h("input", { type: "search", placeholder: "Find a setting…  (blur, speed, shadow…)", value: stUi.inspQ || "",
+    oninput: (e) => { stUi.inspQ = e.target.value; apply(e.target.value); }, onkeydown: (e) => e.stopPropagation() });
+  const none = h("p", { class: "muted small st-isnone", style: "display:none" }, "No setting here matches that. Try another word, or select something else.");
+  const bar = h("div", { class: "st-isearch" }, inp,
+    h("button", { class: "btn ghost small", title: "Fold every panel", onclick: () => {
+      for (const p of panels) {
+        p.classList.add("closed");
+        const t = p.querySelector(":scope > h3")?.textContent.split(" · ")[0].trim();
+        if (t) stUi.open[kind + ":" + t] = false;
+      }
+      try { localStorage.setItem("ezgg.studio.open", JSON.stringify(stUi.open)); } catch {}
+    } }, "▴ Fold all"));
+  box.prepend(bar);
+  box.append(none);
+  if (stUi.inspQ) apply(stUi.inspQ);
 }
 function stRenderInspectorInner() {
   const box = $("#stInsp");

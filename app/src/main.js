@@ -1745,6 +1745,10 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.133", [
+    "Studio: a Find a setting box above the settings panel. Type blur, speed, shadow… and only the panels with it show, opened. ▴ Fold all closes everything",
+    "Studio: tidier toolbar. Templates and Shortcuts are in the ⋯ menu, and the edit buttons are compact icons (hover for names)",
+  ]],
   ["0.1.131", [
     "Trimming the start of a clip works like the end: grab its yellow handle, slide it in, and the cut part shows in red; the webcam stays in sync",
     "Crossfade by sliding: drag a clip onto the clip next to it and the overlap becomes a crossfade (slide back to shorten it, further to move the clip)",

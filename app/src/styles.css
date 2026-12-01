@@ -931,3 +931,18 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-trimghost.l { border-left: 1.5px dashed rgba(255,90,90,.8); border-right: none; border-radius: 6px 0 0 6px; }
 /* the cut button sits at the top of the cut, so the trim handles below it can be grabbed */
 .st-cut { top: 3px; transform: translate(-50%, 0); width: 16px; height: 16px; z-index: 6; }
+
+/* inspector search */
+.st-isearch { position: sticky; top: 0; z-index: 5; display: flex; gap: 6px; padding: 0 0 8px; background: var(--bg, #0e0e0e); }
+.st-isearch input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 7px 10px; font: inherit; font-size: 12.5px; }
+.st-isearch input:focus { outline: none; border-color: var(--accent); }
+.st-isnone { padding: 8px 2px; }
+/* toolbar groups + more menu */
+.st-tgroup { display: flex; gap: 2px; }
+.st-tsep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+.st-more { position: fixed; z-index: 70; width: 260px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 5px; box-shadow: 0 10px 30px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px; }
+.st-more button { display: flex; gap: 10px; align-items: center; text-align: left; background: none; border: 0; color: var(--text); padding: 8px; border-radius: 7px; cursor: pointer; font: inherit; }
+.st-more button:hover { background: var(--panel2); }
+.st-more i { font-style: normal; width: 20px; text-align: center; }
+.st-more span { display: flex; flex-direction: column; }
+.st-more b { font-size: 13px; font-weight: 600; } .st-more small { font-size: 11px; color: var(--muted); }
