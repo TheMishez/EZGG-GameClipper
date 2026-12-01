@@ -2301,7 +2301,7 @@ struct Painter {
   void Inputs(const InputData& d, double t, double px = 0.015, double py = 0.027, double scale = 1) {
     if (d.Empty()) return;
     GdiFlush();
-    const double em = std::max(8.0, ow / 80.0) * scale, unit = 2.2 * em;
+    const double em = std::max(3.0, ow / 80.0 * scale), unit = 2.2 * em;  // same proportion as the app's preview
     const int x0 = int(px * ow), bottom = oh - int(py * oh);  // placed where you dragged it in the app
     const int kbH = int(8.6 * em), y0 = bottom - kbH;
     HFONT f = CreateFontW(-int(0.85 * em), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");

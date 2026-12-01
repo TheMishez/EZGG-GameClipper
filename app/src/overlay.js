@@ -66,7 +66,8 @@ function createInputOverlay(host, getTime) {
   let model = null, on = true, raf = 0;
   const fit = () => {
     const p = iovPos();
-    root.style.fontSize = Math.max(8, host.clientWidth / 80) * p.s + "px";
+    // exactly in proportion to the picture (like the export), so what you size here is what you get
+    root.style.fontSize = (host.clientWidth / 80) * p.s + "px";
     root.style.left = p.x * 100 + "%";
     root.style.bottom = p.y * 100 + "%";
   };
