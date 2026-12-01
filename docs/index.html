@@ -59,6 +59,12 @@
   .feat { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
   .feat b { display: block; margin-bottom: 4px; }
   .feat span { color: var(--muted); font-size: 14px; }
+  .feat span b { display: inline; margin: 0; color: var(--text); }
+  .lead { color: var(--muted); margin: -8px 0 22px; max-width: 760px; }
+  .group { margin: 34px 0 0; }
+  .group h3 { font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
+  .group h3::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  .feat .new { display: inline-block; margin-left: 6px; font-size: 10px; font-style: normal; font-weight: 800; letter-spacing: .08em; color: var(--on-accent); background: var(--accent); border-radius: 4px; padding: 1px 5px; vertical-align: 2px; }
   .steps { counter-reset: s; display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
   .steps li { counter-increment: s; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 14px 56px; position: relative; color: var(--muted); font-size: 15px; }
   .steps li::before { content: counter(s); position: absolute; left: 16px; top: 13px; width: 26px; height: 26px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 800; display: grid; place-items: center; font-size: 14px; }
@@ -77,6 +83,7 @@
     <nav>
       <a href="#download">Download</a>
       <a href="#features">Features</a>
+      <a href="#studio">Editor</a>
       <a href="#streaming">Streaming</a>
       <a href="#install">Install</a>
       <a href="https://github.com/TheMishez/EZGG-GameClipper">GitHub</a>
@@ -99,11 +106,11 @@
         <h2>EZGG Game Clipper</h2>
         <p>Recorder, clip library and Studio editor in one small app.</p>
         <ul>
-          <li>Instant replay clips with one key</li>
+          <li>Instant replay clips with one key, ~1% CPU</li>
           <li>Automatic CS2 kill clips and whole matches</li>
-          <li>Full timeline editor with effects and exports</li>
+          <li>Pro editor: keyframes, smooth slow-mo, beat sync, TikTok captions</li>
           <li>Streamer mode: clips from Twitch chat and your Twitch VODs</li>
-          <li>Webcam recording, updates itself</li>
+          <li>Webcam + mic noise removal, updates itself</li>
         </ul>
         <span class="sp"></span>
         <a class="btn y" id="dl-clipper" href="https://github.com/TheMishez/EZGG-GameClipper/releases/latest"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Download EZGG Game Clipper</a>
@@ -119,17 +126,79 @@
   </section>
 
   <section class="more" id="features">
-    <h2>What you get</h2>
-    <div class="grid">
-      <div class="feat"><b>Instant replay</b><span>The last 30 seconds (or however long you choose) are always ready. Press your clip key and it's saved with no re-encode or quality loss.</span></div>
-      <div class="feat"><b>CS2 clips itself</b><span>Every kill becomes a clip, multi-kills merge, and whole matches save from warmup to the final scoreboard. Uses Valve's official Game State Integration.</span></div>
-      <div class="feat"><b>Built for low overhead</b><span>GPU hardware encoding and about 1% CPU in the background. Nothing is injected into the game, so it's anti-cheat safe.</span></div>
-      <div class="feat"><b>A real editor</b><span>Timeline with transitions, speed ramps, slow motion, colour grading, effects, titles, music with beat sync and AI subtitles.</span></div>
-      <div class="feat"><b>Made for sharing</b><span>Export presets for YouTube, Shorts, TikTok, Reels, X and Discord size limits, plus 9:16 layouts and copy to Discord.</span></div>
-      <div class="feat"><b>Clip library</b><span>Clips show their game, map and kills. Search, sort, skim thumbnails, and star or delete many at once.</span></div>
-      <div class="feat"><b>Webcam recording</b><span>Turn it on and your face cam is saved with every clip. It plays in the corner of the player and drops into the editor already lined up.</span></div>
-      <div class="feat"><b>Scan any video</b><span>Pick an old stream or OBS recording and the clipper finds the loudest, most sudden moments and saves them as clips.</span></div>
-      <div class="feat"><b>Input overlay</b><span>Show your keys, mouse and spray trail on clips and exports.</span></div>
+    <h2>Everything it does</h2>
+    <p class="lead">It records like the big apps, edits like a real video editor, and the advanced tools are one click away. Everything runs on your own PC.</p>
+    <div class="group">
+      <h3>Recording</h3>
+      <div class="grid">
+        <div class="feat"><b>Instant replay</b><span>The last 30 seconds (or however long you choose) are always ready. Press your clip key and it's saved instantly, with no re-encode and no quality loss. Long buffers can live on your SSD instead of RAM.</span></div>
+        <div class="feat"><b>CS2 clips itself</b><span>Every kill becomes a clip and multi-kills merge into one. Pick what counts: kills, deaths, MVPs, bomb plants, defuses, round wins. Uses Valve's official Game State Integration.</span></div>
+        <div class="feat"><b>Whole matches</b><span>Optionally save full Competitive, Premier and Wingman games from warmup to the final scoreboard, with every round and your stats in the Matches tab.</span></div>
+        <div class="feat"><b>Zero FPS cost</b><span>Hardware encoding on your NVIDIA, AMD or Intel GPU (HEVC or H.264) at about 1% CPU in the background. Nothing is injected into the game, so it's anti-cheat safe.</span></div>
+        <div class="feat"><b>Your mic on its own track</b><span>Game sound and your voice are recorded separately, so you can turn your voice up, down or off later, and clean it up in the editor.</span></div>
+        <div class="feat"><b>Webcam recording <i class="new">NEW</i></b><span>Your face cam is saved with every clip at up to 1080p 60 fps and drops into the editor already lined up. A live preview in Settings shows exactly what the camera sees.</span></div>
+        <div class="feat"><b>Input overlay</b><span>Records your keys and mouse with each clip (never your chat typing) so you can show WASD, clicks and your spray on screen.</span></div>
+        <div class="feat"><b>Clip library</b><span>Clips show their game, map and kills. Search, sort, skim thumbnails, star the good ones and delete many at once. Quick lossless trims without opening the editor.</span></div>
+        <div class="feat"><b>AI subtitles</b><span>Transcribes your voice on your own PC (nothing is uploaded) and turns it into subtitles you can style any way you like.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="more" id="studio">
+    <h2>The Studio editor</h2>
+    <p class="lead">A full timeline editor built for gaming montages. Open one clip or several and make something worth posting.</p>
+    <div class="group">
+      <h3>Edit</h3>
+      <div class="grid">
+        <div class="feat"><b>Multi-track timeline</b><span>Video, two overlay tracks, two effect tracks, text, subtitles, game, mic, music and SFX, each with mute and solo. Snapping, markers, split, ripple, slip, slide and roll edits, and full undo.</span></div>
+        <div class="feat"><b>Trim like a slider <i class="new">NEW</i></b><span>Grab the handle on either end of a clip and slide it. The part you're cutting shows in red with exactly how much, and your webcam trims along with it.</span></div>
+        <div class="feat"><b>Slide to crossfade <i class="new">NEW</i></b><span>Drag one clip onto the next and the overlap becomes a crossfade. 16 transitions (dissolves, dips, whips, pushes, slides, wipes, zoom punch) with length, easing and how the sound crosses.</span></div>
+        <div class="feat"><b>Keyframes <i class="new">NEW</i></b><span>Press &#9670; next to a setting to animate it: zoom and pan the shot, move, scale, rotate or fade images and text, move a blur box. Smooth or steady in between.</span></div>
+        <div class="feat"><b>Templates <i class="new">NEW</i></b><span>Save your intro, outro, text, logos, effects, music and look as a template, then add it to any video in one click. Outros stay pinned to the end whatever the length.</span></div>
+        <div class="feat"><b>Auto-edit</b><span>Builds a montage for you from your kills or starred clips, trimmed around each kill, with optional flashes, punch-ins and transitions.</span></div>
+      </div>
+    </div>
+    <div class="group">
+      <h3>Motion &amp; speed</h3>
+      <div class="grid">
+        <div class="feat"><b>Speed ramps</b><span>Draw the speed curve of a clip: slow into the flick, fast through the rest. Constant speeds from 0.25&times; to 4&times;, freeze frames and rewind too. Voices can keep their pitch.</span></div>
+        <div class="feat"><b>Smooth slow-mo <i class="new">NEW</i></b><span>Slowed clips get made-up in-between frames by tracking how everything moves, so slow motion glides instead of stuttering.</span></div>
+        <div class="feat"><b>Real motion blur <i class="new">NEW</i></b><span>Fast flicks and sped-up parts are smeared along the movement like a real camera shutter. Light, Film or Heavy.</span></div>
+        <div class="feat"><b>Kill punch &amp; shake</b><span>Automatic zoom punch and white flash on every kill, camera shake, and zoom and pan per clip or for any part of the video.</span></div>
+      </div>
+    </div>
+    <div class="group">
+      <h3>Look &amp; effects</h3>
+      <div class="grid">
+        <div class="feat"><b>Colour grading</b><span>Exposure, contrast, saturation, temperature, tint, highlights, shadows, vibrance and split toning, per clip or for just part of the video.</span></div>
+        <div class="feat"><b>Effects</b><span>Blur, sharpen, glow, vignette, chromatic aberration, grain, cinema bars, pixelate, posterize, ghost trail, glitch, zoom blur, VHS and colour pop, each easing in and out where you place it.</span></div>
+        <div class="feat"><b>Images &amp; picture-in-picture <i class="new">NEW</i></b><span>Drop logos, images or other videos on top. Rotate, spin, flip, round the corners, add glow, blur, drop shadow and pop, slide or spin entrances.</span></div>
+        <div class="feat"><b>Blur that follows <i class="new">NEW</i></b><span>Blur, pixelate or black out a name, a face or chat. Press Follow and the box tracks it as it moves.</span></div>
+        <div class="feat"><b>Sound visualizer <i class="new">NEW</i></b><span>Five styles (bars, mirror, vertical, circle, wave) that move with your music, with outline, glow and drop shadow in any colour.</span></div>
+      </div>
+    </div>
+    <div class="group">
+      <h3>Text &amp; captions</h3>
+      <div class="grid">
+        <div class="feat"><b>Titles</b><span>Outline, shadow, boxed, plain, card and kill-feed styles in any font, with in and out animations, placed anywhere or animated with keyframes.</span></div>
+        <div class="feat"><b>TikTok-style captions <i class="new">NEW</i></b><span>Subtitles 2&ndash;4 words at a time, a box behind the word being said, and a Pop that makes it jump. Quick looks: TikTok box, Big pop, One word, Karaoke, Clean.</span></div>
+      </div>
+    </div>
+    <div class="group">
+      <h3>Sound</h3>
+      <div class="grid">
+        <div class="feat"><b>Beat sync <i class="new">NEW</i></b><span>Finds the song's beat. One click cuts every clip on the beat while keeping the kill in, and every beat can zoom, flash or kick the camera.</span></div>
+        <div class="feat"><b>Mic noise removal <i class="new">NEW</i></b><span>Removes fan noise, PC hum, buzz and hiss from your voice and quiets keyboard and mouse clicks between words. Light, Normal or Strong.</span></div>
+        <div class="feat"><b>Mixer &amp; ducking</b><span>Game, mic, music and SFX levels with mute and solo. Music dips automatically under game sound and voice, and every cut gets a tiny fade so nothing clicks.</span></div>
+      </div>
+    </div>
+    <div class="group">
+      <h3>Export &amp; share</h3>
+      <div class="grid">
+        <div class="feat"><b>Export presets</b><span>YouTube, Shorts, TikTok, Reels, X and Discord (fits under the size limit), or your own size, frame rate and quality. Exports run on your GPU.</span></div>
+        <div class="feat"><b>Vertical in one click</b><span>16:9, 9:16 and 1:1 projects, plus a vertical version of any video: crosshair crop, full view with an aim zoom, or a blurred background.</span></div>
+        <div class="feat"><b>Share fast</b><span>Copy a clip straight to Discord, keep a render queue going while you edit, and projects save on their own.</span></div>
+      </div>
     </div>
   </section>
 
@@ -141,6 +210,8 @@
       <div class="feat"><b>No Twitch login</b><span>Just type your channel name. Chat is read like a logged-out viewer, so no password or account link.</span></div>
       <div class="feat"><b>Highlights after the stream</b><span>When you stop, the moments where chat, your voice and the game went off the most are saved as your top 5, 10 or 20 clips.</span></div>
       <div class="feat"><b>Hardly any disk space</b><span>It keeps short clips of likely highlights as they happen and deletes the rest at the end. Or record the whole stream if you want the most accurate picks.</span></div>
+      <div class="feat"><b>Two-PC setups</b><span>Install it on your gaming PC: it records the game itself at full quality and keeps CS2 kills and hotkeys working. Chat is read over the internet, so it doesn't matter which PC sends the stream.</span></div>
+      <div class="feat"><b>Scan any video</b><span>Pick an old stream or OBS recording and it finds the loudest, most sudden moments and saves them as clips.</span></div>
       <div class="feat"><b>Straight from your VOD</b><span>Or let it read your Twitch VOD's chat replay and sound after the stream and download only the best moments. Works for streams from any PC.</span></div>
     </div>
   </section>
