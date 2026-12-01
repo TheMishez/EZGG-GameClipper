@@ -3,6 +3,8 @@ name: Build (Windows)
 on:
   push:
     paths-ignore: ['docs/**', 'README.md', 'LICENSE']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
