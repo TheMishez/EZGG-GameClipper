@@ -1865,6 +1865,11 @@ function stDrawTimeline() {
       const w = m.dur * pps;
       const b = block("music", m, m.at, m.dur, h("div", { class: "st-bbody" }, h("span", {}, (tk === "sfx" ? "🔊 " : "♪ ") + m.name), h("small", {}, m.vol + "%")));
       b.prepend(stWave(m.src, 0, w, 34, (x) => m.from + x / pps, color));
+      if (tk !== "sfx" && pps * 60 / 200 > 5) {  // beat ticks (bars brighter), when they're far enough apart to read
+        const bt = stBeats(m);
+        if (bt) b.append(h("div", { class: "st-beats" }, ...bt.beats.map((t, i) => t >= m.at && t <= m.at + m.dur
+          ? h("i", { class: i % 4 ? "" : "bar", style: `left:${(t - m.at) * pps}px` }) : null)));
+      }
       // volume line: drag it up / down (top = 200%, middle = 100%), double-click for 100%
       b.append(h("div", { class: "st-volline", "data-vol": m.id, title: `Volume ${m.vol}% · drag up or down, double-click for 100%`, style: `top:${(1 - m.vol / 200) * 100}%` }));
       return b;
@@ -3402,38 +3407,44 @@ function stMotion(c, t, src) {
     if (fx.punch) { const p = 1 - dk / 0.4; z *= 1 + 0.12 * p * p; }
     if (fx.flash && dk < 0.25) flash = Math.max(flash, 0.65 * (1 - dk / 0.25) ** 2);
   }
-  const pz = stPulseAt(t);
-  if (pz) z *= pz;
+  const pb = stPulseAt(t);
+  z *= pb.z; ox += pb.ox; oy += pb.oy; flash = Math.max(flash, pb.flash);
   return { z, ox, oy, flash };
 }
 // beat pulse: a quick zoom bump on every beat of songs that have it switched on (same curve as the export)
 function stPulseList() {
   const out = [];
-  let amt = 0;
+  let amt = 0, flash = 0, shake = 0;
   for (const m of st.music || []) {
-    if (!(m.pulse > 0)) continue;
+    if (!(m.pulse > 0 || m.beatFlash > 0 || m.beatShake > 0)) continue;
     const b = stBeats(m);
     if (!b) continue;
-    amt = Math.max(amt, m.pulse);
+    amt = Math.max(amt, m.pulse || 0); flash = Math.max(flash, m.beatFlash || 0); shake = Math.max(shake, m.beatShake || 0);
     for (const t of b.beats.filter((_, i) => i % (m.pulseEvery || 1) === 0)) if (t >= m.at && t <= m.at + m.dur) out.push(Math.round(t * 1000) / 1000);
   }
   out.sort((a, b) => a - b);
-  return { pulses: out, amt };
+  return { pulses: out, amt, flash, shake };
 }
+// what the beat does at time t: zoom bump, white flash, camera kick (same curves as the export)
 function stPulseAt(t) {
-  const k = (st.music || []).map((m) => `${m.id}:${m.pulse}:${m.pulseEvery}:${m.at}:${m.from}:${m.dur}`).join("|");
-  if (stUi.pulseKey !== k || (stUi.pulseList?.amt && !stUi.pulseList.pulses.length)) { stUi.pulseKey = k; stUi.pulseList = stPulseList(); }
-  const { pulses, amt } = stUi.pulseList;
-  if (!amt || !pulses.length) return 0;
+  const k = (st.music || []).map((m) => `${m.id}:${m.pulse}:${m.beatFlash}:${m.beatShake}:${m.pulseEvery}:${m.at}:${m.from}:${m.dur}`).join("|");
+  const L = stUi.pulseList;
+  if (stUi.pulseKey !== k || ((L?.amt || L?.flash || L?.shake) && !L.pulses.length)) { stUi.pulseKey = k; stUi.pulseList = stPulseList(); }
+  const { pulses, amt, flash, shake } = stUi.pulseList;
+  const none = { z: 1, flash: 0, ox: 0, oy: 0 };
+  if (!(amt || flash || shake) || !pulses.length) return none;
   let lo = 0, hi = pulses.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (pulses[mid] <= t) lo = mid + 1; else hi = mid; }
-  if (!lo) return 0;
+  if (!lo) return none;
   const dt = t - pulses[lo - 1];
-  return dt < 0.35 ? 1 + amt * 0.07 * Math.exp(-dt / 0.09) : 0;
+  if (dt >= 0.35) return none;
+  const kick = shake * 0.014 * Math.exp(-dt / 0.1);
+  return { z: (1 + amt * 0.07 * Math.exp(-dt / 0.09)) * (1 + 2.2 * kick), flash: dt < 0.3 ? flash * 0.55 * Math.exp(-dt / 0.07) : 0,
+    ox: kick * Math.sin(dt * 95 + lo * 2.1), oy: kick * Math.cos(dt * 83 + lo * 1.3) };
 }
 function stPulseSpec(total) {
-  const { pulses, amt } = stPulseList();
-  return amt > 0 && pulses.length ? { pulses: pulses.filter((t) => t < total), pulseAmount: amt } : {};
+  const { pulses, amt, flash, shake } = stPulseList();
+  return (amt || flash || shake) && pulses.length ? { pulses: pulses.filter((t) => t < total), pulseAmount: amt, pulseFlash: flash, pulseShake: shake } : {};
 }
 function stColorPanel(c) {
   stClipDefaults(c);
@@ -3819,6 +3830,15 @@ document.addEventListener("pointerdown", (e) => {
 // ---------------- beat sync ----------------
 // tempo + beat grid from the song's waveform (onset strength -> autocorrelation -> phase), then nudged onto real hits
 function stBeats(m) {
+  const key = `${m.src}|${m.from}|${m.dur}|${m.at}`;
+  stUi.beatMemo ??= new Map();
+  const hit = stUi.beatMemo.get(key);
+  if (hit) return hit;
+  const b = stBeatsRaw(m);
+  if (b) { if (stUi.beatMemo.size > 40) stUi.beatMemo.clear(); stUi.beatMemo.set(key, b); }
+  return b;
+}
+function stBeatsRaw(m) {
   const p = stPeaks(m.src);
   if (!p || !p.streams[0]) return null;
   const r = p.rate, e = p.streams[0];
@@ -3849,6 +3869,41 @@ function stBeats(m) {
   }
   return { bpm: Math.round((60 * r) / lag), beats };
 }
+// Re-time every clip so each cut lands on a beat: each clip becomes a whole number of beats long
+// (closest to how long it is now), trimmed around its kill so the action stays in.
+function stCutToBeat(m, every) {
+  const b = stBeats(m);
+  if (!b) return null;
+  const grid = b.beats.filter((_, i) => i % every === 0);
+  const unit = (grid[1] - grid[0]) || 0.5;
+  stPush();
+  let moved = 0;
+  for (let i = 0; i + 1 < st.clips.length; i++) {
+    const L = stTimes(), c = st.clips[i];
+    if (c.freeze > 0) continue;
+    const start = L.start[i], cut = start + L.dur[i] - L.tr[i];
+    if (cut > grid[grid.length - 1] + unit * 0.75) break;  // past the end of the song: leave the rest alone
+    // the beat nearest the current cut, but at least one beat after the clip starts
+    const cands = grid.filter((t) => t > start + Math.max(0.5, unit * 0.9));
+    if (!cands.length) break;
+    const sorted = [...cands].sort((p, q) => Math.abs(p - cut) - Math.abs(q - cut));
+    const per = srcPer(c), kill = stKills(c).find((k) => k >= c.in && k <= c.out);
+    for (const tgt of sorted) {
+      const len = (tgt - start + L.tr[i]) * per;  // source seconds needed
+      if (len > c.dur - 0.01) continue;           // the clip isn't that long: try the next nearest beat
+      // keep the kill (or the middle) where it sits in the clip, slide the window around it
+      const anchor = kill ?? (c.in + c.out) / 2;
+      const fr = clamp((anchor - c.in) / Math.max(0.01, c.out - c.in), 0.15, 0.85);
+      let nIn = anchor - fr * len;
+      nIn = clamp(nIn, 0, c.dur - len);
+      if (Math.abs(nIn - c.in) > 0.001 || Math.abs(nIn + len - c.out) > 0.001) moved++;
+      c.in = nIn; c.out = nIn + len;
+      break;
+    }
+  }
+  stChanged(true);
+  return { bpm: b.bpm, moved };
+}
 function stBeatPanel(m) {
   const out = h("div", { class: "muted small" }, "Finds the song's beat so cuts can land on it.");
   stUi.beatEvery ??= 2;
@@ -3857,13 +3912,25 @@ function stBeatPanel(m) {
     if (!b) { out.textContent = stPeaks(m.src) ? "Couldn't find a steady beat in this part of the song." : "Reading the song… try again in a moment."; return null; }
     return { ...b, use: b.beats.filter((_, i) => i % stUi.beatEvery === 0) };
   };
+  const bpm = stBeats(m)?.bpm;
+  if (bpm) out.textContent = `~${bpm} BPM. The ticks on the song are its beats (bright = start of a bar).`;
   return panel("Beat sync",
     out,
-    stSlider("Zoom pulse", 0, 1, 0.05, () => m.pulse || 0, (v) => { m.pulse = v; stUi.pulseKey = null; }, (v) => (v ? Math.round(v * 100) : "off")),
-    h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Pulse on"),
-      ...[[1, "every beat"], [2, "every 2"], [4, "every bar"]].map(([n, l]) => h("button", { class: "btn ghost small" + ((m.pulseEvery || 1) === n ? " on" : ""), onclick: () => { stPush(); m.pulseEvery = n; stUi.pulseKey = null; stChanged(true); } }, l))),
-    h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Use every"),
+    h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Cut every"),
       ...[[1, "beat"], [2, "2 beats"], [4, "bar (4)"]].map(([n, l]) => h("button", { class: "btn ghost small" + (stUi.beatEvery === n ? " on" : ""), onclick: (e) => { stUi.beatEvery = n; e.target.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === e.target)); } }, l))),
+    h("button", { class: "btn", onclick: () => {
+      if (st.clips.length < 2) return toast("Cutting to the beat changes where clips switch. Add more clips first.");
+      const r = stCutToBeat(m, stUi.beatEvery);
+      if (!r) return get();
+      toast(`~${r.bpm} BPM · ${r.moved} clip(s) re-timed so every cut hits the beat`, 3500);
+    } }, "🥁 Cut to the beat"),
+    h("p", { class: "muted small" }, "Every clip switch lands on a beat. Clips are trimmed around their kill so the action stays in."),
+    h("span", { class: "muted small" }, "On every beat"),
+    stSlider("Zoom pulse", 0, 1, 0.05, () => m.pulse || 0, (v) => { m.pulse = v; stUi.pulseKey = null; }, (v) => (v ? Math.round(v * 100) : "off")),
+    stSlider("Flash", 0, 1, 0.05, () => m.beatFlash || 0, (v) => { m.beatFlash = v; stUi.pulseKey = null; }, (v) => (v ? Math.round(v * 100) : "off")),
+    stSlider("Camera kick", 0, 1, 0.05, () => m.beatShake || 0, (v) => { m.beatShake = v; stUi.pulseKey = null; }, (v) => (v ? Math.round(v * 100) : "off")),
+    h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Effects on"),
+      ...[[1, "every beat"], [2, "every 2"], [4, "every bar"]].map(([n, l]) => h("button", { class: "btn ghost small" + ((m.pulseEvery || 1) === n ? " on" : ""), onclick: () => { stPush(); m.pulseEvery = n; stUi.pulseKey = null; stChanged(true); } }, l))),
     h("div", { class: "st-row" },
       h("button", { class: "btn ghost small", onclick: () => {
         const b = get(); if (!b) return;
@@ -3873,7 +3940,7 @@ function stBeatPanel(m) {
         stChanged(true);
         toast(`~${b.bpm} BPM · ${b.use.length} beat markers (↑ ↓ jumps between them)`, 3500);
       } }, "Add beat markers"),
-      h("button", { class: "btn small", onclick: () => {
+      h("button", { class: "btn ghost small", title: "Only nudges each clip's end onto the nearest beat (up to 2 s)", onclick: () => {
         const b = get(); if (!b) return;
         if (st.clips.length < 2) return toast("Snapping moves the cuts between clips. Add more clips first.");
         stPush();

@@ -250,7 +250,7 @@ struct Spec {
   std::vector<Viz> vizzes;
   std::string render = "auto";  // effects on: "auto" (GPU, CPU if it fails), "gpu", "cpu"
   std::vector<double> pulses;  // output seconds of music beats (zoom bump)
-  double pulseAmt = 0;
+  double pulseAmt = 0, pulseFlash = 0, pulseShake = 0;  // what each beat does: zoom bump, white flash, camera kick
 };
 
 // key/mouse timeline from a clip's sidecar json (same data the app's overlay uses)
@@ -633,6 +633,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() == JsonValueType::Number) s.pulses.push_back(v.GetNumber());
   std::sort(s.pulses.begin(), s.pulses.end());
   s.pulseAmt = std::clamp(Num(o, L"pulseAmount", 0), 0.0, 1.0);
+  s.pulseFlash = std::clamp(Num(o, L"pulseFlash", 0), 0.0, 1.0);
+  s.pulseShake = std::clamp(Num(o, L"pulseShake", 0), 0.0, 1.0);
   { const std::wstring r = Str(o, L"render"); s.render = r == L"cpu" ? "cpu" : r == L"gpu" ? "gpu" : "auto"; }
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
@@ -656,7 +658,7 @@ bool CanCopy(const Spec& s) {
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
-      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || !s.censors.empty() || !s.vizzes.empty() || (!s.pulses.empty() && s.pulseAmt > 0)) return false;
+      !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || !s.censors.empty() || !s.vizzes.empty() || (!s.pulses.empty() && (s.pulseAmt > 0 || s.pulseFlash > 0 || s.pulseShake > 0))) return false;
   return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
@@ -2993,11 +2995,19 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (G.punch) { const double p = 1 - dk / 0.4; zx *= 1 + 0.12 * p * p; }
       if (G.flash && dk < 0.25) flash = std::max(flash, 0.65 * std::pow(1 - dk / 0.25, 2));
     }
-    if (s.pulseAmt > 0 && !s.pulses.empty()) {  // zoom bump on every music beat
+    if ((s.pulseAmt > 0 || s.pulseFlash > 0 || s.pulseShake > 0) && !s.pulses.empty()) {  // on every music beat
       auto it = std::upper_bound(s.pulses.begin(), s.pulses.end(), t);
       if (it != s.pulses.begin()) {
         const double dt = t - *std::prev(it);
-        if (dt < 0.35) zx *= 1 + s.pulseAmt * 0.07 * std::exp(-dt / 0.09);
+        const double lo = double(it - s.pulses.begin());
+        if (dt < 0.35) {
+          zx *= 1 + s.pulseAmt * 0.07 * std::exp(-dt / 0.09);
+          const double kick = s.pulseShake * 0.014 * std::exp(-dt / 0.1);
+          zx *= 1 + 2.2 * kick;
+          ox += kick * std::sin(dt * 95 + lo * 2.1);
+          oy += kick * std::cos(dt * 83 + lo * 1.3);
+          if (dt < 0.3) flash = std::max(flash, s.pulseFlash * 0.55 * std::exp(-dt / 0.07));
+        }
       }
     }
     if (zx > 1.0001 || ox != 0 || oy != 0) {
