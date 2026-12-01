@@ -1,5 +1,6 @@
 #include <shlobj.h>
 #include "Motion.h"
+#include "Denoise.h"
 #include "Exporter.h"
 
 #include <propvarutil.h>
@@ -212,6 +213,7 @@ struct Spec {
   std::string textPos = "bottom";
   double textSize = 7;  // % of output height
   double gameVol = 1, micVol = 1;
+  double micClean = 0;  // mic noise removal strength (0 off)
   int size = 0, maxFps = 0;
   double targetMB = 0;
   uint32_t bitrateKbps = 0;
@@ -410,6 +412,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.textSize = std::clamp(Num(o, L"textSize", 7), 2.0, 20.0);
   s.gameVol = std::clamp(Num(o, L"gameVolume", 100), 0.0, 300.0) / 100;
   s.micVol = std::clamp(Num(o, L"micVolume", 100), 0.0, 300.0) / 100;
+  s.micClean = std::clamp(Num(o, L"micClean", 0), 0.0, 1.0);
   s.size = (int)Num(o, L"size", 0);
   s.maxFps = (int)Num(o, L"maxFps", 0);
   s.targetMB = Num(o, L"targetMB", 0);
@@ -659,7 +662,7 @@ bool CanCopy(const Spec& s) {
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
       !s.overlays.empty() || s.cutFade > 0 || !s.fxRegions.empty() || !s.censors.empty() || !s.vizzes.empty() || (!s.pulses.empty() && (s.pulseAmt > 0 || s.pulseFlash > 0 || s.pulseShake > 0))) return false;
-  return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.size == 0 &&
+  return !s.exact && !s.inputs && s.aspect == "original" && s.text.empty() && s.gameVol == 1 && s.micVol == 1 && s.micClean == 0 && s.size == 0 &&
          s.maxFps == 0 && s.targetMB == 0 && s.bitrateKbps == 0;
 }
 
@@ -759,6 +762,8 @@ struct AudioIn {
   std::vector<float> buf;  // stereo, native rate
   int64_t base = -1;       // native frame index of buf[0]
   DWORD stream = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
+  std::unique_ptr<Denoise> dn;  // mic clean-up: decoded sound goes through it (a little later, same timing)
+  bool flushed = false;
 
   bool Open(const std::wstring& path, double from, DWORD streamIndex = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM) {
     stream = streamIndex;
@@ -798,16 +803,18 @@ struct AudioIn {
       BYTE* p = nullptr;
       DWORD len = 0;
       if (FAILED(b->Lock(&p, nullptr, &len))) continue;
-      if (base < 0) base = ts * rate / 10'000'000;
+      // (cleaned sound comes out Latency() samples late, so it starts that much earlier on the timeline)
+      if (base < 0) base = ts * rate / 10'000'000 - (dn ? dn->Latency() : 0);
       const auto* pcm = reinterpret_cast<const int16_t*>(p);
       const size_t frames = len / 2 / ch;
       for (size_t i = 0; i < frames; ++i) {
         const float l = pcm[i * ch], rr = ch > 1 ? pcm[i * ch + 1] : l;
-        buf.push_back(l);
-        buf.push_back(rr);
+        if (dn) dn->Push(l, rr, buf);
+        else { buf.push_back(l); buf.push_back(rr); }
       }
       b->Unlock();
     }
+    if (eof && dn && !flushed) { flushed = true; dn->Flush(buf); }
   }
   void Drop(int64_t before) {
     if (base < 0 || before <= base + 4096) return;
@@ -2684,10 +2691,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (!t.v->Open(t.g->src, t.g->start)) { t.v.reset(); return false; }
     t.crop = cropFor(t.v->w, t.v->h, t.g);
     t.dst = dstFor(t.crop);
-    for (DWORD si : t.v->audio) {
+    for (size_t ai = 0; ai < t.v->audio.size(); ++ai) {
+      const DWORD si = t.v->audio[ai];
       auto in = std::make_unique<AudioIn>();
-      if (in->Open(t.g->src, t.g->start, si)) t.a.push_back(std::move(in));
-      else t.a.push_back(nullptr);
+      // the mic (2nd sound track) can be cleaned; it starts reading 1 s early so the noise is learned by the cut
+      const bool clean = ai == 1 && s.micClean > 0 && !t.g->reverse;
+      if (in->Open(t.g->src, clean ? std::max(0.0, t.g->start - 1.0) : t.g->start, si)) {
+        if (clean) in->dn = std::make_unique<Denoise>(int(in->rate), s.micClean);
+        t.a.push_back(std::move(in));
+      } else t.a.push_back(nullptr);
     }
     if (s.inputs) t.inputs = LoadInputs(t.g->src);
     t.lut = Painter::MakeLut(*t.g);

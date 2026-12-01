@@ -2779,7 +2779,7 @@ function stBuildSpec(fileName, presetKey) {
       fx: c.fx, kills: (c.fx.flash || c.fx.punch) ? stKills(c) : undefined,
       transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
-    gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
+    gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
@@ -3010,6 +3010,7 @@ function stDrawRampHead() {
 }
 
 // ---------------- mixer ----------------
+const ST_MICCLEAN = [[0, "Off"], [0.35, "Light"], [0.6, "Normal"], [1, "Strong"]];
 function stMixerPanel() {
   const row = (key, label, note) => {
     const b = st.mix[key];
@@ -3024,6 +3025,12 @@ function stMixerPanel() {
   return panel("Mixer",
     row("game", "Game", "A1: game sound of your clips (plus picture-in-picture sound)"),
     row("mic", "Mic", "A2: your voice, when it was recorded as its own track"),
+    h("div", { class: "st-micclean" },
+      h("span", { class: "muted small" }, "🎙 Mic noise removal"),
+      stSegBtns(ST_MICCLEAN, ST_MICCLEAN.reduce((b, [v]) => (Math.abs(v - (st.micClean || 0)) < Math.abs(b - (st.micClean || 0)) ? v : b), 0), (v) => (st.micClean = v)),
+      h("small", { class: "muted" }, st.micClean
+        ? "Removes fan, PC hum, buzz and hiss, and quiets keyboard and mouse clicks between words. Heard in the export."
+        : "Off. Turn it on if your mic picks up fans, hum, hiss or your keyboard.")),
     row("music", "Music", "A3"),
     row("sfx", "SFX", "A4: sound effects"),
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.duck, onchange: (e) => { stPush(); st.duck = e.target.checked; stChanged(true); } }),

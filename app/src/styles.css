@@ -899,3 +899,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-beats { position: absolute; inset: 0; pointer-events: none; }
 .st-beats i { position: absolute; bottom: 0; width: 1px; height: 30%; background: rgba(255,255,255,.35); }
 .st-beats i.bar { height: 55%; background: rgba(var(--accent-rgb), .9); }
+
+.st-micclean { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.st-micclean small { font-size: 11px; line-height: 1.35; }

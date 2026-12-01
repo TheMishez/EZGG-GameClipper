@@ -1693,6 +1693,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.122", [
+    "🎙 Mic noise removal (Studio → Mixer): removes fan noise, PC hum, buzz and hiss from your mic, and quiets keyboard and mouse clicks between words. Light, Normal or Strong",
+  ]],
   ["0.1.120", [
     "Smooth slow-mo: slowed clips get made-up in-between frames in the export, so slow-mo glides instead of stuttering (on by default; Speed tab → Smoothness)",
     "Real motion blur: fast flicks and sped-up parts smear along the movement like a real camera (Speed tab → Smoothness: Light, Film, Heavy)",
