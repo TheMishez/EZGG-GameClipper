@@ -755,7 +755,7 @@ function stRenderInspectorInner() {
   if (kind === "trans") {
     const c = it, i = st.clips.indexOf(c), L = stTimes();
     box.append(panel("Transition",
-      h("p", { class: "muted small" }, `Between “${c.name}” and “${st.clips[i + 1]?.name || ""}”`),
+      h("p", { class: "muted small" }, `Between “${stNiceName(c.name)}” and “${stNiceName(st.clips[i + 1]?.name || "")}”`),
       h("div", { class: "st-trgrid small" }, ST_TRANS.map(([k, l, ic]) => h("div", { class: "st-tritem" + (c.tr.type === k ? " on" : ""), title: l, onclick: () => { stPush(); c.tr.type = k; stChanged(true); } }, h("i", {}, ic), h("span", {}, l)))),
       stSlider("Length", 0.1, 5, 0.05, () => c.tr.dur, (v) => (c.tr.dur = v), (v) => v.toFixed(2) + "s"),
       L.tr[i] + 0.01 < c.tr.dur ? h("p", { class: "warnline" }, `Shortened to ${L.tr[i].toFixed(2)}s: a transition can use at most about half of each clip.`) : null,

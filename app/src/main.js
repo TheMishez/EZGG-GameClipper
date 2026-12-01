@@ -1745,6 +1745,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.139", [
+    "Studio: the transition panel shows readable clip names too",
+  ]],
   ["0.1.138", [
     "Fixed: the ⌨ Inputs overlay exported smaller than it looked in a vertical (9:16) preview. The preview now shows its true size, so what you set is what you export",
   ]],
