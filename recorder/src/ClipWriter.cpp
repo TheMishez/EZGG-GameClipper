@@ -3,7 +3,62 @@
 #include <propvarutil.h>
 #include <algorithm>
 
+#include "H264Fix.h"
+#include "Settings.h"
+
+#include <share.h>
+
 namespace ClipWriter {
+
+// Some hardware H.264 encoders hand out a header (SPS) that doesn't match the frames they make, and then no
+// player can decode the file. Check the header against the first frames and correct it if needed.
+static void FixH264Header(com_ptr<IMFMediaType>& type, const std::vector<PacketPtr>& packets, int64_t start) {
+  GUID sub{};
+  UINT32 sz = 0;
+  if (!type || FAILED(type->GetGUID(MF_MT_SUBTYPE, &sub)) || sub != MFVideoFormat_H264) return;
+  if (FAILED(type->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &sz)) || !sz) return;
+  std::vector<uint8_t> hdr(sz);
+  if (FAILED(type->GetBlob(MF_MT_MPEG_SEQUENCE_HEADER, hdr.data(), sz, nullptr))) return;
+  std::vector<std::pair<const uint8_t*, size_t>> ps, frames;
+  h264fix::SplitNals(hdr.data(), hdr.size(), false, ps);
+  const uint8_t *sps = nullptr, *pps = nullptr;
+  size_t sl = 0, pl = 0;
+  for (auto& x : ps) {
+    if ((x.first[0] & 31) == 7 && !sps) { sps = x.first; sl = x.second; }
+    if ((x.first[0] & 31) == 8 && !pps) { pps = x.first; pl = x.second; }
+  }
+  if (!sps || !pps) return;
+  std::vector<std::vector<uint8_t>> keep;  // copies of the first frames (packets may live on disk)
+  keep.reserve(150);
+  for (const auto& pk : packets) {
+    if (keep.size() >= 150) break;
+    if (pk->pts < start || (keep.empty() && !pk->key)) continue;
+    std::vector<uint8_t> scratch;
+    const uint8_t* b = pk->Bytes(scratch);
+    if (!b) continue;
+    keep.emplace_back(b, b + pk->Size());
+  }
+  for (const auto& k : keep) {
+    std::vector<std::pair<const uint8_t*, size_t>> nals;
+    const bool annexB = k.size() > 4 && k[0] == 0 && k[1] == 0 && (k[2] == 1 || (k[2] == 0 && k[3] == 1));
+    h264fix::SplitNals(k.data(), k.size(), !annexB, nals);
+    for (auto& x : nals)
+      if ((x.first[0] & 31) == 1 || (x.first[0] & 31) == 5) { frames.push_back(x); break; }
+  }
+  auto fixed = h264fix::FixSps(sps, sl, pps, pl, frames);
+  if (!fixed) return;
+  std::vector<uint8_t> out;
+  const uint8_t sc[4] = {0, 0, 0, 1};
+  out.insert(out.end(), sc, sc + 4);
+  out.insert(out.end(), fixed->begin(), fixed->end());
+  for (auto& x : ps)
+    if ((x.first[0] & 31) != 7) { out.insert(out.end(), sc, sc + 4); out.insert(out.end(), x.first, x.first + x.second); }
+  com_ptr<IMFMediaType> t2;
+  if (FAILED(MFCreateMediaType(t2.put())) || FAILED(type->CopyAllItems(t2.get()))) return;
+  t2->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER, out.data(), UINT32(out.size()));
+  type = t2;
+  Log("Clip: the encoder's H.264 header didn't match its frames; corrected it");
+}
 
 static com_ptr<IMFSinkWriter> OpenSink(const std::wstring& path) {
   com_ptr<IMFAttributes> a;
@@ -26,6 +81,7 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start) 
   for (size_t t = 0; t < tracks.size(); ++t) {
     auto& tr = tracks[t];
     if (!tr.type || tr.packets.empty()) continue;
+    FixH264Header(tr.type, tr.packets, start);
     DWORD idx = 0;
     if (FAILED(w->AddStream(tr.type.get(), &idx)) || FAILED(w->SetInputMediaType(idx, tr.type.get(), nullptr))) {
       Log("Track %zu rejected by MP4 muxer, skipping it", t);
@@ -146,6 +202,68 @@ bool Concat(const std::wstring& in, const std::wstring& out, const std::vector<s
   HR_CHECK(w->Finalize(), "Finalize(concat)");
   if (progress) *progress = 1.f;
   return true;
+}
+
+void RepairOldWebcamFiles(const std::wstring& dir) {
+  if (dir.empty()) return;
+  const std::wstring listPath = AppDataDir() + L"\\cam-checked.txt";
+  std::wstring done;
+  if (FILE* f = _wfsopen(listPath.c_str(), L"rb", _SH_DENYNO)) {
+    std::string a;
+    char b[4096];
+    size_t n;
+    while ((n = fread(b, 1, sizeof b, f)) > 0) a.append(b, n);
+    fclose(f);
+    done = Wide(a);
+  }
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + L"\\*_cam.mp4").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  int checked = 0, repaired = 0;
+  do {
+    const uint64_t size = (uint64_t(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+    const uint64_t when = (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+    const std::wstring key = std::wstring(fd.cFileName) + L"|" + std::to_wstring(size) + L"|" + std::to_wstring(when) + L"\n";
+    if (done.find(key) != std::wstring::npos || size > (1ull << 30) || size < 1024) continue;
+    const std::wstring path = dir + L"\\" + fd.cFileName;
+    std::vector<uint8_t> data(size_t(size));
+    bool readOk = false;
+    if (FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO)) {
+      readOk = fread(data.data(), 1, data.size(), f) == data.size();
+      fclose(f);
+    }
+    if (!readOk) continue;  // in use / gone: try again next start
+    ++checked;
+    std::string why;
+    std::wstring rec = key;
+    if (h264fix::RepairMp4(data, &why)) {
+      const std::wstring tmp = path + L".fixing";
+      bool ok = false;
+      if (FILE* f = _wfsopen(tmp.c_str(), L"wb", _SH_DENYWR)) {
+        ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+        ok = (fclose(f) == 0) && ok;
+      }
+      if (ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        ++repaired;
+        Log("Webcam file repaired (header didn't match its frames): %s", Utf8(fd.cFileName).c_str());
+        WIN32_FILE_ATTRIBUTE_DATA fa{};  // remember it as it is now
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+          const uint64_t w2 = (uint64_t(fa.ftLastWriteTime.dwHighDateTime) << 32) | fa.ftLastWriteTime.dwLowDateTime;
+          rec = std::wstring(fd.cFileName) + L"|" + std::to_wstring(size) + L"|" + std::to_wstring(w2) + L"\n";
+        }
+      } else {
+        DeleteFileW(tmp.c_str());
+        continue;  // try again next start
+      }
+    }
+    if (FILE* f = _wfsopen(listPath.c_str(), L"ab", _SH_DENYNO)) {
+      const std::string u = Utf8(rec);
+      fwrite(u.data(), 1, u.size(), f);
+      fclose(f);
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  if (checked) Log("Webcam files: checked %d, repaired %d", checked, repaired);
 }
 
 }  // namespace ClipWriter

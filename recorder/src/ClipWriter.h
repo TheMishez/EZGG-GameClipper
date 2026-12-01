@@ -20,4 +20,7 @@ bool Trim(const std::wstring& in, const std::wstring& out, double startSec, doub
 bool Concat(const std::wstring& in, const std::wstring& out, const std::vector<std::pair<double, double>>& ranges,
             std::atomic<float>* progress = nullptr, const std::atomic<bool>* cancel = nullptr);
 
+// Webcam files saved before the H.264 header fix: check each *_cam.mp4 in the folder once and repair it in place.
+void RepairOldWebcamFiles(const std::wstring& dir);
+
 }  // namespace ClipWriter

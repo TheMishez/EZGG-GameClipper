@@ -1745,6 +1745,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.127", [
+    "Fixed: webcam recordings couldn't be played back. Your camera recorded fine, but the file's video header didn't match the video, so players and the Studio couldn't show it. New recordings are saved correctly, and webcam files you already have are repaired automatically",
+  ]],
   ["0.1.125", [
     "Camera preview is smoother (about 30 fps) and sharper",
   ]],

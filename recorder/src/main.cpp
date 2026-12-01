@@ -1324,6 +1324,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const DWORD mainThread = GetCurrentThreadId();
   Recorder rec;
   rec.Start();
+  // webcam files saved before the header fix: repair them once, quietly, in the background
+  std::thread([dir = rec.OutDir()] {
+    Sleep(5000);
+    try { ClipWriter::RepairOldWebcamFiles(dir); } catch (...) {}
+  }).detach();
 
   PipeServer pipe;
   pipe.Start([&](const std::string& cmd) -> std::string {
