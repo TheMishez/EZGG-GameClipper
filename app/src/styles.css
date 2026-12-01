@@ -902,3 +902,16 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 .st-micclean { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .st-micclean small { font-size: 11px; line-height: 1.35; }
+
+/* settings: live camera preview */
+.campv-row { align-items: flex-start; }
+.campv-ctl { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.campv { position: relative; width: 320px; aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.campv.off { aspect-ratio: auto; min-height: 44px; }
+.campv-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.campv.off .campv-img, .campv-img:not([src]) { display: none; }
+.campv-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; font-size: 12px; color: var(--dim); }
+.campv-msg:empty { display: none; }
+.campv-badge { position: absolute; left: 8px; bottom: 8px; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.65); color: #fff; }
+.campv-badge:empty { display: none; }
+.campv-badge.rec { color: #ff6b6b; }

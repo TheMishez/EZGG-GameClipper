@@ -59,6 +59,7 @@ class Recorder {
   void FinishManual();
   void Tick();
   std::string Status();
+  std::string CamPreviewJson(const std::wstring& deviceId);  // Settings: what the camera sees right now
   std::string Trim(const std::string& args);
   VodJobParams VodParams(const std::string& vodOrUrl);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
@@ -90,7 +91,7 @@ class Recorder {
   // webcam (optional): its own encoder + replay buffer, saved as <clip>_cam.mp4
   Webcam cam_;
   ReplayBuffer camBuf_;
-  bool camOn_ = false;
+  std::atomic<bool> camOn_{false};
   // streaming: Twitch chat + mic loudness -> live clips; whole session -> best moments afterwards
   TwitchChat chat_;
   std::wstring chatFor_, watchFor_;
@@ -126,7 +127,7 @@ class Recorder {
   AudioTrack extra_[kExtra];
   bool extraOn_[kExtra] = {};
   Cs2Gsi gsi_;
-  bool running_ = false;
+  std::atomic<bool> running_{false};  // (also read by the pipe thread)
   bool hotkeyOn_ = false, markOn_ = false, muteOn_ = false, recordOn_ = false;
   // manual recording (F9)
   MatchWriter recw_;
@@ -1203,6 +1204,28 @@ static void ProcessLoad(double& cpuPct, double& ramMB) {
   ramMB = GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof(pm)) ? pm.PrivateUsage / 1048576.0 : 0;
 }
 
+// A small JPEG of the camera's view for the Settings page (asked for several times a second while it's open).
+// When the webcam is recording it uses those frames; otherwise it opens the camera just for the preview.
+std::string Recorder::CamPreviewJson(const std::wstring& deviceId) {
+  std::vector<uint8_t> f;
+  UINT w = 0, h = 0;
+  std::string name, err;
+  bool recording = false;
+  if (s_.webcam.enabled && running_) {
+    // the replay owns the camera: show its frames (never open the camera a second time, that could stop it recording)
+    recording = true;
+    name = cam_.Name();
+    if (!(camOn_ && cam_.Running() && cam_.Peek(f, w, h)))
+      err = camOn_ ? "" : cam_.Error();  // "" = still starting
+  } else TheCamPreview().Get(deviceId, f, w, h, name, err);
+  const std::string head = "\"name\":\"" + JsonEscape(Wide(name)) + "\",\"recording\":" + (recording ? "true" : "false");
+  if (f.empty()) return "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(err)) + "\"," + head + "}";
+  static std::atomic<int> flip{0};  // two files in turn, so the page never reads one that's half written
+  const std::wstring path = AppDataDir() + L"\\campreview-" + std::to_wstring(flip++ & 1) + L".jpg";
+  if (!CamJpeg(f, w, h, path)) return "{\"ok\":false,\"error\":\"couldn't make the preview picture\"," + head + "}";
+  return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\",\"w\":" + std::to_string(w) + ",\"h\":" + std::to_string(h) + "," + head + "}";
+}
+
 std::string Recorder::Status() {
   std::wstring last;
   {
@@ -1309,6 +1332,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
     if (cmd == "cameras") return ListCamerasJson();
+    if (cmd.rfind("campreview", 0) == 0) return rec.CamPreviewJson(cmd.size() > 11 ? Wide(cmd.substr(11)) : L"");
     if (cmd == "record") {
       const double stuck = double(QpcNow() - g_loopBeat.load()) / 1e7;
       if (stuck > 3) Log("Record asked for, but the main loop has been busy for %.0f s", stuck);

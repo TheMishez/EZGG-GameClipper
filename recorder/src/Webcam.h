@@ -20,6 +20,10 @@ class Webcam {
   com_ptr<IMFMediaType> OutputType() { return enc_.OutputType(); }
   const std::string& Name() const { return name_; }
   const std::string& Error() const { return error_; }
+  const std::wstring& DeviceId() const { return devId_; }
+  // newest frame as NV12 (w x h, tightly packed) for the Settings preview. Asking makes the loop keep copies
+  // for the next 3 s (it doesn't copy frames nobody looks at).
+  bool Peek(std::vector<uint8_t>& nv12, UINT& w, UINT& h);
 
  private:
   void Loop();
@@ -39,4 +43,35 @@ class Webcam {
   std::atomic<bool> running_{false}, loopDone_{true};
   bool abandoned_ = false;  // a stuck camera thread was left behind; the webcam stays off until restart
   std::string name_, error_;
+  std::wstring devId_;
+  std::mutex snapM_;
+  std::vector<uint8_t> snap_;
+  std::atomic<uint64_t> snapUntil_{0};
+  uint64_t snapLast_ = 0;
 };
+
+// Settings preview while the webcam isn't recording: opens the camera just for the preview and lets go of it
+// ~3 s after the page stops asking (and right away when the webcam starts recording).
+class CamPreview {
+ public:
+  ~CamPreview() { Stop(); }
+  // false while it's still starting, or with err set when the camera can't be opened
+  bool Get(const std::wstring& deviceId, std::vector<uint8_t>& nv12, UINT& w, UINT& h, std::string& name, std::string& err);
+  void Stop();
+
+ private:
+  void Loop();
+  std::mutex m_;
+  std::thread th_;
+  std::atomic<bool> run_{false}, done_{true};
+  std::atomic<uint64_t> lastAsk_{0};
+  com_ptr<IMFMediaSource> src_;
+  std::wstring dev_;
+  std::vector<uint8_t> frame_;
+  UINT w_ = 0, h_ = 0;
+  std::string name_, err_;
+};
+CamPreview& TheCamPreview();
+
+// NV12 -> small JPEG (at most maxW wide) for the preview
+bool CamJpeg(const std::vector<uint8_t>& nv12, UINT w, UINT h, const std::wstring& path, UINT maxW = 480);

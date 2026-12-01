@@ -1,5 +1,8 @@
 #include "Webcam.h"
 
+#include <wincodec.h>
+
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 
@@ -60,6 +63,8 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
   for (auto& c : cams)
     if (!deviceId.empty() && AttrString(c.get(), MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK) == deviceId) pick = c.get();
   name_ = Utf8(AttrString(pick, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME));
+  devId_ = AttrString(pick, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
+  TheCamPreview().Stop();  // the Settings preview may be holding this camera: recording comes first
 
   HRESULT hr = pick->ActivateObject(IID_PPV_ARGS(src_.put()));
   if (FAILED(hr)) {
@@ -179,6 +184,14 @@ bool Webcam::Upload(IMFSample* s, ID3D11Texture2D*& out) {
     locked2d ? b2->Unlock2D() : buf->Unlock();
     return false;
   }
+  // someone has the Settings preview open: keep a copy of a frame ~15 times a second
+  const uint64_t now = GetTickCount64();
+  if (now < snapUntil_ && now - snapLast_ >= 66) {
+    snapLast_ = now;
+    std::lock_guard lk(snapM_);
+    snap_.resize(size_t(w_) * h_ * 3 / 2);
+    for (UINT y = 0; y < h_ * 3 / 2; ++y) memcpy(snap_.data() + size_t(y) * w_, src + size_t(y) * pitch, w_);
+  }
 
   D3D11_MAPPED_SUBRESOURCE m{};
   bool ok = SUCCEEDED(ctx_->Map(staging_.get(), 0, D3D11_MAP_WRITE, 0, &m));
@@ -256,4 +269,190 @@ void Webcam::Stop() {
   staging_ = nullptr;
   ctx_ = nullptr;
   dev_ = nullptr;
+}
+
+bool Webcam::Peek(std::vector<uint8_t>& nv12, UINT& w, UINT& h) {
+  snapUntil_ = GetTickCount64() + 3000;
+  std::lock_guard lk(snapM_);
+  if (snap_.empty() || !running_) return false;
+  nv12 = snap_;
+  w = w_;
+  h = h_;
+  return true;
+}
+
+CamPreview& TheCamPreview() {
+  static CamPreview p;
+  return p;
+}
+
+bool CamPreview::Get(const std::wstring& deviceId, std::vector<uint8_t>& nv12, UINT& w, UINT& h, std::string& name, std::string& err) {
+  lastAsk_ = GetTickCount64();
+  if (!run_ || deviceId != dev_) {
+    Stop();
+    std::lock_guard lk(m_);
+    dev_ = deviceId;
+    frame_.clear();
+    err_.clear();
+    name_.clear();
+    run_ = true;
+    done_ = false;
+    th_ = std::thread([this] { Loop(); });
+  }
+  std::lock_guard lk(m_);
+  name = name_;
+  err = err_;
+  if (frame_.empty()) return false;
+  nv12 = frame_;
+  w = w_;
+  h = h_;
+  return true;
+}
+
+void CamPreview::Stop() {
+  run_ = false;
+  if (!th_.joinable()) return;
+  for (int i = 0; i < 150 && !done_; ++i) Sleep(10);
+  if (!done_) {
+    std::lock_guard lk(m_);
+    if (src_) src_->Shutdown();  // a waiting ReadSample gives up
+  }
+  for (int i = 0; i < 300 && !done_; ++i) Sleep(10);
+  if (done_) th_.join();
+  else { Log("Camera preview: the camera didn't let go"); th_.detach(); }
+}
+
+void CamPreview::Loop() {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  auto fail = [&](const char* msg) {
+    std::lock_guard lk(m_);
+    err_ = msg;
+  };
+  com_ptr<IMFSourceReader> reader;
+  auto cams = EnumCameras();
+  if (cams.empty()) fail("No webcam found. Is it plugged in?");
+  else {
+    IMFActivate* pick = cams[0].get();
+    for (auto& c : cams)
+      if (!dev_.empty() && AttrString(c.get(), MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK) == dev_) pick = c.get();
+    {
+      std::lock_guard lk(m_);
+      name_ = Utf8(AttrString(pick, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME));
+    }
+    com_ptr<IMFMediaSource> src;
+    if (FAILED(pick->ActivateObject(IID_PPV_ARGS(src.put()))))
+      fail("Couldn't open the camera. Another app may be using it, or camera access is off in Windows Settings > Privacy > Camera.");
+    else {
+      { std::lock_guard lk(m_); src_ = src; }
+      com_ptr<IMFAttributes> ra;
+      MFCreateAttributes(ra.put(), 1);
+      ra->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+      if (FAILED(MFCreateSourceReaderFromMediaSource(src.get(), ra.get(), reader.put()))) fail("Couldn't read from the camera");
+    }
+  }
+  UINT w = 0, h = 0;
+  if (reader) {
+    com_ptr<IMFMediaType> nt;
+    UINT32 nw = 1280, nh = 720;
+    if (SUCCEEDED(reader->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nt.put())))
+      MFGetAttributeSize(nt.get(), MF_MT_FRAME_SIZE, &nw, &nh);
+    if (!nw || !nh) { nw = 1280; nh = 720; }
+    w = 640;
+    h = UINT(std::lround(640.0 * nh / nw / 2.0)) * 2;
+    com_ptr<IMFMediaType> out;
+    MFCreateMediaType(out.put());
+    out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    MFSetAttributeSize(out.get(), MF_MT_FRAME_SIZE, w, h);
+    if (FAILED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, out.get()))) {
+      fail("The camera's video format isn't supported");
+      reader = nullptr;
+    }
+  }
+  int fails = 0;
+  while (reader && run_ && GetTickCount64() - lastAsk_ < 3000) {
+    DWORD si = 0, flags = 0;
+    LONGLONG ts = 0;
+    com_ptr<IMFSample> smp;
+    const HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &flags, &ts, smp.put());
+    if (FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM))) {
+      if (++fails > 20) { fail("The camera stopped sending video (unplugged, or another app took it)"); break; }
+      Sleep(50);
+      continue;
+    }
+    if (!smp) continue;
+    fails = 0;
+    com_ptr<IMFMediaBuffer> buf;
+    if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
+    BYTE* p = nullptr;
+    LONG pitch = 0;
+    auto b2 = buf.try_as<IMF2DBuffer>();
+    bool l2 = false;
+    DWORD mx = 0, len = 0;
+    if (b2 && SUCCEEDED(b2->Lock2D(&p, &pitch))) l2 = true;
+    else if (SUCCEEDED(buf->Lock(&p, &mx, &len))) pitch = LONG(w);
+    else continue;
+    if (pitch >= LONG(w)) {
+      std::lock_guard lk(m_);
+      frame_.resize(size_t(w) * h * 3 / 2);
+      for (UINT y = 0; y < h * 3 / 2; ++y) memcpy(frame_.data() + size_t(y) * w, p + size_t(y) * pitch, w);
+      w_ = w;
+      h_ = h;
+    }
+    l2 ? b2->Unlock2D() : buf->Unlock();
+  }
+  reader = nullptr;
+  {
+    std::lock_guard lk(m_);
+    if (src_) src_->Shutdown();
+    src_ = nullptr;
+  }
+  run_ = false;
+  done_ = true;
+  CoUninitialize();
+}
+
+bool CamJpeg(const std::vector<uint8_t>& nv12, UINT w, UINT h, const std::wstring& path, UINT maxW) {
+  if (nv12.size() < size_t(w) * h * 3 / 2 || !w || !h) return false;
+  const double k = std::min(1.0, double(maxW) / w);
+  const UINT tw = std::max(2u, UINT(w * k)), th = std::max(2u, UINT(h * k));
+  std::vector<uint8_t> px(size_t(tw) * th * 4);
+  const uint8_t* Y = nv12.data();
+  const uint8_t* UV = Y + size_t(w) * h;
+  for (UINT y = 0; y < th; ++y) {
+    const UINT sy = std::min(h - 1, UINT(y / k));
+    for (UINT x = 0; x < tw; ++x) {
+      const UINT sx = std::min(w - 1, UINT(x / k));
+      const int c = Y[size_t(sy) * w + sx] - 16;
+      const uint8_t* uv = UV + size_t(sy / 2) * w + (sx & ~1u);
+      const int d = uv[0] - 128, e = uv[1] - 128;
+      auto cl = [](int v) { return uint8_t(std::clamp(v, 0, 255)); };
+      uint8_t* o = &px[(size_t(y) * tw + x) * 4];
+      o[0] = cl((298 * c + 516 * d + 128) >> 8);            // B
+      o[1] = cl((298 * c - 100 * d - 208 * e + 128) >> 8);  // G
+      o[2] = cl((298 * c + 409 * e + 128) >> 8);            // R
+      o[3] = 255;
+    }
+  }
+  com_ptr<IWICImagingFactory> f;
+  com_ptr<IWICBitmap> bmp;
+  com_ptr<IWICStream> st;
+  com_ptr<IWICBitmapEncoder> enc;
+  com_ptr<IWICBitmapFrameEncode> fr;
+  com_ptr<IPropertyBag2> props;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put())))) return false;
+  if (FAILED(f->CreateBitmapFromMemory(tw, th, GUID_WICPixelFormat32bppBGR, tw * 4, UINT(px.size()), px.data(), bmp.put()))) return false;
+  const std::wstring tmp = path + L".tmp";
+  if (FAILED(f->CreateStream(st.put())) || FAILED(st->InitializeFromFilename(tmp.c_str(), GENERIC_WRITE))) return false;
+  bool ok = SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, enc.put())) &&
+            SUCCEEDED(enc->Initialize(st.get(), WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(enc->CreateNewFrame(fr.put(), props.put())) && SUCCEEDED(fr->Initialize(props.get())) &&
+            SUCCEEDED(fr->SetSize(tw, th)) && SUCCEEDED(fr->WriteSource(bmp.get(), nullptr)) && SUCCEEDED(fr->Commit()) &&
+            SUCCEEDED(enc->Commit());
+  fr = nullptr;
+  enc = nullptr;
+  st = nullptr;
+  if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+  else DeleteFileW(tmp.c_str());
+  return ok;
 }

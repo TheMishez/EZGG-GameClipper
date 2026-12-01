@@ -278,6 +278,7 @@ const PAGES = [
           : status?.webcam ? `✓ Recording ${status.webcamName || "your webcam"} while the replay is on.`
           : "Starts with the replay, so the camera light is on only while it records." },
         { type: "custom", render: cameraPicker, show: () => get("webcam.enabled") },
+        { type: "custom", render: cameraPreview },
         { k: "webcam.height", type: "seg", label: "Webcam quality", desc: "720p looks sharp as a corner overlay.", show: () => get("webcam.enabled"),
           options: [[480, "480p"], [720, "720p"], [1080, "1080p"]] },
         { k: "webcam.fps", type: "seg", label: "Webcam frame rate", show: () => get("webcam.enabled"),
@@ -795,6 +796,56 @@ function cameraPicker() {
     h("div", { class: "lbl" }, h("b", {}, "Camera"),
       h("span", { class: "desc" }, "If another app (Discord, OBS) is using the camera, some webcams can't be shared. Windows Settings › Privacy › Camera must allow desktop apps.")),
     h("div", { class: "ctl" }, sel));
+}
+
+// live view of the camera, to check it works and is framed right. With the webcam on it shows the frames being
+// recorded; with it off, the camera is only opened while you press "Show camera".
+function cameraPreview() {
+  const img = h("img", { class: "campv-img", alt: "" });
+  const msg = h("div", { class: "campv-msg" });
+  const badge = h("span", { class: "campv-badge" });
+  const box = h("div", { class: "campv" }, img, msg, badge);
+  let on = !!get("webcam.enabled"), timer = null, busy = false, seq = 0, got = false;
+  const btn = h("button", { class: "btn ghost small" });
+  const paint = () => {
+    btn.textContent = on ? "Hide camera" : "📷 Show camera";
+    box.classList.toggle("off", !on);
+    if (!on) { msg.textContent = get("webcam.enabled") ? "Preview hidden." : "Check your camera before turning recording on."; badge.textContent = ""; img.removeAttribute("src"); got = false; }
+  };
+  const stop = () => { clearInterval(timer); timer = null; };
+  const tick = async () => {
+    if (!box.isConnected) return stop();
+    if (busy || !on) return;
+    busy = true;
+    try {
+      const r = await rec("campreview\t" + (get("webcam.device") || ""));
+      if (!on) return;
+      if (r.ok) {
+        const next = new Image();  // swap only once the new picture is ready, so it never flickers
+        next.src = convertFileSrc(r.file) + "?n=" + ++seq;
+        await next.decode().catch(() => {});
+        if (!on) return;
+        img.src = next.src;
+        got = true;
+        msg.textContent = "";
+        badge.textContent = (r.recording ? "● Recording · " : "Preview · ") + (r.name || "camera");
+        badge.classList.toggle("rec", !!r.recording);
+      } else if (!got || r.error) {
+        msg.textContent = r.error || "Starting the camera…";
+        if (r.error) { img.removeAttribute("src"); got = false; badge.textContent = ""; }
+      }
+    } catch {
+      msg.textContent = "Can't reach the recorder. Is the clipper running?";
+    } finally { busy = false; }
+  };
+  const start = () => { stop(); msg.textContent = "Starting the camera…"; tick(); timer = setInterval(tick, 110); };
+  btn.onclick = () => { on = !on; paint(); on ? start() : stop(); };
+  paint();
+  if (on) start();
+  return h("div", { class: "row campv-row" },
+    h("div", { class: "lbl" }, h("b", {}, "Camera preview"),
+      h("span", { class: "desc" }, "What your camera sees right now, so you can check it works and is framed right. Black or frozen? Another app may be using the camera.")),
+    h("div", { class: "ctl campv-ctl" }, box, btn));
 }
 
 function cs2Events() {
@@ -1693,6 +1744,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.124", [
+    "📷 Camera preview in Settings → Recording → Webcam: see what your camera sees to check it works and is framed right",
+  ]],
   ["0.1.122", [
     "🎙 Mic noise removal (Studio → Mixer): removes fan noise, PC hum, buzz and hiss from your mic, and quiets keyboard and mouse clicks between words. Light, Normal or Strong",
   ]],
