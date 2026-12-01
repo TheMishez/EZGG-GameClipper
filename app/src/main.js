@@ -1745,6 +1745,10 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.134", [
+    "Studio timeline: empty tracks are slim so the busy ones get the room, and track names are easier to read",
+    "Clips show readable names like “Inferno · 2K · 08:37” (hover for the full file name)",
+  ]],
   ["0.1.133", [
     "Studio: a Find a setting box above the settings panel. Type blur, speed, shadow… and only the panels with it show, opened. ▴ Fold all closes everything",
     "Studio: tidier toolbar. Templates and Shortcuts are in the ⋯ menu, and the edit buttons are compact icons (hover for names)",

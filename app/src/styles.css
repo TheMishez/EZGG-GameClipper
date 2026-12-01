@@ -946,3 +946,10 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-more i { font-style: normal; width: 20px; text-align: center; }
 .st-more span { display: flex; flex-direction: column; }
 .st-more b { font-size: 13px; font-weight: 600; } .st-more small { font-size: 11px; color: var(--muted); }
+
+/* timeline tidy-up */
+.st-lname { display: flex; align-items: baseline; gap: 6px; font-weight: 600; }
+.st-lname i { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .04em; color: var(--dim, #777); min-width: 18px; }
+.st-track.st-trk-empty { height: 26px !important; }
+.st-track.st-trk-empty .st-lbl { font-size: 11px; opacity: .7; }
+.st-track.st-trk-empty .st-lname { font-weight: 500; }

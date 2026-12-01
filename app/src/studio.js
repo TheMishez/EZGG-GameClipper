@@ -328,7 +328,7 @@ function stRenderBin() {
       if (c.thumb) { img.src = convertFileSrc(c.thumb); img.classList.remove("ph"); } else queueThumb(c, img);
       list.append(h("div", { class: "st-bitem", draggable: true, title: "Drag onto the timeline, or press +",
         ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ src: c.path, name: c.name })); e.dataTransfer.effectAllowed = "copy"; } },
-        img, h("span", {}, c.name),
+        img, h("span", { title: c.name }, stNiceName(c.name)),
         h("button", { class: "st-add ghost", title: "Picture-in-picture on V2 at the playhead", onclick: () => stAddOverlay(c.path, c.name, "video", 2, stUi.t) }, "⧉"),
         h("button", { class: "st-add", title: "Add to the end", onclick: () => stAddClip(c.path, c.name) }, "+")));
     }
@@ -580,6 +580,18 @@ function stPanelActive(title, it, kind) {
   }
   return false;
 }
+// "EZClip_2026-12-01_08-37-26_CS2_inferno_2K" -> "Inferno · 2K · 08:37" (the full name stays in the tooltip)
+function stNiceName(name) {
+  const m = String(name || "").replace(/\.mp4$/i, "").match(/^EZ(?:Clip|Rec)_(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-\d\d(?:_([A-Za-z0-9]+)_(.+))?$/);
+  if (!m) return name;
+  const time = `${m[4]}:${m[5]}`;
+  if (!m[7]) return `Clip · ${Number(m[2])}/${Number(m[3])} ${time}`;
+  const parts = m[7].split("_");
+  const tags = parts.filter((x) => /^(\d+K|mvp|ace|clutch|death|plant|defuse|win)$/i.test(x));
+  const map = parts.filter((x) => !tags.includes(x)).join(" ").replace(/^(de|cs|ar|gd) /i, "");
+  const cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
+  return [cap(map || m[6]), ...tags.map((t) => (/^\d+k$/i.test(t) ? t.toUpperCase() : t === t.toLowerCase() ? t.toUpperCase() : t)), time].join(" · ");
+}
 // small drop-down for less-used commands: items = [icon, label, hint, fn]
 function stMoreMenu(anchor, items) {
   document.querySelector(".st-more")?.remove();
@@ -634,7 +646,7 @@ function stInspSearch(box, panels, kind) {
     }
     none.style.display = q && !shown ? "" : "none";
   };
-  const inp = h("input", { type: "search", placeholder: "Find a setting…  (blur, speed, shadow…)", value: stUi.inspQ || "",
+  const inp = h("input", { type: "search", placeholder: "Find a setting…", value: stUi.inspQ || "",
     oninput: (e) => { stUi.inspQ = e.target.value; apply(e.target.value); }, onkeydown: (e) => e.stopPropagation() });
   const none = h("p", { class: "muted small st-isnone", style: "display:none" }, "No setting here matches that. Try another word, or select something else.");
   const bar = h("div", { class: "st-isearch" }, inp,
@@ -743,7 +755,7 @@ function stRenderInspectorInner() {
     c.ramp ??= [];
     const ramped = c.ramp.length > 0;
     box.append(
-      panel("Clip · " + c.name,
+      panel("Clip · " + stNiceName(c.name),
         h("div", { class: "st-kv" }, h("span", {}, "In"), h("b", {}, fmtT(c.in)), h("span", {}, "Out"), h("b", {}, fmtT(c.out)), h("span", {}, "Length"), h("b", {}, fmtT(cOut(c)))),
         h("div", { class: "st-row" },
           h("button", { class: "btn ghost small", title: "Cut off everything before the playhead", onclick: () => stTrimToPlayhead(c, "start") }, "✂ Cut the start"),
@@ -1855,11 +1867,15 @@ function stDrawTimeline() {
   for (const m of st.markers) ruler.append(h("div", { class: "st-marker", "data-marker": m.id, title: (m.label || "Marker") + " · double-click to rename or delete", style: `left:${ST_HEAD + m.t * pps}px` }, h("span", {}, m.label || "")));
   inner.append(ruler);
 
-  const header = (label, bus) => h("div", { class: "st-lbl" }, h("span", {}, label),
+  const header = (label, bus) => h("div", { class: "st-lbl" }, (() => {
+      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);  // "A1 Game" -> small "A1" + "Game"
+      return m ? h("span", { class: "st-lname" }, h("i", {}, m[1].replace(/\s+/g, "")), m[2].trim()) : h("span", {}, label);
+    })(),
     bus ? h("span", { class: "st-lblbtns" },
       h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M"),
       h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S")) : null);
-  const track = (kind, label, kids, bus, extra = "") => h("div", { class: `st-track k-${kind} ${extra}`, "data-kind": kind }, header(label, bus), ...kids);
+  // tracks with nothing on them are drawn slim, so the busy ones get the room
+  const track = (kind, label, kids, bus, extra = "") => h("div", { class: `st-track k-${kind} ${extra}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind }, header(label, bus), ...kids);
   const isSel = (kind, id) => stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"));
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
@@ -1912,7 +1928,7 @@ function stDrawTimeline() {
   st.clips.forEach((c, i) => {
     const ramp = c.ramp?.length > 0;
     const info = [fmtT(L.dur[i]), ramp ? "ramp" : c.speed !== 1 ? `${c.speed}×` : "", c.mute ? "muted" : "", c.zoom > 1 ? `zoom ${c.zoom.toFixed(1)}×` : ""].filter(Boolean).join(" · ");
-    const b = block("clip", c, L.start[i], L.dur[i], h("div", { class: "st-bbody" }, h("span", {}, c.name), h("small", {}, info)), ramp || c.speed !== 1 ? "speed" : "");
+    const b = block("clip", c, L.start[i], L.dur[i], h("div", { class: "st-bbody", title: c.name }, h("span", {}, stNiceName(c.name)), h("small", {}, info)), ramp || c.speed !== 1 ? "speed" : "");
     const th = stUi.thumbs.get(c.src);
     if (th) b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.55),rgba(20,20,24,.55)),url("${th}")`;
     else stThumb(c.src);
