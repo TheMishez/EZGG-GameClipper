@@ -683,6 +683,7 @@ function stRenderInspectorInner() {
         h("span", { class: "muted small" }, "Sound when slowed / sped up"),
         stSegBtns([["tape", "Slow-mo sound"], ["stretch", "Keep pitch"], ["mute", "Mute"]], c.slowAudio || "tape", (v) => (c.slowAudio = v)),
         h("p", { class: "muted small" }, (c.slowAudio || "tape") === "tape" ? "Slower and deeper, like movie slow-mo." : c.slowAudio === "stretch" ? "Same voices and pitch, just stretched." : "Silent while the speed is changed.")),
+      c.freeze > 0 ? null : stSmoothPanel(c),
       ...(c.freeze > 0 ? [] : [stSectionPanel(c)]),
       panel("Fades",
         stSlider("Fade in", 0, 3, 0.05, () => c.fadeIn, (v) => (c.fadeIn = v), (v) => v.toFixed(2) + "s"),
@@ -2022,13 +2023,26 @@ function stSpeedSection(c, speed, len, smooth) {
 }
 // Speed section (or a sped-up / slowed clip) back to normal speed, joined back up with the footage around it
 const stSpedUp = (c) => !!c && !c.freeze && ((c.speed || 1) !== 1 || c.ramp?.length > 0);
+// smooth slow-mo (made-up in-between frames) and real motion blur: both happen in the export
+const ST_SHUTTERS = [[0, "Off"], [0.25, "Light"], [0.5, "Film"], [1, "Heavy"]];
+function stSmoothPanel(c) {
+  const all = (fn) => { stPush(); for (const x of st.clips) if (!x.freeze) fn(x); stChanged(true); toast("Done for every clip", 1800); };
+  return panel("Smoothness",
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: c.smooth !== false, onchange: (e) => { stPush(); c.smooth = e.target.checked; stChanged(true); } }),
+      h("span", {}, "Smooth slow-mo")),
+    h("p", { class: "muted small" }, "Makes the in-between frames when the clip is slowed down, so slow-mo glides instead of stuttering. Shows in the export (the preview stays choppy)."),
+    h("span", { class: "muted small" }, "Motion blur"),
+    stSegBtns(ST_SHUTTERS, ST_SHUTTERS.reduce((b, [v]) => (Math.abs(v - (c.shutter || 0)) < Math.abs(b - (c.shutter || 0)) ? v : b), 0), (v) => (c.shutter = v)),
+    h("p", { class: "muted small" }, "Smears fast flicks and sped-up parts along the movement, like a real camera. Film looks natural; Heavy for big speed-ups. Shows in the export."),
+    h("button", { class: "btn ghost small", onclick: () => all((x) => { x.smooth = c.smooth !== false; x.shutter = c.shutter || 0; }) }, "Use these on every clip"));
+}
 function stRemoveSpeed(c) {
   let k = st.clips.indexOf(c);
   if (k < 0) return;
   stPush();
   c.speed = 1; c.ramp = []; delete c.speedSec;
   const plain = (x) => x && !x.freeze && !x.reverse && (x.speed || 1) === 1 && !(x.ramp?.length);
-  const same = (p, q) => ["fx", "color", "zoom", "panX", "panY", "bright", "contrast", "sat", "vol", "mute", "slowAudio"].every((key) => JSON.stringify(p[key]) === JSON.stringify(q[key]));
+  const same = (p, q) => ["fx", "color", "zoom", "panX", "panY", "bright", "contrast", "sat", "vol", "mute", "slowAudio", "smooth", "shutter"].every((key) => JSON.stringify(p[key]) === JSON.stringify(q[key]));
   const joins = (p, q) => plain(p) && plain(q) && p.src === q.src && Math.abs(p.out - q.in) < 0.02 && !p.tr && same(p, q);
   const merge = (p, q) => { p.out = q.out; p.fadeOut = q.fadeOut; p.tr = q.tr; st.clips.splice(st.clips.indexOf(q), 1); };
   if (joins(st.clips[k - 1], c)) { merge(st.clips[k - 1], c); k--; }
@@ -2756,6 +2770,7 @@ function stBuildSpec(fileName, presetKey) {
       color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,
         splitShadows: c.color.splitSh, splitHighlights: c.color.splitHi, splitAmount: c.color.splitAmt },
       freeze: c.freeze > 0 ? c.freeze : undefined, reverse: c.reverse ? true : undefined,
+      smooth: c.smooth !== false, shutter: c.shutter > 0 ? c.shutter : undefined,
       fx: c.fx, kills: (c.fx.flash || c.fx.punch) ? stKills(c) : undefined,
       transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
@@ -3445,7 +3460,7 @@ function stColorPanel(c) {
 // effects come in four groups so the list stays short
 const ST_FX_GROUPS = {
   Look: [["Blur", "blur"], ["Sharpen", "sharpen"], ["Glow", "glow"], ["Vignette", "vignette"], ["Color pop", "colorPop"]],
-  Motion: [["Shake", "shake"], ["Motion blur", "motionBlur"], ["Zoom blur", "zoomBlur"]],
+  Motion: [["Shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
   Stylize: [["RGB split", "chroma"], ["Glitch", "glitch"], ["Pixelate", "pixelate"], ["Posterize", "posterize"]],
   Retro: [["Film grain", "grain"], ["VHS / CRT", "vhs"], ["Cinema bars", "letterbox"]],
 };
@@ -4045,7 +4060,7 @@ function stEffClip(c, t) {
 // what this region does, at a glance (each one jumps to its slider)
 function stFxrSummary(r) {
   const names = { zoom: "Zoom", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
-    letterbox: "Cinema bars", pixelate: "Pixelate", posterize: "Posterize", motionBlur: "Motion blur", zoomBlur: "Zoom blur", glitch: "Glitch", vhs: "VHS", colorPop: "Color pop",
+    letterbox: "Cinema bars", pixelate: "Pixelate", posterize: "Posterize", motionBlur: "Ghost trail", zoomBlur: "Zoom blur", glitch: "Glitch", vhs: "VHS", colorPop: "Color pop",
     exposure: "Exposure", temp: "Temp", tint: "Tint", hi: "Highlights", sh: "Shadows", vib: "Vibrance", contrast: "Contrast", sat: "Saturation", splitAmt: "Split tone" };
   const on = Object.entries(names).filter(([k]) => (k === "zoom" || k === "contrast" || k === "sat") ? (r[k] ?? 1) !== 1 : !!r[k])
     .map(([k, n]) => [n, k === "zoom" ? r[k].toFixed(2) + "×" : (k === "contrast" || k === "sat") ? Math.round(r[k] * 100) + "%" : k === "exposure" ? (r[k] > 0 ? "+" : "") + r[k].toFixed(1) : Math.round(r[k] * 100)]);

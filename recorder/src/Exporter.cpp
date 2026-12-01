@@ -1,4 +1,5 @@
 #include <shlobj.h>
+#include "Motion.h"
 #include "Exporter.h"
 
 #include <propvarutil.h>
@@ -120,13 +121,15 @@ struct Segment {
   int mirror = 0;          // 0 off, 1 flip left-right, 2 flip upside-down, 3 symmetric
   double freeze = 0;       // > 0: hold the first frame for this many seconds
   bool reverse = false;    // play backwards
+  bool smooth = false;     // smooth slow-mo: make in-between frames where the clip is slowed down
+  double shutter = 0;      // real motion blur along the movement (0 off, 0.5 = film camera, 1 = heavy)
   bool flash = false, punch = false;
   std::vector<double> kills;  // source seconds of kills (for flash / punch)
   bool FxPlain() const {
     return exposure == 0 && temp == 0 && tint == 0 && hi == 0 && sh == 0 && vib == 0 && splitAmt == 0 && blur == 0 &&
            sharpen == 0 && vignette == 0 && shake == 0 && glow == 0 && chroma == 0 && grain == 0 && letterbox == 0 &&
            pixelate == 0 && posterize == 0 && mblur == 0 && glitch == 0 && zblur == 0 && vhs == 0 && pop == 0 &&
-           mirror == 0 && freeze == 0 && !reverse && !flash && !punch;
+           mirror == 0 && freeze == 0 && !reverse && !flash && !punch && shutter == 0;
   }
   std::vector<std::pair<double, double>> ramp;  // speed keyframes: (source seconds, speed)
   std::string slowAudio = "tape";  // sound where speed != 1: tape (slowed, deeper) | stretch (keeps pitch) | mute
@@ -319,6 +322,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.speed = std::clamp(Num(so, L"speed", 1), 0.25, 4.0);
       g.freeze = std::clamp(Num(so, L"freeze", 0), 0.0, 30.0);
       g.reverse = so.HasKey(L"reverse") && so.GetNamedValue(L"reverse").ValueType() == JsonValueType::Boolean && so.GetNamedBoolean(L"reverse");
+      g.smooth = so.HasKey(L"smooth") && so.GetNamedValue(L"smooth").ValueType() == JsonValueType::Boolean && so.GetNamedBoolean(L"smooth");
+      g.shutter = std::clamp(Num(so, L"shutter", 0), 0.0, 1.0);
       {
         const std::string sa = Utf8(Str(so, L"slowAudio"));
         if (sa == "mute" || sa == "stretch" || sa == "tape") g.slowAudio = sa;
@@ -2446,6 +2451,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     RECT crop{}, dst{};
     Painter::GradeLut lut;
     std::vector<uint8_t> mbPrev;                // motion blur trail
+    motion::Flow flow;                          // movement between the two decoded frames around now
+    LONGLONG flowTs = -1;
+    std::vector<uint8_t> moA, moB;              // smooth slow-mo / real motion blur output
     std::vector<std::vector<float>> revPcm;     // reversed clips: their audio (48 kHz stereo), read backwards
   };
   std::vector<Track> tr(s.segs.size());
@@ -2873,6 +2881,49 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (b2 && SUCCEEDED(b2->Lock2D(&scan0, &pitch))) locked2d = true;
       else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(T.v->w * 4); }
       else return false;
+      // smooth slow-mo and real motion blur both need the movement to the next decoded frame
+      const double v = T.map.V(src), outStep = v / ofps;  // source seconds per output frame
+      const double gap = (T.v->nxtTs - T.v->curTs) / 1e7;
+      if ((T.g->smooth || T.g->shutter > 0) && T.v->nxt && T.v->curTs >= 0 && gap > 0.001 && gap < 0.25 && pitch > 0) {
+        const double frac = (src * 1e7 - T.v->curTs) / (T.v->nxtTs - T.v->curTs);
+        const bool between = T.g->smooth && outStep < gap * 0.95 && frac > 0.03 && frac < 0.97;
+        const double blurScale = T.g->shutter * std::max(1.0, outStep / gap);  // sped-up clips skip frames: longer smear
+        com_ptr<IMFMediaBuffer> nbuf;
+        com_ptr<IMF2DBuffer> nb2;
+        BYTE* n0 = nullptr;
+        LONG npitch = 0;
+        bool nl2 = false, nlocked = false;
+        if ((between || blurScale > 0) && SUCCEEDED(T.v->nxt->ConvertToContiguousBuffer(nbuf.put()))) {
+          nb2 = nbuf.try_as<IMF2DBuffer>();
+          BYTE* nraw = nullptr;
+          if (nb2 && SUCCEEDED(nb2->Lock2D(&n0, &npitch))) nlocked = nl2 = true;
+          else if (SUCCEEDED(nbuf->Lock(&nraw, nullptr, nullptr))) { n0 = nraw; npitch = LONG(T.v->w * 4); nlocked = true; }
+        }
+        if (nlocked && npitch > 0) {
+          const int W = int(T.v->w), H = int(T.v->h);
+          const motion::Par par = [](int n, const std::function<void(int, int)>& f) { ParRows(n, f); };
+          if (T.flowTs != T.v->curTs) {  // once per pair of frames (slow-mo reuses it for several output frames)
+            motion::Estimate(scan0, pitch, n0, npitch, W, H, T.flow, par);
+            T.flowTs = T.v->curTs;
+          }
+          const size_t sz = size_t(W) * H * 4;
+          BYTE* img = scan0;
+          LONG ip = pitch;
+          if (between) {
+            T.moA.resize(sz);
+            motion::Between(scan0, pitch, n0, npitch, W, H, T.flow, frac, T.moA.data(), W * 4, par);
+            img = T.moA.data(); ip = W * 4;
+          }
+          if (blurScale > 0 && T.flow.maxLen * blurScale > 1.5) {
+            T.moB.resize(sz);
+            motion::Blur(img, ip, W, H, T.flow, blurScale, T.moB.data(), W * 4, par);
+            img = T.moB.data(); ip = W * 4;
+          }
+          scan0 = img;  // (the decoder's buffer is still unlocked below as usual)
+          pitch = ip;
+        }
+        if (nlocked) { if (nl2) nb2->Unlock2D(); else nbuf->Unlock(); }
+      }
     }
     // effect regions (A -> B) on top of the clip's own settings, eased in / out
     Segment Gm;
