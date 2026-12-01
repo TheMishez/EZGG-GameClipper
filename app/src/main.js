@@ -1745,6 +1745,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.137", [
+    "New Studio layout for Shorts / TikTok / Reels: Face cam on top (vertical). Your webcam goes across the top and the gameplay fills the rest below, centred on your crosshair. Set the cam height in the Project panel",
+  ]],
   ["0.1.136", [
     "The ⌨ Inputs overlay can be moved: drag it anywhere on the video, scroll over it to make it bigger or smaller, double-click to put it back. Exports use the same spot",
   ]],

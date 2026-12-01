@@ -231,8 +231,8 @@ function renderStudio(view) {
       h("span", { class: "muted small", id: "stSaved" }),
       h("span", { class: "spacer" }),
       h("div", { class: "seg", id: "stCanvas" }, Object.keys(ST_CANVAS).map((k) => h("button", { "data-v": k, class: st.canvas === k ? "on" : "", onclick: () => { stPush(); st.canvas = k; stMark(); stLayout(); stChanged(); } }, k))),
-      h("select", { id: "stFill", title: "How clips fill the frame", onchange: (e) => { stPush(); st.fill = e.target.value; stLayout(); stChanged(); } },
-        [["crop", "Fill (crop)"], ["blur", "Fit + blurred background"], ["fit", "Fit (black bars)"], ["split", "Full view + aim zoom (vertical)"]].map(([v, l]) => h("option", { value: v, selected: st.fill === v }, l))),
+      h("select", { id: "stFill", title: "How clips fill the frame", onchange: (e) => { stPush(); st.fill = e.target.value; if (st.fill === "camtop") stCamTop(); stLayout(); stChanged(true); } },
+        [["crop", "Fill (crop)"], ["blur", "Fit + blurred background"], ["fit", "Fit (black bars)"], ["split", "Full view + aim zoom (vertical)"], ["camtop", "Face cam on top (vertical)"]].map(([v, l]) => h("option", { value: v, selected: st.fill === v }, l))),
       h("button", { class: "btn", onclick: stExportDialog }, "⬆ Export")),
     h("div", { class: "st-mid" },
       h("div", { class: "st-bin", id: "stBin" }),
@@ -454,6 +454,7 @@ async function stAttachWebcams() {
       vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
     added++;
   }
+  if (added && st.fill === "camtop") stPlaceCamTop();
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
 async function stAddMusic(src, name, at, track = "music") {
@@ -580,6 +581,24 @@ function stPanelActive(title, it, kind) {
   }
   return false;
 }
+// Shorts layout: 9:16, face cam across the top band, gameplay below (cropped around the crosshair)
+function stCamTop() {
+  if (st.canvas !== "9:16") { st.canvas = "9:16"; stMark?.(); }
+  const cams = st.overlays.filter((o) => o.webcamOf || /webcam/i.test(o.name || ""));
+  if (cams.length && st.camBand == null) st.camBand = clamp((cams[0].aspect || 0.5625) * 9 / 16, 0.2, 0.5);  // the cam's own height at full width
+  st.camBand ??= 0.32;
+  stPlaceCamTop();
+  if (!cams.length) toast("No webcam on these clips yet, so the top stays dark. Turn on Settings → Recording → Webcam, or drop any video or image up there.", 6000);
+}
+function stPlaceCamTop() {
+  const band = st.camBand ?? 0.32;
+  for (const o of st.overlays) {
+    if (!(o.webcamOf || /webcam/i.test(o.name || ""))) continue;
+    const natural = (o.aspect || 0.5625) * 9 / 16;   // height (share of the frame) at full width
+    o.w = Math.max(1, band / natural);                  // fill the band (sides cropped if it's taller)
+    o.x = 0.5; o.y = band / 2; o.radius = 0; o.borderW = 0; o.opacity = 1; delete o.kf;
+  }
+}
 // "EZClip_2026-12-01_08-37-26_CS2_inferno_2K" -> "Inferno · 2K · 08:37" (the full name stays in the tooltip)
 function stNiceName(name) {
   const m = String(name || "").replace(/\.mp4$/i, "").match(/^EZ(?:Clip|Rec)_(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-\d\d(?:_([A-Za-z0-9]+)_(.+))?$/);
@@ -671,6 +690,7 @@ function stRenderInspectorInner() {
   if (!it) {
     box.append(panel("Project",
       h("p", { class: "muted small" }, `${st.clips.length} clip(s) · ${fmtT(stTotal())} long`),
+      st.fill === "camtop" ? stSlider("Face cam height", 0.2, 0.5, 0.01, () => st.camBand ?? 0.32, (v) => { st.camBand = v; stPlaceCamTop(); }, (v) => Math.round(v * 100) + "%") : null,
       h("p", { class: "muted small" }, "Click anything on the timeline to edit it. Space plays, S splits, T adds a transition at the nearest cut, Del deletes, Ctrl+Z undoes, ← → step a frame (Shift = 1 s), + − zoom.")),
     stMixerPanel(),
     panel("Start & end",
@@ -869,7 +889,8 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   const stage = $("#stStage"), v = slot.v, box = slot.box;
   const W = v.videoWidth || 1920, H = v.videoHeight || 1080, ar = stCanvasAr();
   let cw = W, ch = H;
-  if (st.fill === "crop") { if (W / H > ar) cw = H * ar; else ch = W / ar; }
+  const band = st.fill === "camtop" ? (st.camBand ?? 0.32) : 0;
+  if (st.fill === "crop" || band) { const a2 = ar / (1 - band); if (W / H > a2) cw = H * a2; else ch = W / a2; }
   const srcT = v.currentTime || c.in, zm = kfAt(c, "zoom", srcT);
   cw /= zm; ch /= zm;
   let cx = (W - cw) * kfAt(c, "panX", srcT), cy = (H - ch) * kfAt(c, "panY", srcT);
@@ -895,7 +916,8 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
     if (v.readyState >= 2) try { zc.getContext("2d").drawImage(v, zl, zt, zw, zh, 0, 0, zc.width, zc.height); } catch {}
   } else {
     zc.classList.add("hidden");
-    if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
+    if (band) { dy = SH * band; dh = SH - dy; }  // game below the face cam
+    else if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
   }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
@@ -3014,7 +3036,7 @@ function stBuildSpec(fileName, presetKey) {
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...(() => { const e = { ...ST_OVFX0, ...o }; return { rot: e.rot, spin: e.spin, flipH: e.flipH, flipV: e.flipV, blur: e.blur, bright: e.bright, contrast: e.contrast, sat: e.sat,
         glow: e.glow, glowColor: e.glowColor, shadowOpacity: e.shadowOpacity, shadowBlur: e.shadowBlur, shadowX: e.shadowX, shadowY: e.shadowY, shadowColor: e.shadowColor, anim: e.anim, animDur: e.animDur }; })() })),
-    width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas,
+    width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),

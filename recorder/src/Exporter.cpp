@@ -222,7 +222,8 @@ struct Spec {
   bool inputs = false; // burn the input overlay (keys + mouse) into the video
   double inputsX = 0.015, inputsY = 0.027, inputsScale = 1;  // its bottom-left corner (share of the frame) and size
   int width = 0, height = 0;   // exact canvas (Studio); 0 = derive from aspect + size
-  std::string fill = "crop";   // crop | fit | blur  (how the source fills the canvas)
+  std::string fill = "crop";   // crop | fit | blur | split | camtop  (how the source fills the canvas)
+  double camBand = 0.32;       // camtop: share of the height kept for the face cam at the top
   std::vector<Title> titles;
   std::vector<AudioItem> audio;
   double fadeStart = 0, fadeEnd = 0;  // whole-video fade from / to black (video + all audio)
@@ -424,7 +425,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.height = std::clamp((int)Num(o, L"height", 0), 0, 7680) & ~1;
   if (s.width < 64 || s.height < 64) s.width = s.height = 0;
   s.fill = Utf8(Str(o, L"fill"));
-  if (s.fill != "fit" && s.fill != "blur" && s.fill != "split") s.fill = "crop";
+  if (s.fill != "fit" && s.fill != "blur" && s.fill != "split" && s.fill != "camtop") s.fill = "crop";
+  s.camBand = std::clamp(Num(o, L"camBand", 0.32), 0.1, 0.7);
   auto hexColor = [](const std::wstring& h) -> COLORREF {
     if (h.size() != 7 || h[0] != L'#') return RGB(255, 255, 255);
     const unsigned v = std::wcstoul(h.c_str() + 1, nullptr, 16);
@@ -2416,12 +2418,14 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
                           : s.aspect == "1:1"  ? 1.0
                                                : double(W) / H;
   // ---- crop rect per segment (zoom / pan); montage clips are scaled to the canvas ----
-  const bool cropFill = s.fill == "crop";  // split / fit / blur start from the whole picture
+  const bool camTop = s.fill == "camtop";  // Shorts layout: face cam (an overlay) on top, game cropped below
+  const bool cropFill = s.fill == "crop" || camTop;  // split / fit / blur start from the whole picture
+  const double fillAr = camTop ? targetAr / (1 - s.camBand) : targetAr;
   auto cropFor = [&](UINT32 w, UINT32 h, const Segment* g = nullptr) {
     int cw = int(w), ch = int(h);
     if (cropFill) {
-      if (double(w) / h > targetAr) cw = int(std::lround(h * targetAr)) & ~1;
-      else ch = int(std::lround(w / targetAr)) & ~1;
+      if (double(w) / h > fillAr) cw = int(std::lround(h * fillAr)) & ~1;
+      else ch = int(std::lround(w / fillAr)) & ~1;
     }
     const double z = g ? g->zoom : 1;
     if (z > 1) { cw = std::max(16, int(cw / z) & ~1); ch = std::max(16, int(ch / z) & ~1); }
@@ -2446,6 +2450,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   }
   // where the source lands on the canvas (fit / blur letterbox, crop fills everything)
   auto dstFor = [&](const RECT& c) -> RECT {
+    if (camTop) return {0, LONG(std::lround(oh * s.camBand)) & ~1, ow, oh};
     if (cropFill) return {0, 0, ow, oh};
     const double sa = double(c.right - c.left) / (c.bottom - c.top);
     int dw = ow, dh = oh;
@@ -3050,7 +3055,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       const LONG zl = std::clamp<LONG>(crop.left + (cw - zw) / 2, 0, LONG(T.v->w) - zw) & ~1;
       const LONG zt = std::clamp<LONG>(crop.top + (ch - zh) / 2, 0, LONG(T.v->h) - zh) & ~1;
       painter.Draw(scan0, pitch, RECT{zl, zt, zl + zw, zt + zh}, RECT{0, topH, ow, oh}, false, false);
-    } else painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
+    } else {
+      if (camTop) painter.Clear();  // the band above the game is dark until the face cam (overlay) goes on it
+      painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
+    }
     if (!cached) { if (locked2d) b2->Unlock2D(); else buf->Unlock(); }
     painter.FxMirror(G.mirror);
     painter.FxMotionBlur(G.mblur, T.mbPrev);
