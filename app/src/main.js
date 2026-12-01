@@ -1693,12 +1693,18 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
-  ["0.1.114", [
+  ["0.1.120", [
+    "Smooth slow-mo: slowed clips get made-up in-between frames in the export, so slow-mo glides instead of stuttering (on by default; Speed tab → Smoothness)",
+    "Real motion blur: fast flicks and sped-up parts smear along the movement like a real camera (Speed tab → Smoothness: Light, Film, Heavy)",
+    "Beat sync: 🥁 Cut to the beat re-times every clip so each switch lands on a beat, keeping the kill in; Flash and Camera kick on every beat; beat ticks on your songs",
+    "The old Motion blur effect is now called Ghost trail",
+  ]],
+  ["0.1.117", [
     "Subtitles: TikTok-style 2–4 words at a time, a box behind the word being said, and a Pop that makes it jump",
     "Subtitle quick looks: TikTok box, Big pop, One word, Karaoke, Clean",
     "Studio templates (🧩 Templates): save your intro, outro, text, logos, effects, music and look, then add them to any video in one click",
   ]],
-  ["0.1.113", [
+  ["0.1.114", [
     "Studio keyframes: press ◆ next to a setting to animate it. Works for image position, size, rotation and opacity; clip zoom and pan; text position and size; blur and visualizer boxes",
     "Blur boxes can follow something that moves: put the box on it and press Follow",
   ]],
