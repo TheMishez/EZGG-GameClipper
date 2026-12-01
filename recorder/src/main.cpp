@@ -45,6 +45,23 @@ static MicMeter g_meter;
 static Exporter g_export;
 static InputRecorder g_inputs;
 
+// Can Windows decode HEVC here? (needs the HEVC Video Extensions from the Microsoft Store; checked once)
+static bool CanDecodeHevc() {
+  static int cached = -1;
+  if (cached < 0) {
+    MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, MFVideoFormat_HEVC};
+    IMFActivate** arr = nullptr;
+    UINT32 n = 0;
+    if (SUCCEEDED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &in, nullptr, &arr, &n))) {
+      for (UINT32 i = 0; i < n; ++i) arr[i]->Release();
+      CoTaskMemFree(arr);
+    }
+    cached = n > 0 ? 1 : 0;
+    Log("HEVC decoder on this PC: %s", cached ? "yes" : "no");
+  }
+  return cached == 1;
+}
+
 class Recorder {
  public:
   bool Start();
@@ -89,6 +106,7 @@ class Recorder {
   VideoEncoder enc_;
   AudioTrack desk_, mic_;
   // webcam (optional): its own encoder + replay buffer, saved as <clip>_cam.mp4
+  bool hevcAuto_ = false;  // recording H.264 because this PC can't play HEVC
   Webcam cam_;
   ReplayBuffer camBuf_;
   std::atomic<bool> camOn_{false};
@@ -244,6 +262,14 @@ bool Recorder::StartPipeline(HWND window) {
     buf_.Push(std::move(p));
   };
 
+  // HEVC clips only play / edit where Windows has an HEVC decoder (the "HEVC Video Extensions").
+  // Unless the user picked a codec themselves, record H.264 on PCs without one so every clip just works.
+  hevcAuto_ = false;
+  if (s_.video.codec == L"hevc" && !s_.video.codecChosen && !CanDecodeHevc()) {
+    Log("This PC can't decode HEVC (no HEVC Video Extensions): recording H.264 instead");
+    s_.video.codec = L"h264";
+    hevcAuto_ = true;
+  }
   if (!cap_.Init(s_.video, window)) {
     error_ = "Screen capture failed to start (needs Windows 10 2004+ / Windows 11)";
     return false;
@@ -1249,6 +1275,7 @@ std::string Recorder::Status() {
     << ",\"chatChannel\":\"" << JsonEscape(Wide(chat_.Channel())) << "\",\"streamSession\":" << (sw_.Active() ? "true" : "false")
     << ",\"twitchLive\":" << (watcher_.Live() ? "true" : "false") << ",\"vodBusy\":" << (g_vod.Running() ? "true" : "false")
     << ",\"highlightsBusy\":" << (highlightsBusy_ ? "true" : "false") << ",\"highlightsMade\":" << highlightsMade_.load()
+    << ",\"hevcDecode\":" << (CanDecodeHevc() ? "true" : "false") << ",\"codecAuto\":" << (hevcAuto_ ? "true" : "false")
     << ",\"webcam\":" << (camOn_ && cam_.Running() ? "true" : "false") << ",\"webcamName\":\"" << JsonEscape(Wide(cam_.Name()))
     << "\",\"webcamError\":\"" << JsonEscape(Wide(s_.webcam.enabled ? cam_.Error() : std::string())) << "\"" << [] {
       double cpu = 0, ram = 0;

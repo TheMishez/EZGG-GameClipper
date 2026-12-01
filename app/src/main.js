@@ -629,9 +629,10 @@ let encoders = null; // what this PC actually has, from the recorder
 function encoderPicker() {
   const sel = h("select", { style: "max-width:300px" });
   const note = h("span", { class: "desc" });
+  const hevcBox = h("div", { class: "info-box hevc-box", style: "display:none" });
   const fill = () => {
     const cur = `${get("video.encoder")}|${get("video.codec")}`;
-    const opts = [["auto|hevc", "Automatic · HEVC (default)"], ["auto|h264", "Automatic · H.264"]];
+    const opts = [["auto|hevc", "Automatic · HEVC if this PC can play it (default)"], ["auto|h264", "Automatic · H.264"]];
     const list = encoders ?? ["nvidia", "amd", "intel"].flatMap((v) => ["hevc", "h264"].map((c) => ({ vendor: v, codec: c })));
     const seen = new Set();
     for (const e of list) {
@@ -649,17 +650,26 @@ function encoderPicker() {
       : "H.264: plays everywhere, including Discord previews and phones. Files are a bit bigger.")
       + (status.encoder ? ` In use: ${status.encoder}.` : "")
       + (encoders && !encoders.length ? " No hardware encoder was found." : "");
+    hevcBox.replaceChildren(...(status?.hevcDecode === false ? [
+      h("b", {}, status.codecAuto ? "Recording in H.264 so your clips play and edit everywhere." : "This PC can't play HEVC clips yet."),
+      h("span", {}, " Want smaller files? Install the HEVC Video Extensions from Microsoft, then the clipper switches to HEVC by itself next time it starts."),
+      h("div", { class: "row-btns" },
+        h("button", { class: "btn small", onclick: () => invoke("open_path", { path: "ms-windows-store://pdp/?ProductId=9n4wgh0z6vhq" }) }, "Get HEVC (free version)"),
+        h("button", { class: "btn ghost small", title: "If the free one says it won't work on your PC", onclick: () => invoke("open_path", { path: "ms-windows-store://pdp/?ProductId=9nmzlz57r3t7" }) }, "Paid version ($0.99)")),
+    ] : []));
+    hevcBox.style.display = status?.hevcDecode === false ? "" : "none";
   };
   sel.addEventListener("change", () => {
     const [enc, codec] = sel.value.split("|");
     set("video.encoder", enc);
     set("video.codec", codec);
+    set("video.codecChosen", true);  // picked by hand: the recorder won't switch it for HEVC support
     changed("video.codec");
     fill();
   });
   fill();
   if (!encoders) rec("encoders").then((e) => { encoders = e; fill(); }).catch(() => {});
-  return h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Encoder"), note), h("div", { class: "ctl" }, sel));
+  return h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Encoder"), note, hevcBox), h("div", { class: "ctl" }, sel));
 }
 
 function syncMaxBitrate() { set("video.maxBitrateKbps", Math.round(get("video.bitrateKbps") * 1.33)); }
@@ -1202,6 +1212,11 @@ function updateChips() {
 async function pollStatus() {
   try {
     status = await rec("status");
+    // once: tell people their clips are H.264 because Windows can't play HEVC here, and how to get smaller files
+    if (status?.codecAuto && !localStorage.getItem("ezgg.hevcHint")) {
+      try { localStorage.setItem("ezgg.hevcHint", "1"); } catch {}
+      toast("Recording in H.264 so your clips play everywhere. For smaller files, install HEVC in Settings → Recording → Encoder.", 9000);
+    }
     pollStatus.fails = 0;
     const waiting = !status.running && status.mode === "games" && !status.error;
     $("#dot").className = "dot " + (status.running ? (status.matchRecording || status.manualRecording ? "on" : "ready") : waiting ? "" : "err");
@@ -1745,6 +1760,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.140", [
+    "Clips always play: if your PC can't play HEVC (it needs Microsoft's HEVC Video Extensions), the clipper records H.264 instead. Install HEVC from Settings → Recording → Encoder for smaller files, and it switches back by itself",
+  ]],
   ["0.1.139", [
     "Studio: the transition panel shows readable clip names too",
   ]],

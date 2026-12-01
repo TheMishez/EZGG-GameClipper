@@ -104,6 +104,7 @@ Settings LoadSettings() {
   if (auto v = Obj(root, L"video")) {
     auto& o = s.video;
     o.codec = Str(v, L"codec", o.codec);
+    o.codecChosen = Bool(v, L"codecChosen", o.codecChosen);
     o.encoder = Str(v, L"encoder", o.encoder);
     o.rateControl = Str(v, L"rateControl", o.rateControl);
     o.bitrateKbps = Num(v, L"bitrateKbps", o.bitrateKbps, 1000, 300000);

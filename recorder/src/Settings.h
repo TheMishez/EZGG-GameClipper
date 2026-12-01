@@ -8,6 +8,7 @@
 
 struct VideoSettings {
   std::wstring codec = L"hevc";        // h264 | hevc
+  bool codecChosen = false;            // the user picked the codec themselves (else HEVC only if this PC can play it)
   std::wstring encoder = L"auto";      // auto | nvidia | amd | intel
   std::wstring rateControl = L"vbr";   // cbr | vbr | quality
   uint32_t bitrateKbps = 45000;        // target (cbr/vbr)

@@ -958,3 +958,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .iov { pointer-events: auto !important; cursor: grab; border-radius: .5em; outline: 1px dashed transparent; outline-offset: .4em; }
 .iov:hover { outline-color: rgba(252,200,0,.6); }
 .iov.drag { cursor: grabbing; outline-color: var(--accent); }
+
+.hevc-box { margin-top: 8px; padding: 10px 12px !important; font-size: 12.5px; line-height: 1.45; }
+.hevc-box .row-btns { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
