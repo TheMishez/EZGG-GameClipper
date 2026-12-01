@@ -226,7 +226,7 @@ void RepairOldWebcamFiles(const std::wstring& dir) {
     const std::wstring key = std::wstring(fd.cFileName) + L"|" + std::to_wstring(size) + L"|" + std::to_wstring(when) + L"\n";
     if (done.find(key) != std::wstring::npos || size > (1ull << 30) || size < 1024) continue;
     const std::wstring path = dir + L"\\" + fd.cFileName;
-    std::vector<uint8_t> data(size_t(size));
+    std::vector<uint8_t> data(static_cast<size_t>(size));
     bool readOk = false;
     if (FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO)) {
       readOk = fread(data.data(), 1, data.size(), f) == data.size();
