@@ -14,7 +14,7 @@
   <a href="../../releases/latest"><b>⬇ Download the latest version</b></a>
 </p>
 
-![Studio editor](docs/screenshots/studio.jpg)
+![Studio editor](docs/screenshots/studio-2026-12.jpg)
 
 ---
 
