@@ -1513,7 +1513,7 @@ async function sendToDiscord(c) {
       toast("Shrinking for Discord…", 60000);
       const out = await invoke("temp_file", { name: c.name.replace(/[^\w.-]/g, "_") + "_discord.mp4" });
       const dur = await new Promise((res) => { const v = document.createElement("video"); v.preload = "metadata"; v.onloadedmetadata = () => res(v.duration); v.onerror = () => res(0); v.src = convertFileSrc(c.path); });
-      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true, inputs: S.ui?.showInputs !== false, render: get("export.render") || "auto" }));
+      const r = await rec("export\t" + JSON.stringify({ out, segments: [{ src: c.path, start: 0, end: dur || 600, speed: 1 }], size: 720, maxFps: 60, targetMB: 9.5, exact: true, inputs: S.ui?.showInputs !== false, ...inputsPlacement(), render: get("export.render") || "auto" }));
       if (!r.ok) throw r.error;
       for (;;) {
         await new Promise((r) => setTimeout(r, 400));
@@ -1745,6 +1745,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["0.1.136", [
+    "The ⌨ Inputs overlay can be moved: drag it anywhere on the video, scroll over it to make it bigger or smaller, double-click to put it back. Exports use the same spot",
+  ]],
   ["0.1.135", [
     "Fixed: dragging the edge of a slow-mo (or speed-up) section cut the video. Now it only makes the slow-mo shorter or longer and the normal-speed footage next to it fills in",
   ]],

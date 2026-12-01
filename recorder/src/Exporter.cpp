@@ -220,6 +220,7 @@ struct Spec {
   uint32_t bitrateKbps = 0;
   bool exact = false;  // frame-exact cuts: re-encode instead of snapping to keyframes
   bool inputs = false; // burn the input overlay (keys + mouse) into the video
+  double inputsX = 0.015, inputsY = 0.027, inputsScale = 1;  // its bottom-left corner (share of the frame) and size
   int width = 0, height = 0;   // exact canvas (Studio); 0 = derive from aspect + size
   std::string fill = "crop";   // crop | fit | blur  (how the source fills the canvas)
   std::vector<Title> titles;
@@ -650,6 +651,9 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.fadeEnd = std::clamp(Num(o, L"fadeEnd", 0), 0.0, 10.0);
   s.fadeMusic = !(o.HasKey(L"fadeMusic") && o.GetNamedValue(L"fadeMusic").ValueType() == JsonValueType::Boolean && !o.GetNamedBoolean(L"fadeMusic"));
   s.inputs = o.HasKey(L"inputs") && o.GetNamedValue(L"inputs").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"inputs");
+  s.inputsX = std::clamp(Num(o, L"inputsX", 0.015), 0.0, 1.0);
+  s.inputsY = std::clamp(Num(o, L"inputsY", 0.027), 0.0, 1.0);
+  s.inputsScale = std::clamp(Num(o, L"inputsScale", 1), 0.3, 3.0);
   s.exact = o.HasKey(L"exact") && o.GetNamedValue(L"exact").ValueType() == JsonValueType::Boolean && o.GetNamedBoolean(L"exact");
   if (s.out.empty() || s.segs.empty()) { err = "nothing to export"; return false; }
   {  // exports go to an "Exports" folder that may not exist yet
@@ -2292,11 +2296,11 @@ struct Painter {
   }
 
   // input overlay: same layout as the app (overlay.js). t = seconds in the clip.
-  void Inputs(const InputData& d, double t) {
+  void Inputs(const InputData& d, double t, double px = 0.015, double py = 0.027, double scale = 1) {
     if (d.Empty()) return;
     GdiFlush();
-    const double em = std::max(8.0, ow / 80.0), unit = 2.2 * em;
-    const int x0 = int(1.2 * em), bottom = oh - int(1.2 * em);
+    const double em = std::max(8.0, ow / 80.0) * scale, unit = 2.2 * em;
+    const int x0 = int(px * ow), bottom = oh - int(py * oh);  // placed where you dragged it in the app
     const int kbH = int(8.6 * em), y0 = bottom - kbH;
     HFONT f = CreateFontW(-int(0.85 * em), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
     HGDIOBJ oldF = SelectObject(dc, f);
@@ -3238,7 +3242,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           painter.DrawTitle(k2, t, tt.style == "killfeed" ? kf++ : 0);
         }
     }
-    if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc);
+    if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc, s.inputsX, s.inputsY, s.inputsScale);
     painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything
 
     GdiFlush();

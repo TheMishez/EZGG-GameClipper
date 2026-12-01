@@ -511,7 +511,7 @@ async function doExport() {
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
-    inputs: S.ui?.showInputs !== false && !!ed.hasInputs, render: get("export.render") || "auto",
+    inputs: S.ui?.showInputs !== false && !!ed.hasInputs, ...inputsPlacement(), render: get("export.render") || "auto",
     size: p.size, maxFps: p.maxFps, targetMB: p.targetMB, bitrateKbps: p.forceEncode ? Math.round(S.video?.bitrateKbps || 40000) : 0,
   };
   if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${name}.mp4 already exists. Replace it?`))) return;

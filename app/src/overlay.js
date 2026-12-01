@@ -38,8 +38,14 @@ function heldAt(list, t) {
 function wheelAt(list, t) { return !!list && list.some(([t0]) => t >= t0 && t - t0 < 0.15); }
 
 // host: positioned element laid exactly over the video; getTime(): current time in the inputs' timeline
+// where the overlay sits and how big: x / y = its bottom-left corner as a share of the video, s = size
+const IOV_POS0 = { x: 0.015, y: 0.027, s: 1 };
+const iovPos = () => ({ ...IOV_POS0, ...(S.ui?.inputsPos || {}) });
+// the export spec fields for the same placement
+function inputsPlacement() { const p = iovPos(); return { inputsX: p.x, inputsY: p.y, inputsScale: p.s }; }
+
 function createInputOverlay(host, getTime) {
-  const root = h("div", { class: "iov hidden" });
+  const root = h("div", { class: "iov hidden", title: "Drag to move · scroll to resize · double-click to put it back" });
   const kb = h("div", { class: "iov-kb" });
   const keyEls = {};
   for (const [k, x, y, w = 1] of OV_KEYS) {
@@ -58,7 +64,35 @@ function createInputOverlay(host, getTime) {
   host.append(root);
 
   let model = null, on = true, raf = 0;
-  const fit = () => { root.style.fontSize = Math.max(8, host.clientWidth / 80) + "px"; };
+  const fit = () => {
+    const p = iovPos();
+    root.style.fontSize = Math.max(8, host.clientWidth / 80) * p.s + "px";
+    root.style.left = p.x * 100 + "%";
+    root.style.bottom = p.y * 100 + "%";
+  };
+  // move: drag it; size: mouse wheel over it; double-click: back to the corner. Saved for every clip and export.
+  const save = (p) => { set("ui.inputsPos", p); changed("ui.inputsPos"); fit(); };
+  root.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const W = host.clientWidth, H = host.clientHeight, p0 = iovPos(), x0 = e.clientX, y0 = e.clientY;
+    const rw = root.offsetWidth / W, rh = root.offsetHeight / H;
+    root.classList.add("drag");
+    const mv = (ev) => {
+      const p = { ...p0, x: clamp(p0.x + (ev.clientX - x0) / W, 0, Math.max(0, 1 - rw)), y: clamp(p0.y - (ev.clientY - y0) / H, 0, Math.max(0, 1 - rh)) };
+      S.ui.inputsPos = p; fit();
+    };
+    const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); root.classList.remove("drag"); save(iovPos()); };
+    addEventListener("pointermove", mv);
+    addEventListener("pointerup", up);
+  });
+  root.addEventListener("wheel", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const p = iovPos();
+    save({ ...p, s: clamp(Math.round((p.s * (e.deltaY < 0 ? 1.08 : 1 / 1.08)) * 100) / 100, 0.5, 2.5) });
+  }, { passive: false });
+  root.addEventListener("dblclick", (e) => { e.stopPropagation(); save({ ...IOV_POS0 }); });
+  root.addEventListener("click", (e) => e.stopPropagation());
   const draw = () => {
     if (!root.isConnected) return cancelAnimationFrame(raf);
     raf = requestAnimationFrame(draw);

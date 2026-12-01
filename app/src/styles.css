@@ -953,3 +953,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-track.st-trk-empty { height: 26px !important; }
 .st-track.st-trk-empty .st-lbl { font-size: 11px; opacity: .7; }
 .st-track.st-trk-empty .st-lname { font-weight: 500; }
+
+/* input overlay: movable */
+.iov { pointer-events: auto !important; cursor: grab; border-radius: .5em; outline: 1px dashed transparent; outline-offset: .4em; }
+.iov:hover { outline-color: rgba(252,200,0,.6); }
+.iov.drag { cursor: grabbing; outline-color: var(--accent); }
