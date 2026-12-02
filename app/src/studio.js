@@ -201,7 +201,7 @@ function stChanged(full = false) {
   stSeek(Math.min(stUi.t, stTotal()));
 }
 async function stSave() {
-  if (!st || (!st.clips.length && !st.titles.length && !st.music.length)) return;
+  if (!st || !["clips", "titles", "music", "overlays", "subs", "subWords", "fxr", "markers"].some((key) => Array.isArray(st[key]) && st[key].length)) return;
   // Capture an immutable snapshot now: edits made while a save is in flight must
   // be saved by the next queued write, not mutate the request already in progress.
   const name = st.name;
