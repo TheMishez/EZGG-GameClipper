@@ -188,6 +188,7 @@ Settings LoadSettings() {
   if (auto st = Obj(root, L"streamer")) {
     auto& t = s.streamer;
     t.enabled = Bool(st, L"enabled", t.enabled);
+    t.keepConnectedWhenIdle = Bool(st, L"keepConnectedWhenIdle", t.keepConnectedWhenIdle);
     t.channel = Str(st, L"channel", t.channel);
     t.liveClips = Bool(st, L"liveClips", t.liveClips);
     t.command = Str(st, L"command", t.command);
