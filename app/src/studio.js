@@ -315,7 +315,7 @@ function renderStudio(view) {
             h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX")),
           h("i", { class: "st-tsep" }),
           h("button", { class: "btn ghost small", title: "Zoom out (-)", "aria-label": "Zoom out timeline", onclick: () => stZoomAt(1 / 1.25) }, "−"),
-          h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: 4, max: 300, value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
+          h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: Math.min(4, stUi.pps), max: 300, step: "any", value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
           h("button", { class: "btn ghost small", title: "Zoom in (+)", "aria-label": "Zoom in timeline", onclick: () => stZoomAt(1.25) }, "+"),
           h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", "aria-label": "Fit timeline to project", onclick: stZoomFit }, "⤢"),
           h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
@@ -2024,7 +2024,7 @@ function stDrawTimeline() {
   const inner = h("div", { class: "st-inner", style: `width:${ST_HEAD + end * pps}px` });
   // ruler + markers
   const ruler = h("div", { class: "st-ruler", id: "stRuler" }, h("div", { class: "st-lbl" }, h("span", { class: "muted small" }, "M = marker")));
-  const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((x) => x * pps >= 70) || 600;
+  const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((x) => x * pps >= 70) || 600 * Math.max(1, Math.ceil(70 / (600 * pps)));
   for (let x = 0; x <= end; x += step) ruler.append(h("span", { class: "st-tick", style: `left:${ST_HEAD + x * pps}px` }, fmtTime(x)));
   for (const w of ["A", "B"]) if (stUi["mark" + w] != null) ruler.append(h("div", { class: "st-flag", "data-flag": w, title: `Flag ${w}: drag it, or press ${w === "A" ? "I" : "O"} to put it at the playhead`, style: `left:${ST_HEAD + stUi["mark" + w] * pps}px` }, w));
   if (stUi.markA != null && stUi.markB != null) ruler.append(h("div", { class: "st-flagspan", style: `left:${ST_HEAD + stUi.markA * pps}px;width:${(stUi.markB - stUi.markA) * pps}px` }));
@@ -2199,8 +2199,8 @@ function stZoomAt(factor, clientX = null) {
   const rect = tl.getBoundingClientRect(), oldPps = stUi.pps;
   const anchorX = clientX == null ? ST_HEAD + stUi.t * oldPps - tl.scrollLeft : clientX - rect.left;
   const anchorT = clientX == null ? stUi.t : stTimeAt(clientX);
-  stUi.pps = clamp(oldPps * factor, 4, 300);
-  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stUi.pps = clamp(oldPps * factor, Math.min(4, oldPps, stFitScale(tl)), 300);
+  stSyncZoom(tl);
   stDrawTimeline();
   tl.scrollLeft = Math.max(0, ST_HEAD + anchorT * stUi.pps - anchorX);
 }
@@ -2218,11 +2218,20 @@ function stTimelineEnd() {
     1
   );
 }
+function stFitScale(tl) {
+  return Math.max(1, tl.clientWidth - ST_HEAD - 40) / stTimelineEnd();
+}
+function stSyncZoom(tl) {
+  const slider = $("#stZoom");
+  if (!slider) return;
+  slider.min = Math.min(4, stUi.pps, stFitScale(tl));
+  slider.value = stUi.pps;
+}
 function stZoomFit() {
   const tl = $("#stTl");
   if (!tl) return;
-  stUi.pps = clamp((tl.clientWidth - ST_HEAD - 40) / stTimelineEnd(), 4, 300);
-  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stUi.pps = Math.min(stFitScale(tl), 300);
+  stSyncZoom(tl);
   stDrawTimeline();
   tl.scrollLeft = 0;
 }
@@ -2247,10 +2256,11 @@ function stZoomSelection() {
   const end = Math.max(start + 0.25, ...ranges.map((x) => x.end));
   const span = end - start;
   const available = Math.max(80, tl.clientWidth - ST_HEAD - 64);
-  stUi.pps = clamp(available / (span * 1.12), 4, 300);
-  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stUi.pps = Math.min(available / (span * 1.12), 300);
+  stSyncZoom(tl);
   stDrawTimeline();
-  tl.scrollLeft = Math.max(0, ST_HEAD + start * stUi.pps - 24);
+  // The track labels stay pinned while the timeline scrolls.
+  tl.scrollLeft = Math.max(0, start * stUi.pps - 24);
 }
 function stSnap(t, ignoreId) {
   if (stUi.snap === false) return t;
