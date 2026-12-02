@@ -458,26 +458,30 @@ function stSyncWebcams() {
 }
 async function stAttachWebcams() {
   if (!st || typeof clips === "undefined") return;
+  const project = st;
   let added = 0;
-  for (const c of [...st.clips]) {
-    if (c.camDone || st.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
+  for (const c of [...project.clips]) {
+    if (project !== st) return; // the user opened another project while media was being probed
+    if (c.camDone || project.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
     const cam = clips.find((x) => x.path === c.src)?.webcam;
     if (!cam?.path) continue;
-    c.camDone = true;  // once per clip: if you delete the webcam overlay, it stays deleted
     const info = await probeMedia(cam.path, "video").catch(() => null);
-    const i = st.clips.indexOf(c);
-    if (!info?.dur || i < 0 || st.overlays.some((o) => o.webcamOf === c.id)) continue;
-    const off = Number(cam.offset) || 0;                   // where the webcam starts in the clip's own time
+    if (project !== st) return;
+    const i = project.clips.indexOf(c);
+    if (!info?.dur || i < 0 || project.overlays.some((o) => o.webcamOf === c.id)) continue;
+    const off = Number(cam.offset) || 0;
     const a = Math.max(c.in, off), b = Math.min(c.out, off + info.dur);
+    c.camDone = true; // remember even when the webcam does not overlap enough to attach
     if (b - a < 0.3) continue;
     const at = cStart(i) + (a - c.in);
-    const layer = st.overlays.some((o) => o.layer === 2 && o.at < at + (b - a) && o.at + o.dur > at) ? 3 : 2;
+    const layer = project.overlays.some((o) => o.layer === 2 && o.at < at + (b - a) && o.at + o.dur > at) ? 3 : 2;
     if (!added) stPush();
-    st.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
+    project.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
       vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
     added++;
   }
+  if (project !== st) return;
   if (added && st.fill === "camtop") stPlaceCamTop();
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
@@ -3083,28 +3087,47 @@ async function stQueueRun() {
   if (stQueueRunning) return;
   if (!(await ensureRecorder())) return;
   stQueueRunning = true;
-  for (const j of stQueue) {
-    if (j.status !== "waiting") continue;
-    j.status = "running";
-    stDrawQueue();
-    let r;
-    try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
-    if (!r.ok) { j.status = "failed"; j.error = r.error; stDrawQueue(); continue; }
-    const t0 = Date.now();
-    for (;;) {
-      await waitMs(500);
-      let s;
-      try { s = await rec("export_status"); } catch { continue; }
-      j.progress = s.progress || 0;
-      j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
-      if (s.running) { stDrawQueue(); continue; }
-      if (s.error) { j.status = s.error === "cancelled" ? "cancelled" : "failed"; j.error = s.error; }
-      else { j.status = "done"; j.out = s.out; j.renderer = s.renderer; j.stats = s.stats; }
-      break;
+  try {
+    for (const j of stQueue) {
+      if (j.status !== "waiting") continue;
+      j.status = "running";
+      stDrawQueue();
+      let r;
+      try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
+      if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Recorder did not start the export"; stDrawQueue(); continue; }
+      const t0 = Date.now();
+      let statusFailures = 0;
+      for (;;) {
+        await waitMs(500);
+        let status;
+        try {
+          status = await rec("export_status");
+          if (!status || typeof status !== "object") throw new Error("Invalid export status response");
+          statusFailures = 0;
+        } catch (e) {
+          statusFailures++;
+          if (statusFailures >= 60) {
+            j.status = "failed";
+            j.error = "The recorder stopped responding while checking export progress. Check the recorder and try again.";
+            console.error("Studio export status polling failed:", e);
+            break;
+          }
+          continue;
+        }
+        j.progress = clamp(Number(status.progress) || 0, 0, 1);
+        j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
+        if (status.running) { stDrawQueue(); continue; }
+        if (status.error) { j.status = status.error === "cancelled" ? "cancelled" : "failed"; j.error = status.error; }
+        else if (status.out) { j.status = "done"; j.out = status.out; j.renderer = status.renderer; j.stats = status.stats; }
+        else { j.status = "failed"; j.error = "The recorder ended the export without returning an output file."; }
+        break;
+      }
+      stDrawQueue();
     }
+  } finally {
+    stQueueRunning = false;
     stDrawQueue();
   }
-  stQueueRunning = false;
   const done = stQueue.filter((j) => j.status === "done").length;
   if (done) {
     const last = [...stQueue].reverse().find((j) => j.status === "done");
