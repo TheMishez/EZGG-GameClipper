@@ -132,6 +132,7 @@ function createInputOverlay(host, getTime) {
     setData(inputs) { model = inputs && (inputs.keys?.length || inputs.mouse?.length) ? inputModel(inputs) : null; root.classList.toggle("hidden", !model || !on); },
     setVisible(v) { on = v; root.classList.toggle("hidden", !model || !on); },
     hasData: () => !!model,
+    dispose() { cancelAnimationFrame(raf); model = null; root.remove(); },
   };
 }
 

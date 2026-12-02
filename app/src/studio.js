@@ -146,13 +146,22 @@ function stBus(name) {
   if (b.mute || (anySolo && !b.solo)) return 0;
   return b.vol / 100;
 }
-async function probeMedia(src, kind) {
+async function probeMedia(src, kind, signal) {
   if (kind === "image") return new Promise((res) => { const im = new Image(); im.onload = () => res({ dur: 0, w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res(null); im.src = convertFileSrc(src); });
   return new Promise((res) => {
     const el = document.createElement("video");
     el.preload = "metadata";
-    el.onloadedmetadata = () => res({ dur: isFinite(el.duration) ? el.duration : 0, w: el.videoWidth || 16, h: el.videoHeight || 9 });
-    el.onerror = () => res(null);
+    const finish = (result) => {
+      signal?.removeEventListener("abort", abort);
+      el.onloadedmetadata = el.onerror = null;
+      stReleaseMedia(el);
+      res(result);
+    };
+    const abort = () => finish(null);
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    el.onloadedmetadata = () => finish({ dur: isFinite(el.duration) ? el.duration : 0, w: el.videoWidth || 16, h: el.videoHeight || 9 });
+    el.onerror = abort;
     el.src = convertFileSrc(src);
   });
 }
@@ -180,7 +189,6 @@ function stImportFromSimple() {
   if (st.clips.length || !ed?.segs?.length) return;
   st.clips = ed.segs.filter((g) => g.end).map((g) => ({ ...mkClip(g.src, g.name, g.end, g.start, g.end), speed: g.speed }));
   st.name = ed.name || st.name;
-  setTimeout(stAttachWebcams, 0);
 }
 
 // ---------------- history + autosave ----------------
@@ -264,12 +272,59 @@ async function stSave() {
 }
 
 // ---------------- page ----------------
+// A visible Studio mount owns its preview work. Project state and exports live separately.
+let stSession = null;
+let stAnalysisStopped = Promise.resolve();
+
+function stReleaseMedia(media) {
+  if (!media) return;
+  media.pause();
+  delete media.dataset.src;
+  media.removeAttribute("src");
+  media.load();
+}
+
+function stSuspend() {
+  const session = stSession;
+  if (!session) return false;
+  stSession = null;
+  session.controller.abort();
+  stStop();
+  cancelAnimationFrame(stUi.refreshFrame);
+  cancelAnimationFrame(stDragFrame);
+  clearTimeout(stUi.kfT);
+  clearTimeout(stUi.waveT);
+  stUi.refreshFrame = stDragFrame = 0;
+  stUi.drag = stDragPending = null;
+  $("#stVolTip")?.remove();
+  stUi.tracking = null;
+  for (const media of session.stage.querySelectorAll("video, audio")) stReleaseMedia(media);
+  for (const canvas of session.stage.querySelectorAll("canvas")) canvas.width = canvas.height = 0;
+  for (const media of stUi.audio.values()) stReleaseMedia(media);
+  stUi.audio.clear();
+  stUi.ovEls.clear();
+  stUi.ov?.dispose();
+  stUi.ov = stUi.ovSlot = null;
+  stUi.ovSrc = "";
+  stUi.glx?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  stUi.glx = null;
+  stUi.vizCache?.clear();
+  stUi.spec?.clear();
+  stUi.peaks.clear();
+  stUi.thumbs.clear();
+  if (session.requestedAnalysis) {
+    // New sessions wait until requests from the old session have drained and been cancelled.
+    stAnalysisStopped = Promise.allSettled(session.analysisRequests)
+      .then(() => invoke("recorder", { cmd: "cancel_analysis" })).catch(() => {});
+  }
+  return true;
+}
+
 function renderStudio(view) {
   if (!st) st = newStudio();
   stMigrate(st);
   stStop();
   stSyncWebcams();  // (learns how existing webcams line up before anything is edited)
-  setTimeout(stAttachWebcams, 0);  // clips already on the timeline that have a webcam
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
@@ -347,7 +402,11 @@ function renderStudio(view) {
     stUi.noise = nc.toDataURL();
     document.documentElement.style.setProperty("--st-noise", `url(${stUi.noise})`);
   }
-  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); });
+  const controller = new AbortController();
+  const session = stSession = { controller, stage: $("#stStage"), analysisRequests: new Set(), requestedAnalysis: false, thumbQueue: Promise.resolve() };
+  if (document.hidden) { stSuspend(); return; }
+  stAttachWebcams();
+  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); }, { signal: controller.signal });
   const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
   stUi.ov = ov;
   $("#stInputsBtn").append(inputsToggle(ov));
@@ -359,10 +418,10 @@ function renderStudio(view) {
   for (const c of st.clips) { c.ramp ??= []; c.tr ??= null; }
   stLayout();
   stSeek(Math.min(stUi.t, stTotal()));
-  if (!clips.length) loadClips().then(stRenderBin);
+  if (!clips.length) loadClips().then(() => { if (stSession === session) stRenderBin(); });
 }
 function stMark() { $$("#stCanvas button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.canvas)); }
-window.addEventListener("resize", () => { if ($("#stStage")) { stLayout(); stDrawTimeline(); } });
+window.addEventListener("resize", () => { if (stSession) { stLayout(); stDrawTimeline(); } });
 
 // ---------------- media bin ----------------
 function stRenderBin() {
@@ -514,16 +573,17 @@ function stSyncWebcams() {
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
 async function stAttachWebcams() {
-  if (!st || typeof clips === "undefined") return;
+  const session = stSession;
+  if (!session || !st || typeof clips === "undefined") return;
   const project = st;
   let added = 0;
   for (const c of [...project.clips]) {
-    if (project !== st) return; // the user opened another project while media was being probed
+    if (project !== st || stSession !== session) return; // the user opened another project while media was being probed
     if (c.camDone || project.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
     const cam = clips.find((x) => x.path === c.src)?.webcam;
     if (!cam?.path) continue;
-    const info = await probeMedia(cam.path, "video").catch(() => null);
-    if (project !== st) return;
+    const info = await probeMedia(cam.path, "video", session.controller.signal).catch(() => null);
+    if (project !== st || stSession !== session) return;
     const i = project.clips.indexOf(c);
     if (!info?.dur) {
       if (i >= 0) { c.camDone = true; stUi.revision++; stScheduleSave(); }
@@ -543,8 +603,10 @@ async function stAttachWebcams() {
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
       vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
     added++;
+    stUi.revision++;
+    stScheduleSave();
   }
-  if (project !== st) return;
+  if (project !== st || stSession !== session) return;
   if (added && st.fill === "camtop") stPlaceCamTop();
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
@@ -614,10 +676,10 @@ function stSelItem() {
 }
 // redraw the preview after a setting changed: the whole frame (effects included) when paused, at most once per frame
 function stRefreshFrame() {
+  if (!stSession) return;
   if (stUi.playing) return stPaint();
-  if (stUi.refreshPending) return;
-  stUi.refreshPending = true;
-  requestAnimationFrame(() => { stUi.refreshPending = false; stPlace(stUi.t); });
+  if (stUi.refreshFrame) return;
+  stUi.refreshFrame = requestAnimationFrame(() => { stUi.refreshFrame = 0; stPlace(stUi.t); });
 }
 // a slider plus a value you can click and type into (e.g. "35", "-20", "1.5")
 function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
@@ -1311,18 +1373,18 @@ function stClipGain(L, i, lt) {
   return g;
 }
 function stLoadSlot(slot, c, srcTime, force) {
-  const v = slot.v;
+  const v = slot.v, { signal } = stSession.controller;
   if (v.dataset.src !== c.src) {
     v.dataset.src = c.src;
     // ask for CORS so the effects canvas may read the pixels (glitch, VHS, colour pop); fall back if the file won't load that way
     if (!stUi.noCors) {
       v.crossOrigin = "anonymous";
       v.addEventListener("error", () => {
-        if (v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
-      }, { once: true });
+        if (v.dataset.src === c.src && v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
+      }, { once: true, signal });
     } else v.removeAttribute("crossorigin");
     v.src = convertFileSrc(c.src);
-    v.addEventListener("loadedmetadata", () => { v.currentTime = srcTime; stPlace(stUi.t); }, { once: true });
+    v.addEventListener("loadedmetadata", () => { if (v.dataset.src === c.src) { v.currentTime = srcTime; stPlace(stUi.t); } }, { once: true, signal });
     return;
   }
   const live = stUi.playing && stUi.rate > 0;
@@ -1335,7 +1397,7 @@ function stResetFx(slot) {
 }
 // put the timeline at time t on screen (both players, effects, sound)
 function stPlace(t) {
-  if (!$("#stStage") || !st) return;
+  if (!stSession || !st) return;
   const L = stTimes();
   const slots = stSlots();
   let a = -1, b = -1;
@@ -1416,7 +1478,7 @@ function stPlace(t) {
   if (dom >= 0) {
     const c = st.clips[dom], slot = slots[dom % 2];
     stUi.ovSlot = slot;
-    if (stUi.ov && stUi.ovSrc !== c.src) { stUi.ovSrc = c.src; stUi.ov.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ovSrc === c.src) stUi.ov.setData(inp); }); }
+    if (stUi.ov && stUi.ovSrc !== c.src) { const overlay = stUi.ov; stUi.ovSrc = c.src; overlay.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ov === overlay && stUi.ovSrc === c.src) overlay.setData(inp); }); }
   }
   stPaint();
   stDrawCensors(t);
@@ -1510,9 +1572,9 @@ function stCensorDrag(e, id, dir) {
     stChanged(false);
     stRenderInspector();
   };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", finish);
-  window.addEventListener("pointercancel", finish);
+  window.addEventListener("pointermove", move, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", finish, { signal: stSession?.controller.signal });
+  window.addEventListener("pointercancel", finish, { signal: stSession?.controller.signal });
 }
 
 // ---------------- sound visualizer ----------------
@@ -1539,25 +1601,12 @@ function stAddViz(style = "mirror") {
 // frequency bands of a file (64 bands, 30 a second), worked out by the recorder and cached
 function stSpectrum(src) {
   stUi.spec ??= new Map();
-  const hit = stUi.spec.get(src);
-  if (hit) return hit.data || null;
-  const job = { data: null, tries: 0 };
-  stUi.spec.set(src, job);
-  const ask = async () => {
-    try {
-      const r = await rec("spectrum\t" + src);
-      if (r.ok && r.file) {
-        const j = await (await fetch(convertFileSrc(r.file))).json();
-        job.data = { fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)) };
-        stUi.vizCache?.clear();
-        stPlace(stUi.t);
-        return;
-      }
-      if (r.pending && job.tries++ < 120) setTimeout(ask, 1000);
-    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
-  };
-  ask();
-  return null;
+  return stAudioAnalysis(stUi.spec, "spectrum", src, 120, 1000, (j) => ({
+    fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)),
+  }), () => {
+    stUi.vizCache?.clear();
+    stPlace(stUi.t);
+  });
 }
 // bar heights for the whole item, 30 frames a second (the export uses exactly the same numbers)
 function stVizData(r) {
@@ -1709,11 +1758,23 @@ function stCensorBtns(clip, fxr) {
 // ---------------- follow a moving thing (motion tracking) ----------------
 // Steps the preview frame by frame, finds where the patch under the box went (template match on a small
 // grey copy of the frame) and writes x / y keyframes for the box.
-const stWaitFrame = (v) => new Promise((res) => {
-  if (!v.seeking && v.readyState >= 2) return requestAnimationFrame(() => res());
-  const done = () => { clearTimeout(to); res(); };
-  const to = setTimeout(done, 1500);
-  v.addEventListener("seeked", () => requestAnimationFrame(done), { once: true });
+const stWaitFrame = (v, signal) => new Promise((resolve) => {
+  if (signal.aborted) return resolve(false);
+  let frame = 0, timeout = 0;
+  const finish = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", finish);
+    v.removeEventListener("seeked", ready);
+    resolve(!signal.aborted);
+  };
+  const ready = () => { frame = requestAnimationFrame(finish); };
+  signal.addEventListener("abort", finish, { once: true });
+  if (!v.seeking && v.readyState >= 2) ready();
+  else {
+    timeout = setTimeout(finish, 1500);
+    v.addEventListener("seeked", ready, { once: true });
+  }
 });
 function stGrab(cv, k) {
   const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
@@ -1775,7 +1836,9 @@ function kfThin(k, tol = 0.003) {
   return out;
 }
 async function stTrack(r, dir = 1) {
-  if (stUi.tracking) return;
+  const session = stSession;
+  if (!session || stUi.tracking) return;
+  const { signal } = session.controller;
   stStop();
   const t0 = clamp(stUi.t, r.at, r.at + r.dur - 0.05), tEnd = dir > 0 ? r.at + r.dur : r.at;
   if (Math.abs(tEnd - t0) < 0.1) return toast(dir > 0 ? "Move the playhead before the end of the box first." : "Move the playhead after the start of the box first.");
@@ -1791,7 +1854,8 @@ async function stTrack(r, dir = 1) {
   stPush();
   const pts = [];
   try {
-    stSeek(t0); await stWaitFrame(stSlots()[0].v); await stWaitFrame(stSlots()[1].v);
+    stSeek(t0);
+    for (const sl of stSlots()) { if (!sl.box.classList.contains("hidden") && !(await stWaitFrame(sl.v, signal))) return; }
     let f;
     try { f = stGrab(cv, k); }
     catch { toast("Following can't read the video on this PC. You can still add keyframes by hand.", 6000); return; }
@@ -1810,7 +1874,7 @@ async function stTrack(r, dir = 1) {
     for (let i = 1; i <= n && !stUi.tracking.stop; i++) {
       const t = dir > 0 ? Math.min(tEnd - 0.001, t0 + i * step) : Math.max(tEnd, t0 - i * step);
       stSeek(t);
-      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden")) await stWaitFrame(sl.v);
+      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden") && !(await stWaitFrame(sl.v, signal))) return;
       f = stGrab(cv, k);
       const gx = Math.round(px + vx), gy = Math.round(py + vy);  // where it should be if it keeps moving the same way
       const m = stMatch(f, tpl, tw, th, gx, gy, rad, wt);
@@ -1842,9 +1906,11 @@ async function stTrack(r, dir = 1) {
     toast(stUi.tracking.stop ? "Stopped. The box follows up to where you stopped." : "Done. Scrub through it; drag the box at any moment to fix a spot.");
   } finally {
     bar.remove();
-    stUi.tracking = null;
-    stSeek(t0);
-    stChanged(true);
+    if (stSession === session) {
+      stUi.tracking = null;
+      stSeek(t0);
+      stChanged(true);
+    }
   }
 }
 function stCensorPanel(r) {
@@ -1918,9 +1984,14 @@ function stSyncMusic() {
   for (const m of st.music) {
     live.add(m.id);
     let el = stUi.audio.get(m.id);
-    if (!el || el.dataset.src !== m.src) { el?.pause(); el = new Audio(convertFileSrc(m.src)); el.dataset.src = m.src; el.preload = "auto"; stUi.audio.set(m.id, el); }
     const inside = t >= m.at && t < m.at + m.dur && t < stTotal();
     if (stUi.playing && stUi.rate === 1 && inside) {
+      if (!el || el.dataset.src !== m.src) {
+        stReleaseMedia(el);
+        el = new Audio(convertFileSrc(m.src));
+        el.dataset.src = m.src;
+        stUi.audio.set(m.id, el);
+      }
       const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx";
       let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * stUi.duckG);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
@@ -1929,9 +2000,9 @@ function stSyncMusic() {
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
       // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
       else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
-    } else if (!el.paused) el.pause();
+    } else if (el && !el.paused) el.pause();
   }
-  for (const [id, el] of stUi.audio) if (!live.has(id)) { el.pause(); stUi.audio.delete(id); }
+  for (const [id, el] of stUi.audio) if (!live.has(id)) { stReleaseMedia(el); stUi.audio.delete(id); }
 }
 
 // ---------------- playback ----------------
@@ -1945,7 +2016,7 @@ function stSeek(t) {
 // sliders of an animated item show the value at the playhead, so refresh them when it moves
 function stKfRefresh() {
   const it = stSelItem();
-  if (stUi.playing || !kfAny(it)) return;
+  if (!stSession || stUi.playing || !kfAny(it)) return;
   clearTimeout(stUi.kfT);
   stUi.kfT = setTimeout(() => {
     if (document.activeElement?.closest?.(".st-insp")) return;  // don't yank a field being typed in
@@ -1956,7 +2027,7 @@ function stKfRefresh() {
 }
 function stTick() {
   if (!stUi.playing) return;
-  if (!$("#stStage")) return stStop();
+  if (!stSession) return stStop();
   stUi.t = stUi.t0 + ((performance.now() - stUi.clock0) / 1000) * stUi.rate;
   if (stUi.t >= stTotal()) { stStop(); stSeek(stUi.rate === 1 ? 0 : stTotal()); return; }
   if (stUi.t <= 0 && stUi.rate < 0) { stStop(); stSeek(0); return; }
@@ -2015,7 +2086,7 @@ function stSetTool(t) {
 }
 function stDrawTimeline() {
   const tl = $("#stTl");
-  if (!tl || !st) return;
+  if (!tl || !stSession || !st) return;
   const scroll = tl.scrollLeft, scrollY = tl.scrollTop;
   const pps = stUi.pps, L = stTimes(), total = L.total;
   const end = stTimelineEnd() + 10;
@@ -2175,13 +2246,15 @@ function stRampSpark(c, w) {
   svg.innerHTML = `<polyline points="${pts.join(" ")}" fill="none" stroke="#fcc800" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   return svg;
 }
-async function stThumb(src) {
-  if (stUi.thumbs.has(src)) return;
+function stThumb(src) {
+  const session = stSession;
+  if (!session || stUi.thumbs.has(src)) return;
   stUi.thumbs.set(src, "");
-  try {
+  session.thumbQueue = session.thumbQueue.then(async () => {
+    if (stSession !== session) return;
     const r = await rec("thumb\t" + src);
-    if (r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
-  } catch {}
+    if (stSession === session && r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
+  }).catch(() => {});
 }
 
 // every edit point (for snapping and ↑ ↓)
@@ -2663,8 +2736,8 @@ function stSetupTimelineInput() {
         tip.textContent = m.vol + "%";
         Object.assign(tip.style, { left: ev.clientX + 12 + "px", top: ev.clientY - 28 + "px" });
       };
-      window.addEventListener("pointermove", mv);
-      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true });
+      window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const fl = e.target.closest(".st-flag");
@@ -2672,12 +2745,12 @@ function stSetupTimelineInput() {
       e.preventDefault();
       const w = fl.dataset.flag;
       const mv = (ev) => { stUi["mark" + w] = Math.round(stSnap(stTimeAt(ev.clientX)) * 100) / 100; stDrawTimeline(); };
-      window.addEventListener("pointermove", mv);
+      window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
       window.addEventListener("pointerup", () => {
         window.removeEventListener("pointermove", mv);
         if (stUi.markA != null && stUi.markB != null && stUi.markB < stUi.markA) [stUi.markA, stUi.markB] = [stUi.markB, stUi.markA];
         stDrawTimeline(); stRenderInspector();
-      }, { once: true });
+      }, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const mk = e.target.closest(".st-marker");
@@ -2687,9 +2760,9 @@ function stSetupTimelineInput() {
       e.preventDefault();
       stPush();
       stUi.drag = { type: "marker", id: m.id, x0: e.clientX, moved: false, origT: m.t };
-      window.addEventListener("pointermove", stDragMoveFrame);
-      window.addEventListener("pointerup", stDragEnd, { once: true });
-      window.addEventListener("pointercancel", stDragCancel, { once: true });
+      window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const cut = e.target.closest(".st-cut, .st-trans");
@@ -2699,9 +2772,9 @@ function stSetupTimelineInput() {
       stPush();
       stUi.drag = { type: "roll", i, x0: e.clientX, moved: false, isCut: !!cut.dataset.cut, cx: e.clientX, cy: e.clientY,
         a: JSON.parse(JSON.stringify(st.clips[i])), b: JSON.parse(JSON.stringify(st.clips[i + 1])) };
-      window.addEventListener("pointermove", stDragMoveFrame);
-      window.addEventListener("pointerup", stDragEnd, { once: true });
-      window.addEventListener("pointercancel", stDragCancel, { once: true });
+      window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const b = e.target.closest(".st-block");
@@ -2773,9 +2846,9 @@ function stSetupTimelineInput() {
       }
     }
     e.preventDefault();
-    window.addEventListener("pointermove", stDragMoveFrame);
-    window.addEventListener("pointerup", stDragEnd, { once: true });
-      window.addEventListener("pointercancel", stDragCancel, { once: true });
+    window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
   });
   // drag the picture to reframe the main clip
   $("#stStage").addEventListener("pointerdown", (e) => {
@@ -2792,8 +2865,8 @@ function stSetupTimelineInput() {
       if (freeY > 1) kfPut(c, "panY", lt, clamp(p0.panY - (ev.clientY - p0.y) / freeY, 0, 1));
       stPlace(stUi.t);
     };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+    window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
   });
 }
 // source seconds per timeline second for a clip (1 for ramps: close enough for trimming)
@@ -3799,8 +3872,8 @@ function stRampEditor(c) {
       stDrawTimeline();
       stPlace(stUi.t);
     };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+    window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
   });
   svg.addEventListener("dblclick", (e) => {
     stPush();
@@ -3935,10 +4008,11 @@ function stSyncOverlays(t, gf) {
   if (!host) return;
   const SW = $("#stStage").clientWidth, SH = $("#stStage").clientHeight;
   const ids = new Set(st.overlays.map((o) => o.id));
-  for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { el.querySelector("video")?.pause(); el.remove(); stUi.ovEls.delete(id); }
+  for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { stReleaseMedia(el.querySelector("video")); el.remove(); stUi.ovEls.delete(id); }
   for (const o of st.overlays) {
     let el = stUi.ovEls.get(o.id);
     if (!el || el.dataset.src !== o.src) {
+      stReleaseMedia(el?.querySelector("video"));
       el?.remove();
       const media = o.kind === "image" ? h("img", { src: convertFileSrc(o.src), draggable: false }) : h("video", { src: convertFileSrc(o.src), preload: "auto", playsinline: true });
       el = h("div", { class: "st-ov", "data-id": o.id }, media, h("div", { class: "st-ovborder" }), h("div", { class: "st-ovhandle" }));
@@ -4056,29 +4130,60 @@ function stOvDrag(e, id) {
     }
     stPlace(stUi.t);
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }
 
 // ---------------- waveforms ----------------
 function stPeaks(src) {
-  const hit = stUi.peaks.get(src);
-  if (hit) return hit.data || null;
-  const job = { data: null, tries: 0 };
-  stUi.peaks.set(src, job);
+  return stAudioAnalysis(stUi.peaks, "peaks", src, 60, 1200, (j) => ({
+    rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))),
+  }), () => {
+    clearTimeout(stUi.waveT);
+    stUi.waveT = setTimeout(stDrawTimeline, 150);
+  });
+}
+
+function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw) {
+  const session = stSession;
+  if (!session) return null;
+  const hit = cache.get(src);
+  if (hit) return hit.data;
+  const job = { data: null };
+  cache.set(src, job);
+  const { signal } = session.controller;
+  let tries = 0, timer = 0;
+  const cancel = () => clearTimeout(timer);
   const ask = async () => {
+    await stAnalysisStopped;
+    if (signal.aborted) return;
     try {
-      const r = await rec("peaks\t" + src);
-      if (r.ok && r.file) {
-        const j = await (await fetch(convertFileSrc(r.file))).json();
-        job.data = { rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))) };
-        clearTimeout(stUi.waveT);
-        stUi.waveT = setTimeout(stDrawTimeline, 150);
+      session.requestedAnalysis = true;
+      const request = rec(kind + "\t" + src);
+      session.analysisRequests.add(request);
+      let reply;
+      try { reply = await request; }
+      finally { session.analysisRequests.delete(request); }
+      if (signal.aborted) return;
+      if (reply.ok && reply.file) {
+        const response = await fetch(convertFileSrc(reply.file), { signal });
+        const data = await response.json();
+        if (signal.aborted) return;
+        job.data = decode(data);
+        redraw();
+      } else if (reply.pending && tries++ < retries) {
+        timer = setTimeout(ask, delay);
         return;
       }
-      if (r.pending && job.tries++ < 60) setTimeout(ask, 1200);
-    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
+    } catch {
+      if (!signal.aborted && tries++ < 5) {
+        timer = setTimeout(ask, 3000);
+        return;
+      }
+    }
+    signal.removeEventListener("abort", cancel);
   };
+  signal.addEventListener("abort", cancel, { once: true });
   ask();
   return null;
 }
@@ -4439,8 +4544,8 @@ document.addEventListener("pointerdown", (e) => {
     kfPut(ti, "y", lt0, clamp(p0.ty + (ev.clientY - p0.y) / stage.height, 0, 1));
     stPaint();
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }, true);
 
 // ---------------- AI subtitles ----------------
@@ -4646,8 +4751,8 @@ document.addEventListener("pointerdown", (e) => {
     if (Math.abs(ss.x - 0.5) < 0.012) ss.x = 0.5;
     stPaint();
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }, true);
 
 // ---------------- beat sync ----------------

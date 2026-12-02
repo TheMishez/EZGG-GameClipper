@@ -190,6 +190,10 @@ npm run build      # NSIS installer, bundles ezgg-recorder.exe
 
 Studio renders exports in a separate Windows worker at below-normal process priority. Close the export dialog to keep editing while the queue runs. Keep the app open until export finishes. Capture and export can still share GPU and memory bandwidth.
 
+Studio releases its preview when you switch to Clips or Quick Edit, or minimize the window. Reopening Studio restores the project and playhead with playback paused. Waveform and spectrum analysis resume on demand. Active exports continue in their worker.
+
+For Windows performance testing, record the same gameplay scene with Clips visible, with Studio playing, after returning to Clips, and after minimizing from Studio. Compare game frame times, recorder drops and app CPU/GPU usage. Repeat while exporting to measure GPU contention separately from idle Studio work.
+
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 
 Every push builds on GitHub Actions. Pushes to `main` publish a release with the installer and auto-update.

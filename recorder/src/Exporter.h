@@ -20,6 +20,7 @@ std::wstring ThumbPath(const std::wstring& mp4);
 bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg);
 // Waveform peaks for the editor timeline. Returns {"ok":true,"file":"...json"}, or {"ok":false,"pending":true}
 // while it's being built in the background (ask again in a moment).
+void CancelAudioAnalysis();
 std::string PeaksRequest(const std::wstring& media);
 std::string SpectrumRequest(const std::wstring& media);  // sound visualizer bands, cached like the waveforms
 // Offline speech-to-text with the bundled whisper-cli.exe (see Exporter.cpp).

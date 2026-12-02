@@ -3390,7 +3390,11 @@ std::string B64(const std::vector<uint8_t>& d) {
   }
   return o;
 }
-bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
+// The cache thread checks this between decode batches. Cancelled jobs never cache a "no audio" result.
+std::atomic<uint64_t> g_analysisGeneration{0};
+
+bool BuildPeaks(const std::wstring& media, const std::wstring& out, uint64_t generation) {
+  if (generation != g_analysisGeneration.load()) return false;
   com_ptr<IMFSourceReader> r;
   if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, r.put()))) return false;
   std::vector<DWORD> streams;
@@ -3419,6 +3423,7 @@ bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
       const int64_t per = std::max<int64_t>(1, in.rate / rate);
       int64_t done = 0;
       for (;;) {
+        if (generation != g_analysisGeneration.load()) return false;
         in.Ensure(done + in.rate);  // ~1 s at a time
         if (!in.haveBase) break;
         const int64_t have = in.base + int64_t(in.buf.size() / 2);
@@ -3439,6 +3444,7 @@ bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
     json += (k ? ",\"" : "\"") + B64(pk) + "\"";
   }
   json += "]}";
+  if (generation != g_analysisGeneration.load()) return false;
   FILE* f = _wfopen(out.c_str(), L"wb");
   if (!f) return false;
   fwrite(json.data(), 1, json.size(), f);
@@ -3469,8 +3475,9 @@ void FftInPlace(std::vector<std::complex<float>>& a) {
     }
   }
 }
-bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
+bool BuildSpectrum(const std::wstring& media, const std::wstring& out, uint64_t generation) {
   constexpr int kFps = 30, kBands = 64, kN = 2048;
+  if (generation != g_analysisGeneration.load()) return false;
   com_ptr<IMFSourceReader> r;
   if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, r.put()))) return false;
   std::vector<DWORD> streams;
@@ -3504,6 +3511,7 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
     for (int b = 0; b <= kBands; ++b)
       edge[b] = std::clamp(int(40.0 * std::pow(hiHz / 40.0, double(b) / kBands) * kN / in.rate), 1, kN / 2 - 1);
     for (size_t f = 0; f < frames; ++f) {
+      if (generation != g_analysisGeneration.load()) return false;
       const int64_t center = int64_t(double(f) / kFps * in.rate), from = center - kN / 2;
       in.Ensure(center + kN / 2);
       if (!in.haveBase) break;
@@ -3536,6 +3544,7 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
   }
   std::string json = "{\"ok\":true,\"fps\":" + std::to_string(kFps) + ",\"bands\":" + std::to_string(kBands) +
                      ",\"dur\":" + std::to_string(dur) + ",\"data\":\"" + B64(q) + "\"}";
+  if (generation != g_analysisGeneration.load()) return false;
   FILE* f = _wfopen(out.c_str(), L"wb");
   if (!f) return false;
   fwrite(json.data(), 1, json.size(), f);
@@ -3544,7 +3553,12 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
 }
 
 std::mutex g_peakM;
-std::deque<std::pair<std::wstring, bool>> g_peakQ;  // media, spectrum?
+struct AnalysisJob {
+  std::wstring media, out;
+  bool spectrum;
+  uint64_t generation;
+};
+std::deque<AnalysisJob> g_peakQ;
 std::set<std::wstring> g_peakBusy;
 bool g_peakThread = false;
 }  // namespace
@@ -3552,39 +3566,35 @@ bool g_peakThread = false;
 static std::string CacheRequest(const std::wstring& media, bool spectrum) {
   const std::wstring path = spectrum ? SpectrumPath(media) : PeaksPath(media);
   if (path.empty()) return "{\"ok\":false,\"error\":\"missing\"}";
-  {
-    std::lock_guard lk(g_peakM);
-    WIN32_FILE_ATTRIBUTE_DATA fa{};
-    if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0)
-      return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";  // the app reads the file itself
-  }
   std::lock_guard lk(g_peakM);
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0)
+    return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
   if (!g_peakBusy.count(path)) {
     g_peakBusy.insert(path);
-    g_peakQ.push_back({media, spectrum});
+    g_peakQ.push_back({media, path, spectrum, g_analysisGeneration.load()});
     if (!g_peakThread) {
       g_peakThread = true;
       std::thread([] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         for (;;) {
-          std::wstring m;
-          bool spec = false;
+          AnalysisJob job;
           {
             std::lock_guard lk2(g_peakM);
             if (g_peakQ.empty()) { g_peakThread = false; break; }
-            m = g_peakQ.front().first;
-            spec = g_peakQ.front().second;
+            job = std::move(g_peakQ.front());
             g_peakQ.pop_front();
           }
-          const std::wstring out = spec ? SpectrumPath(m) : PeaksPath(m);
+          const auto& out = job.out;
+          const bool spec = job.spectrum;
           bool built = false;
-          try { built = !out.empty() && (spec ? BuildSpectrum(m, out) : BuildPeaks(m, out)); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
-          if (!out.empty() && !built) {
+          try { built = spec ? BuildSpectrum(job.media, out, job.generation) : BuildPeaks(job.media, out, job.generation); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
+          std::lock_guard lk2(g_peakM);
+          if (job.generation == g_analysisGeneration.load() && !built) {
             FILE* f = _wfopen(out.c_str(), L"wb");  // remember "no audio" so we don't retry forever
             if (f) { fputs(spec ? "{\"ok\":true,\"fps\":30,\"bands\":64,\"dur\":0,\"data\":\"\"}" : "{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
           }
-          std::lock_guard lk2(g_peakM);
           g_peakBusy.erase(out);
         }
         CoUninitialize();
@@ -3596,6 +3606,13 @@ static std::string CacheRequest(const std::wstring& media, bool spectrum) {
 
 std::string PeaksRequest(const std::wstring& media) { return CacheRequest(media, false); }
 std::string SpectrumRequest(const std::wstring& media) { return CacheRequest(media, true); }
+
+void CancelAudioAnalysis() {
+  std::lock_guard lk(g_peakM);
+  ++g_analysisGeneration;
+  for (const auto& job : g_peakQ) g_peakBusy.erase(job.out);
+  g_peakQ.clear();
+}
 
 // ---------------- subtitles (whisper.cpp, offline) ----------------
 // transcribe\t{"src":..., "stream": -1 (all sound) | n, "model": "small", "lang": "auto"}

@@ -15,7 +15,7 @@ function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
     document: { addEventListener() {} },
     $: (selector) => ({ "#stTl": timeline, "#stZoom": slider })[selector],
     clips: [],
-    fixture: { clips, markers },
+    fixture: { clips, markers, Controller: AbortController },
     S: {},
     exportsDir: () => "Exports/",
     inputsPlacement: () => ({}),
@@ -178,4 +178,105 @@ test("FX mix interpolates active filters and leaves unrelated filters alone", ()
   near(fx.glow, 0.6);
   near(fx.blur, 0.4);
   assert.equal(run("stBuildSpec('QA', 'yt1080').fxRegions[0].blend"), "mix");
+});
+
+test("suspending Studio releases preview resources and keeps the project and export queue", async () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`
+    AbortController = fixture.Controller;
+    cancelled = [];
+    cancelAnimationFrame = (id) => cancelled.push(id);
+    clearTimeout = () => {};
+    const released = [];
+    const media = (name) => ({
+      dataset: { src: name }, pause() {}, removeAttribute(attr) { if (attr === "src") released.push(name); }, load() {},
+    });
+    const video = media("video"), audio = media("audio"), canvas = { width: 30, height: 20 };
+    const controller = new AbortController();
+    stSession = { controller, stage: { querySelectorAll: (tag) => tag === "canvas" ? [canvas] : [video] } };
+    stUi.audio.set("music", audio);
+    stUi.ovEls.set("overlay", { querySelector: () => video });
+    stUi.ov = { dispose: () => released.push("overlay") };
+    stUi.glx = { gl: { getExtension: () => ({ loseContext: () => released.push("gpu") }) } };
+    stUi.refreshFrame = 2;
+    stDragFrame = 3;
+    stUi.playing = true;
+    stUi.t = 4;
+    stQueue.push({ status: "running" });
+  `);
+  assert.equal(run("stSuspend()"), true);
+  assert.equal(run("stSuspend()"), false);
+  assert.equal(run("JSON.stringify(released)"), '["video","audio","overlay","gpu"]');
+  assert.equal(run("controller.signal.aborted && cancelled.includes(2) && cancelled.includes(3)"), true);
+  assert.equal(run("stUi.audio.size + stUi.ovEls.size + canvas.width + canvas.height"), 0);
+  assert.equal(run("stUi.playing"), false);
+  assert.equal(run("stUi.t"), 4);
+  assert.equal(run("st.clips[0].id"), "a");
+  assert.equal(run("stQueue[0].status"), "running");
+});
+
+test("analysis drains stale requests and cancels the native queue before restarting", async () => {
+  const { run } = loadStudio();
+  const flush = () => new Promise(setImmediate);
+  run(`
+    AbortController = fixture.Controller;
+    clearTimeout = () => {};
+    cancelAnimationFrame = () => {};
+    const calls = [];
+    const newSession = () => ({
+      controller: new AbortController(), stage: { querySelectorAll: () => [] }, analysisRequests: new Set(),
+    });
+    let reply;
+    rec = (cmd) => { calls.push(cmd); return new Promise((resolve) => { reply = resolve; }); };
+    invoke = (_, { cmd }) => { calls.push(cmd); return Promise.resolve(); };
+    stSession = newSession();
+    stPeaks("old.mp4");
+  `);
+  await flush();
+  run('stSuspend(); stSession = newSession(); stSpectrum("new.mp4");');
+  await flush();
+  assert.equal(run("calls.length"), 1);
+  run("reply({ pending: true });");
+  await flush();
+  assert.deepEqual(JSON.parse(run("JSON.stringify(calls)")), ["peaks\told.mp4", "cancel_analysis", "spectrum\tnew.mp4"]);
+  run("reply({ pending: false });");
+});
+
+test("leaving Studio for Clips tears down preview before clearing the editor", () => {
+  const main = readFileSync(join(__dirname, "../app/src/main.js"), "utf8");
+  const renderPage = main.slice(main.indexOf("function renderPage()"), main.indexOf("// search across every page"));
+  const calls = [];
+  vm.runInNewContext(renderPage + "\nrenderPage();", {
+    page: "library",
+    $: () => ({ set innerHTML(_) { calls.push("clear"); } }),
+    stSuspend: () => calls.push("suspend"),
+    stopMeter() {},
+    renderLibrary: () => calls.push("clips"),
+  });
+  assert.deepEqual(calls, ["suspend", "clear", "clips"]);
+});
+
+test("minimizing Studio stops immediately and a quick restore rebuilds the editor once", () => {
+  const main = readFileSync(join(__dirname, "../app/src/main.js"), "utf8");
+  const lightMode = main.slice(main.indexOf("let lightTimer ="));
+  const calls = [];
+  let visibilityChange;
+  const document = {
+    hidden: true,
+    addEventListener(event, callback) { if (event === "visibilitychange") visibilityChange = callback; },
+  };
+  vm.runInNewContext(lightMode, {
+    document, page: "editor",
+    $: () => null,
+    stSuspend: () => { calls.push("suspend"); return true; },
+    renderPage: () => calls.push("rebuild"),
+    setTimeout: () => { calls.push("schedule light mode"); return 1; },
+    clearTimeout() {},
+  });
+  visibilityChange();
+  assert.deepEqual(calls, ["suspend", "schedule light mode"]);
+  document.hidden = false;
+  visibilityChange();
+  visibilityChange();
+  assert.deepEqual(calls, ["suspend", "schedule light mode", "rebuild"]);
 });
