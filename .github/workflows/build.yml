@@ -4,7 +4,7 @@ on:
   push:
     paths-ignore: ['docs/**', 'README.md', 'LICENSE']
   pull_request:
-    branches: [main]
+    branches: [main, studio-v1]
   workflow_dispatch:
 
 permissions:
@@ -66,6 +66,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      - name: Check JavaScript syntax
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem app/src -Recurse -Filter *.js
+          foreach ($file in $files) {
+            Get-Content $file.FullName -Raw | node --input-type=module --check
+            if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed: $($file.FullName)" }
+          }
 
       - uses: Swatinem/rust-cache@v2
         with:
