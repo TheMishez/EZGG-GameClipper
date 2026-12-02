@@ -727,21 +727,31 @@ fn studio_list() -> Vec<Value> {
     let mut v: Vec<(std::time::SystemTime, String)> = fs::read_dir(projects_dir())
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.path().extension().map_or(false, |x| x == "json"))
-                .map(|e| {
+                .filter_map(|e| {
+                    let file = e.file_name().to_string_lossy().into_owned();
+                    // Include backup-only projects left behind if the app was interrupted
+                    // between moving the old save aside and installing the new save.
+                    let name = file.strip_suffix(".json.bak")
+                        .or_else(|| file.strip_suffix(".json"))?
+                        .to_string();
                     let m = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-                    (m, e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned())
+                    Some((m, name))
                 })
                 .collect()
         })
         .unwrap_or_default();
     v.sort_by(|a, b| b.0.cmp(&a.0));
+    // Prefer the normal project file when both it and its backup exist.
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|(_, name)| seen.insert(name.clone()));
     v.into_iter()
         .map(|(m, n)| {
             let secs = m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             // a short summary for the Projects page (first clip for the thumbnail, length, shape)
-            let pj: Value = fs::read_to_string(projects_dir().join(format!("{n}.json")))
-                .ok()
+            // If the main file is missing or damaged, build the summary from the recoverable backup.
+            let backup = projects_dir().join(format!("{n}.json.bak"));
+            let pj: Value = fs::read_to_string(projects_dir().join(format!("{n}.json"))).ok()
+                .or_else(|| fs::read_to_string(&backup).ok())
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(Value::Null);
             let clips = pj.get("clips").and_then(|c| c.as_array()).cloned().unwrap_or_default();
