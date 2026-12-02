@@ -827,6 +827,9 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .wn-sec ul { margin: 0 0 10px 18px; padding: 0; display: grid; gap: 7px; font-size: 13.5px; }
 .st-fxitem i { color: #b04cff; }
 .st-fx-search { width: 100%; box-sizing: border-box; margin: 4px 0 8px; }
+.st-fx-filters { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 9px; }
+.st-fx-filter { border: 1px solid var(--line); background: var(--panel2); color: var(--muted); border-radius: 99px; padding: 5px 9px; font-size: 10px; cursor: pointer; }
+.st-fx-filter:hover, .st-fx-filter.on { border-color: var(--accent); color: var(--text); background: rgba(var(--accent-rgb), .12); }
 .perf { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; width: 100%; }
 .perf-cell { display: flex; flex-direction: column; gap: 2px; background: var(--panel2); border-radius: 9px; padding: 10px 12px; min-width: 0; }
 .perf-cell b { font-size: 18px; font-weight: 800; }
