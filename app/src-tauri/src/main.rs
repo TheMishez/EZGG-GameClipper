@@ -180,20 +180,17 @@ async fn save_settings(app: tauri::AppHandle, settings: Value) -> Result<(), Str
 }
 
 // Input-overlay placement is supplied in each export spec and has no effect on live capture.
-fn only_inputs_position_changed(mut previous: Value, mut next: Value) -> bool {
-    if previous["ui"]["inputsPos"] == next["ui"]["inputsPos"] {
-        return false;
-    }
+fn recorder_settings_changed(mut previous: Value, mut next: Value) -> bool {
     for settings in [&mut previous, &mut next] {
         if let Some(ui) = settings.get_mut("ui").and_then(Value::as_object_mut) {
             ui.remove("inputsPos");
         }
     }
-    previous == next
+    previous != next
 }
 
 fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
-    let reload = !only_inputs_position_changed(get_settings(), settings.clone());
+    let reload = recorder_settings_changed(get_settings(), settings.clone());
     fs::create_dir_all(app_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(), text).map_err(|e| e.to_string())?;
@@ -217,8 +214,9 @@ mod settings_tests {
         let previous = json!({"ui": {"showInputs": true}, "video": {"fps": 60}});
         let moved = json!({"ui": {"showInputs": true, "inputsPos": {"x": 0.1}}, "video": {"fps": 60}});
         let changed_fps = json!({"ui": {"showInputs": true, "inputsPos": {"x": 0.1}}, "video": {"fps": 120}});
-        assert!(only_inputs_position_changed(previous.clone(), moved));
-        assert!(!only_inputs_position_changed(previous, changed_fps));
+        assert!(!recorder_settings_changed(previous.clone(), previous.clone()));
+        assert!(!recorder_settings_changed(previous.clone(), moved));
+        assert!(recorder_settings_changed(previous, changed_fps));
     }
 }
 
