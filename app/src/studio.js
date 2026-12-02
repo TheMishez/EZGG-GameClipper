@@ -2427,6 +2427,7 @@ function stSetupTimelineInput() {
         a: JSON.parse(JSON.stringify(st.clips[i])), b: JSON.parse(JSON.stringify(st.clips[i + 1])) };
       window.addEventListener("pointermove", stDragMoveFrame);
       window.addEventListener("pointerup", stDragEnd, { once: true });
+      window.addEventListener("pointercancel", stDragCancel, { once: true });
       return;
     }
     const b = e.target.closest(".st-block");
@@ -2457,6 +2458,7 @@ function stSetupTimelineInput() {
     e.preventDefault();
     window.addEventListener("pointermove", stDragMoveFrame);
     window.addEventListener("pointerup", stDragEnd, { once: true });
+      window.addEventListener("pointercancel", stDragCancel, { once: true });
   });
   // drag the picture to reframe the main clip
   $("#stStage").addEventListener("pointerdown", (e) => {
@@ -2664,6 +2666,24 @@ function stTrimGhost(it, o, d, e) {
     : `Starts at ${fmtT(it.in)}` + (cut > 0.01 ? ` · cutting ${cut.toFixed(1)} s` : cut < -0.01 ? ` · adding ${(-cut).toFixed(1)} s` : "");
   document.body.append(h("div", { class: "st-trimtip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` }, tip));
 }
+function stDragCancel() {
+  // A cancelled pointer has no pointer-up. Apply any already-received movement,
+  // then release the drag cleanly and keep the last valid edit.
+  if (stDragFrame) cancelAnimationFrame(stDragFrame);
+  stDragFrame = 0;
+  const pending = stDragPending;
+  stDragPending = null;
+  if (pending) stDragMove(pending);
+  document.querySelectorAll(".st-trimtip").forEach((x) => x.remove());
+  window.removeEventListener("pointermove", stDragMoveFrame);
+  window.removeEventListener("pointerup", stDragEnd);
+  const d = stUi.drag;
+  stUi.drag = null;
+  if (!d || d.type === "scrub") return;
+  if (!d.moved) { stUi.undo.pop(); stRenderInspector(); return; }
+  if (d.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: d.fade.owner };
+  stChanged(true);
+}
 function stDragEnd(e) {
   // Apply the pointer-up position too, and cancel any queued frame before committing the edit.
   if (stDragFrame) cancelAnimationFrame(stDragFrame);
@@ -2673,6 +2693,7 @@ function stDragEnd(e) {
   document.querySelectorAll(".st-trimtip").forEach((x) => x.remove());
   if (stUi.drag?.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: stUi.drag.fade.owner };  // show its settings
   window.removeEventListener("pointermove", stDragMoveFrame);
+  window.removeEventListener("pointercancel", stDragCancel);
   const d = stUi.drag;
   stUi.drag = null;
   if (!d || d.type === "scrub") return;
