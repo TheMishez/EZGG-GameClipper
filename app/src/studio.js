@@ -32,7 +32,7 @@ const ST_ANIM_IN = [["none", "None"], ["fade", "Fade"], ["pop", "Pop"], ["slide_
 const ST_ANIM_OUT = [["none", "None"], ["fade", "Fade"], ["slide_down", "Slide down"], ["pop", "Pop"]];
 
 let st = null; // studio project
-const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "", revision: 0, savedRevision: 0, saveChain: Promise.resolve() };
+const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "", revision: 0, savedRevision: 0, saveChain: Promise.resolve(), multi: [] };
 let edTab = "simple";
 
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -1945,7 +1945,7 @@ function stDrawTimeline() {
       h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S")) : null);
   // tracks with nothing on them are drawn slim, so the busy ones get the room
   const track = (kind, label, kids, bus, extra = "") => h("div", { class: `st-track k-${kind} ${extra}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind }, header(label, bus), ...kids);
-  const isSel = (kind, id) => stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"));
+  const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
       h("div", { class: "st-h l", "data-edge": "l" }), body, h("div", { class: "st-h r", "data-edge": "r" }),
@@ -2457,6 +2457,14 @@ function stSetupTimelineInput() {
         return;
       }
       if (kind === "clipA") kind = "clip"; // the audio of a V1 clip selects that clip
+      if (e.shiftKey) {
+        const keyKind = kind === "clipA" ? "clip" : kind;
+        const at = stUi.multi.findIndex((x) => x.kind === keyKind && x.id === id);
+        if (at >= 0) stUi.multi.splice(at, 1); else stUi.multi.push({ kind: keyKind, id });
+        stUi.sel = stUi.multi.length ? stUi.multi[stUi.multi.length - 1] : null;
+        stDrawTimeline(); stRenderInspector(); e.preventDefault(); return;
+      }
+      stUi.multi = [];
       stUi.sel = { kind, id };
       const it = stSelItem();
       stPush();
@@ -2742,7 +2750,20 @@ function stSplit() {
   const c = st.clips[i];
   if (!c || !stSplitAt("clip", c.id, t)) toast("Move the playhead inside a clip to split it");
 }
-function stDelete() {
+function stDelete(ripple = false) {
+  if (stUi.multi.length) {
+    const chosen = [...stUi.multi];
+    stPush();
+    for (const x of chosen) {
+      if (x.kind === "clip") st.clips = st.clips.filter((v) => v.id !== x.id);
+      else if (x.kind === "title") st.titles = st.titles.filter((v) => v.id !== x.id);
+      else if (x.kind === "ov") st.overlays = st.overlays.filter((v) => v.id !== x.id);
+      else if (x.kind === "sub") st.subs = st.subs.filter((v) => v.id !== x.id);
+      else if (x.kind === "fxr") st.fxr = st.fxr.filter((v) => v.id !== x.id);
+      else st.music = st.music.filter((v) => v.id !== x.id);
+    }
+    stUi.multi = []; stUi.sel = null; stChanged(true); return;
+  }
   const s = stUi.sel;
   if (!s) return toast("Click a clip, transition, text, overlay or audio block first");
   // a speed section: Del takes the speed off (keeps the footage); Del again deletes the footage
@@ -2752,6 +2773,12 @@ function stDelete() {
     const touches = (q) => q && c && q.src === c.src && (Math.abs(q.out - c.in) < 0.02 || Math.abs(c.out - q.in) < 0.02);
     if (stSpedUp(c) && (c.speedSec || touches(st.clips[k - 1]) || touches(st.clips[k + 1]))) return stRemoveSpeed(c);
   }
+  const item = stSelItem();
+  let rippleBy = 0, rippleAt = 0;
+  if (ripple && item) {
+    if (s.kind === "clip") { const L = stTimes(), i = st.clips.indexOf(item); rippleAt = L.start[i] + L.dur[i]; rippleBy = L.dur[i]; }
+    else { rippleAt = item.at + item.dur; rippleBy = item.dur; }
+  }
   stPush();
   if (s.kind === "trans") { const c = st.clips.find((x) => x.id === s.id); if (c) c.tr = null; }
   else if (s.kind === "clip") st.clips = st.clips.filter((x) => x.id !== s.id);
@@ -2760,7 +2787,16 @@ function stDelete() {
   else if (s.kind === "sub") st.subs = st.subs.filter((x) => x.id !== s.id);
   else if (s.kind === "fxr") st.fxr = st.fxr.filter((x) => x.id !== s.id);
   else st.music = st.music.filter((x) => x.id !== s.id);
-  stUi.sel = null;
+  if (rippleBy > 0) {
+    const shiftLater = (arr) => { for (const x of arr) if (x.at >= rippleAt - 0.001) x.at = Math.max(0, x.at - rippleBy); };
+    if (s.kind === "clip") { shiftLater(st.titles); shiftLater(st.overlays); shiftLater(st.subs); shiftLater(st.music); shiftLater(st.fxr); for (const m of st.markers) if (m.t >= rippleAt - 0.001) m.t = Math.max(0, m.t - rippleBy); }
+    else if (s.kind === "title") shiftLater(st.titles);
+    else if (s.kind === "ov") shiftLater(st.overlays);
+    else if (s.kind === "sub") shiftLater(st.subs);
+    else if (s.kind === "fxr") shiftLater(st.fxr);
+    else if (s.kind === "music") shiftLater(st.music);
+  }
+  stUi.multi = []; stUi.sel = null;
   stChanged(true);
 }
 function stDuplicate() {
@@ -2812,7 +2848,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.ctrlKey) return;
   else if (k === " ") { e.preventDefault(); stToggle(); }
   else if (k === "s" || k === "c") stSplit();
-  else if (k === "delete" || k === "backspace") stDelete();
+  else if (k === "delete" || k === "backspace") stDelete(e.shiftKey);
   else if (k === "escape") { stUi.sel = null; stSetTool("select"); stRenderInspector(); stDrawTimeline(); }
   else if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); stStop(); stSeek(stUi.t + (k === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : 1 / 60)); }
   else if (k === "arrowup" || k === "arrowdown") { e.preventDefault(); stJump(k === "arrowdown" ? 1 : -1); }
