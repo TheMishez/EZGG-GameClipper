@@ -179,7 +179,21 @@ async fn save_settings(app: tauri::AppHandle, settings: Value) -> Result<(), Str
         .map_err(|e| e.to_string())?
 }
 
+// Input-overlay placement is supplied in each export spec and has no effect on live capture.
+fn only_inputs_position_changed(mut previous: Value, mut next: Value) -> bool {
+    if previous["ui"]["inputsPos"] == next["ui"]["inputsPos"] {
+        return false;
+    }
+    for settings in [&mut previous, &mut next] {
+        if let Some(ui) = settings.get_mut("ui").and_then(Value::as_object_mut) {
+            ui.remove("inputsPos");
+        }
+    }
+    previous == next
+}
+
 fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
+    let reload = !only_inputs_position_changed(get_settings(), settings.clone());
     fs::create_dir_all(app_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(), text).map_err(|e| e.to_string())?;
@@ -188,8 +202,24 @@ fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), 
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     set_autostart(&app, autostart);
-    let _ = pipe_cmd("reload"); // recorder restarts its pipeline with the new settings
+    if reload {
+        let _ = pipe_cmd("reload"); // recorder restarts its pipeline with the new settings
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn input_overlay_position_does_not_require_restarting_capture() {
+        let previous = json!({"ui": {"showInputs": true}, "video": {"fps": 60}});
+        let moved = json!({"ui": {"showInputs": true, "inputsPos": {"x": 0.1}}, "video": {"fps": 60}});
+        let changed_fps = json!({"ui": {"showInputs": true, "inputsPos": {"x": 0.1}}, "video": {"fps": 120}});
+        assert!(only_inputs_position_changed(previous.clone(), moved));
+        assert!(!only_inputs_position_changed(previous, changed_fps));
+    }
 }
 
 #[cfg(windows)]
