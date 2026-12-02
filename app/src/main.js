@@ -403,7 +403,7 @@ const PAGES = [
         { k: "streamer.enabled", type: "toggle", label: "Streamer mode", desc: () => !get("streamer.enabled") ? "Off." :
           !get("streamer.channel") ? "Type your Twitch channel below." :
           status?.chatConnected ? `✓ Reading #${status.chatChannel} chat · ${status.chatPerMin} messages in the last minute${status?.streamSession ? " · recording this stream for highlights" : ""}` :
-          "Connecting to chat… (it works while the recorder runs, live or not)" },
+          get("streamer.keepConnectedWhenIdle") ? "Connecting to Twitch chat…" : "Twitch connects when capture starts. Turn on the option below to stay connected while waiting for a game." },
         { k: "streamer.channel", type: "text", label: "Twitch channel", placeholder: "yourname", show: () => get("streamer.enabled"),
           desc: "Just your channel name. Chat is read like a viewer who isn't logged in, so no password or account link is needed." },
         { k: "streamer.keepConnectedWhenIdle", type: "toggle", label: "Stay connected while waiting for a game", show: () => get("streamer.enabled"),
