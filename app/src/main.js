@@ -25,6 +25,8 @@ let outDir = "";
 
 // ---------------- helpers ----------------
 const get = (path) => (path ? path.split(".").reduce((o, k) => (o == null ? o : o[k]), S) : undefined);
+// Match the recorder's migration default while preserving an explicit user choice.
+const streamerIdleConnection = () => get("streamer.keepConnectedWhenIdle") ?? !!get("streamer.enabled");
 // EZGGco links (same as ezggco.com)
 const LINKS = { discord: "https://discord.gg/Shy9t3n9yQ", x: "https://x.com/EZGGco", site: "https://ezggco.com" };
 function openLink(url) { invoke("open_path", { path: url }).catch(() => {}); }
@@ -403,7 +405,7 @@ const PAGES = [
         { k: "streamer.enabled", type: "toggle", label: "Streamer mode", desc: () => !get("streamer.enabled") ? "Off." :
           !get("streamer.channel") ? "Type your Twitch channel below." :
           status?.chatConnected ? `✓ Reading #${status.chatChannel} chat · ${status.chatPerMin} messages in the last minute${status?.streamSession ? " · recording this stream for highlights" : ""}` :
-          get("streamer.keepConnectedWhenIdle") ? "Connecting to Twitch chat…" : "Twitch connects when capture starts. Turn on the option below to stay connected while waiting for a game." },
+          streamerIdleConnection() ? "Connecting to Twitch chat…" : "Twitch connects when capture starts. Turn on the option below to stay connected while waiting for a game." },
         { k: "streamer.channel", type: "text", label: "Twitch channel", placeholder: "yourname", show: () => get("streamer.enabled"),
           desc: "Just your channel name. Chat is read like a viewer who isn't logged in, so no password or account link is needed." },
         { k: "streamer.keepConnectedWhenIdle", type: "toggle", label: "Stay connected while waiting for a game", show: () => get("streamer.enabled"),
@@ -981,7 +983,7 @@ function logView() {
 
 // ---------------- renderer ----------------
 function control(r) {
-  const v = get(r.k);
+  const v = r.k === "streamer.keepConnectedWhenIdle" ? streamerIdleConnection() : get(r.k);
   const commit = (val) => {
     set(r.k, val);
     r.onchange?.(val);
