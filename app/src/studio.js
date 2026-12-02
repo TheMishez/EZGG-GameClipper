@@ -2828,14 +2828,57 @@ function stSplit() {
 function stDelete(ripple = false) {
   if (stUi.multi.length) {
     const chosen = [...stUi.multi];
-    stPush();
-    for (const x of chosen) {
-      if (x.kind === "clip") st.clips = st.clips.filter((v) => v.id !== x.id);
-      else if (x.kind === "title") st.titles = st.titles.filter((v) => v.id !== x.id);
-      else if (x.kind === "ov") st.overlays = st.overlays.filter((v) => v.id !== x.id);
-      else if (x.kind === "sub") st.subs = st.subs.filter((v) => v.id !== x.id);
-      else if (x.kind === "fxr") st.fxr = st.fxr.filter((v) => v.id !== x.id);
-      else st.music = st.music.filter((v) => v.id !== x.id);
+    if (ripple) {
+      // A ripple operation needs one unambiguous track. Mixed-track selections
+      // remain available through ordinary Delete rather than shifting unrelated lanes.
+      const laneKey = (x) => {
+        if (x.kind === "ov") return `ov:${st.overlays.find((v) => v.id === x.id)?.layer}`;
+        if (x.kind === "music") return `music:${st.music.find((v) => v.id === x.id)?.track || "music"}`;
+        return x.kind;
+      };
+      const lanes = new Set(chosen.map(laneKey));
+      if (lanes.size !== 1) return toast("Ripple-delete one track at a time. Use Delete for mixed-track selections.");
+      const kind = chosen[0].kind;
+      const arr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+      const L = kind === "clip" ? stTimes() : null;
+      const intervals = chosen.map((x) => {
+        const i = arr.findIndex((v) => v.id === x.id), item = arr[i];
+        if (!item) return null;
+        return kind === "clip" ? { id: x.id, start: L.start[i], end: L.start[i] + L.dur[i] - (L.tr[i] || 0) } : { id: x.id, start: item.at, end: item.at + item.dur };
+      }).filter(Boolean).sort((a, b) => a.start - b.start);
+      if (intervals.length !== chosen.length) return toast("One of the selected blocks is no longer on the timeline.");
+      for (let i = 1; i < intervals.length; i++) if (intervals[i].start < intervals[i - 1].end - 0.001) return toast("Ripple-delete overlapping selections separately.");
+      stPush();
+      const removed = new Set(chosen.map((x) => x.id));
+      if (kind === "clip") {
+        st.clips = st.clips.filter((v) => !removed.has(v.id));
+        const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
+        for (const key of ["titles", "overlays", "subs", "music", "fxr"]) for (const item of st[key]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const m of st.markers) m.t = Math.max(0, m.t - shiftAt(m.t));
+      } else {
+        const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
+        for (const item of arr) if (!removed.has(item.id)) {
+          const sameLane = kind !== "ov" || item.layer === arr.find((v) => removed.has(v.id))?.layer;
+          const sameTrack = kind !== "music" || (item.track || "music") === (arr.find((v) => removed.has(v.id))?.track || "music");
+          if (sameLane && sameTrack) item.at = Math.max(0, item.at - shiftAt(item.at));
+        }
+        const kept = arr.filter((v) => !removed.has(v.id));
+        if (kind === "title") st.titles = kept;
+        else if (kind === "ov") st.overlays = kept;
+        else if (kind === "sub") st.subs = kept;
+        else if (kind === "fxr") st.fxr = kept;
+        else st.music = kept;
+      }
+    } else {
+      stPush();
+      for (const x of chosen) {
+        if (x.kind === "clip") st.clips = st.clips.filter((v) => v.id !== x.id);
+        else if (x.kind === "title") st.titles = st.titles.filter((v) => v.id !== x.id);
+        else if (x.kind === "ov") st.overlays = st.overlays.filter((v) => v.id !== x.id);
+        else if (x.kind === "sub") st.subs = st.subs.filter((v) => v.id !== x.id);
+        else if (x.kind === "fxr") st.fxr = st.fxr.filter((v) => v.id !== x.id);
+        else st.music = st.music.filter((v) => v.id !== x.id);
+      }
     }
     stUi.multi = []; stUi.sel = null; stChanged(true); return;
   }
