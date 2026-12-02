@@ -2082,7 +2082,7 @@ async function stThumb(src) {
 function stEditPoints(ignoreId) {
   const L = stTimes();
   const pts = [0, L.total];
-  L.start.forEach((x, i) => pts.push(x, x + L.dur[i]));
+  L.start.forEach((x, i) => { if (st.clips[i]?.id !== ignoreId) pts.push(x, x + L.dur[i]); });
   for (const x of [...st.titles, ...st.subs, ...st.music, ...st.overlays, ...st.fxr]) if (x.id !== ignoreId) pts.push(x.at, x.at + x.dur);
   for (const m of st.markers) pts.push(m.t);
   return pts;
@@ -2604,8 +2604,19 @@ function stDragMove(e) {
     if (d.edge === "fl") it.fadeIn = Math.round(clamp(o.fadeIn + dt, 0, len / 2) * 20) / 20;
     else if (d.edge === "fr") it.fadeOut = Math.round(clamp(o.fadeOut - dt, 0, len / 2) * 20) / 20;
     else if ((d.edge === "l" || d.edge === "r") && stSectionRoll(d, it, o, dt)) { /* moved the border of a speed section */ }
-    else if (d.edge === "l") it.in = clamp(o.in + dt * srcPer(it), 0, o.out - 0.2);
-    else if (d.edge === "r") it.out = clamp(o.out + dt * srcPer(it), o.in + 0.2, o.dur);
+    else if (d.edge === "l" || d.edge === "r") {
+      // Trim against timeline time, not raw source time: this keeps the edge aligned
+      // with nearby cuts, markers and the playhead even when the clip is sped up.
+      const L0 = stTimes(), ci = st.clips.indexOf(it), start0 = L0.start[ci] || 0;
+      const edge0 = start0 + (d.edge === "l" ? 0 : cOut(o));
+      const target = edge0 + dt;
+      const snapped = stSnap(target, it.id);
+      const fps = Math.max(1, Number(st.custom?.fps || ST_PRESETS[st.preset]?.fps || 60));
+      const frameTarget = Math.round(snapped * fps) / fps;
+      const trimDt = frameTarget - edge0;
+      if (d.edge === "l") it.in = clamp(o.in + trimDt * srcPer(it), 0, o.out - 0.2);
+      else it.out = clamp(o.out + trimDt * srcPer(it), o.in + 0.2, o.dur);
+    }
     else if (d.tool === "slip") {
       // same length, different part of the footage
       const len2 = o.out - o.in, k = clamp(o.in - dt * srcPer(it), 0, o.dur - len2);
