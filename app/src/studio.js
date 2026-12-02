@@ -428,6 +428,7 @@ function stRenderBin() {
   }
 }
 async function stAddClip(src, name, at = null) {
+  if (st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding clips.");
   const dur = await probeDur(src);
   if (!dur) return toast("Couldn't read that clip (HEVC clips need the free HEVC Video Extensions to preview)", 5000);
   stPush();
@@ -495,6 +496,7 @@ async function stAttachWebcams() {
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
 async function stAddMusic(src, name, at, track = "music") {
+  if (st.trackLocks?.["music:" + track]) return toast("This audio track is locked. Unlock it before adding audio.");
   const dur = await probeDur(src, "audio");
   if (!dur) return toast("Couldn't read that audio file", 4000);
   stPush();
@@ -505,6 +507,7 @@ async function stAddMusic(src, name, at, track = "music") {
   stChanged(true);
 }
 async function stAddOverlay(src, name, kind, layer, at) {
+  if (st.trackLocks?.["ov:" + layer]) return toast("This overlay track is locked. Unlock it before adding overlays.");
   const info = await probeMedia(src, kind);
   if (!info || (kind === "video" && !info.dur)) return toast("Couldn't read that file", 4000);
   stPush();
@@ -1354,10 +1357,12 @@ function stPlace(t) {
 const ST_CENSOR_NAMES = { blur: "Blur area", pixel: "Pixelate area", black: "Black box" };
 function stAddCensor(mode, at) {
   if (!st.clips.length) return toast("Add a clip first");
+  const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
   const total = stTotal(), a = clamp(at ?? stUi.t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 3);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
+  const r = { id: uid(), at: a, dur: b - a, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
     censor: mode || "blur", box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
@@ -1450,11 +1455,13 @@ const ST_VIZ_BOX = { bars: { x: 0.2, y: 0.72, w: 0.6, h: 0.2 }, mirror: { x: 0.2
   circle: { x: 0.36, y: 0.25, w: 0.28, h: 0.5 }, wave: { x: 0.15, y: 0.72, w: 0.7, h: 0.18 } };
 function stAddViz(style = "mirror") {
   if (!st.clips.length) return toast("Add a clip first");
+  const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
   const total = stTotal();
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < total && x.at + x.dur > 0);
   stPush();
-  const r = { id: uid(), at: 0, dur: total, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
-    viz: { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
+  const r = { id: uid(), at: 0, dur: total, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
+    viz, { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
