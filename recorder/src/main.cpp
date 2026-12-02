@@ -186,7 +186,6 @@ bool Recorder::Start() {
   s_ = LoadSettings();
   outDir_ = ResolveOutputDir(s_);
   nextDetect_ = 0;
-  SyncChat();
   if (s_.recordMode == L"off") {
     Log("Recording is off");
     return true;
@@ -400,6 +399,7 @@ bool Recorder::StartPipeline(HWND window) {
   }
 
   running_ = true;
+  SyncChat();  // optional Twitch services run only while a capture session is active
   if (s_.streamer.enabled) BeginSession();
   if (s_.notify.recordingStarted)
     g_toast.Show(game_.exe.empty() ? L"Recording" : L"Recording " + game_.exe.substr(0, game_.exe.size() - 4),
@@ -447,6 +447,7 @@ void Recorder::StopPipeline() {
   }
   deskOn_ = micOn_ = micMixed_ = discordOn_ = false;
   running_ = false;
+  SyncChat();  // release optional Twitch connections while waiting for the next game
   Log("Capture stopped");
   // let in-flight saves finish (they hold their own packet refs)
   for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);
@@ -634,7 +635,7 @@ void Recorder::SyncChat() {
   }
   spCooldown_ = st.cooldownSec;
   spDelay_ = st.delaySec;
-  const std::wstring watch = st.enabled && st.highlights && st.highlightMode == L"vod" ? st.channel : L"";
+  const std::wstring watch = running_ && st.enabled && st.highlights && st.highlightMode == L"vod" ? st.channel : L"";
   if (watch != watchFor_) {
     watcher_.Stop();
     watchFor_ = watch;
@@ -645,7 +646,7 @@ void Recorder::SyncChat() {
         g_vod.Start(p);
       });
   }
-  const std::wstring want = st.enabled ? st.channel : L"";
+  const std::wstring want = running_ && st.enabled ? st.channel : L"";
   if (want == chatFor_) return;
   chat_.Stop();
   chatFor_ = want;
