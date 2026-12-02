@@ -287,6 +287,7 @@ function stReleaseMedia(media) {
 function stSuspend() {
   const session = stSession;
   if (!session) return false;
+  if (stUi.drag) stDragCancel();
   stSession = null;
   session.controller.abort();
   stStop();
