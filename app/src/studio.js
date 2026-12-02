@@ -718,12 +718,31 @@ function stInspSearch(box, panels, kind) {
   box.append(none);
   if (stUi.inspQ) apply(stUi.inspQ);
 }
+function stTrackLockKey(kind, item) {
+  if (!item) return null;
+  if (kind === "trans" || kind === "clip" || kind === "clipA") return "clip";
+  if (kind === "ov") return "ov:" + (item.layer || 2);
+  if (kind === "fxr") return "fxr:" + (item.layer || 1);
+  if (kind === "music") return "music:" + (item.track || "music");
+  return kind;
+}
+function stIsLocked(kind, item) {
+  const key = stTrackLockKey(kind, item);
+  return !!(key && st.trackLocks?.[key]);
+}
 function stRenderInspectorInner() {
   const box = $("#stInsp");
   if (!box) return;
   box.innerHTML = "";
   const it = stSelItem();
   const kind = stUi.sel?.kind;
+  if (it && stIsLocked(kind, it)) {
+    const key = stTrackLockKey(kind, it);
+    box.append(panel("Track locked",
+      h("p", { class: "muted small" }, "This track is protected. Unlock it before changing, trimming, splitting or deleting its blocks."),
+      h("button", { class: "btn small", onclick: () => { stPush(); st.trackLocks[key] = false; stChanged(true); } }, "🔓 Unlock this track")));
+    return;
+  }
   if (!it) {
     box.append(panel("Project",
       h("p", { class: "muted small" }, `${st.clips.length} clip(s) · ${fmtT(stTotal())} long`),
@@ -2307,6 +2326,9 @@ function stFreezeAt(c) {
   toast("Freeze frame added (1.5 s). Change how long it holds on the right.");
 }
 function stSplitAt(kind, id, t) {
+  const lockArr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+  const lockItem = lockArr.find((x) => x.id === id);
+  if (stIsLocked(kind, lockItem)) return toast("This track is locked. Unlock it to split blocks.");
   if (kind === "sub") {
     const x = st.subs.find((y) => y.id === id);
     if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
@@ -2847,6 +2869,12 @@ function stSplit() {
 function stDelete(ripple = false) {
   if (stUi.multi.length) {
     const chosen = [...stUi.multi];
+    const selectedItems = chosen.map((x) => {
+      const arr = x.kind === "clip" ? st.clips : x.kind === "title" ? st.titles : x.kind === "ov" ? st.overlays : x.kind === "sub" ? st.subs : x.kind === "fxr" ? st.fxr : st.music;
+      return [x.kind, arr.find((v) => v.id === x.id)];
+    });
+    if (selectedItems.some(([kind, item]) => stIsLocked(kind, item))) return toast("A selected track is locked. Unlock it before deleting.");
+
     if (ripple) {
       // A ripple operation needs one unambiguous track. Mixed-track selections
       // remain available through ordinary Delete rather than shifting unrelated lanes.
@@ -2903,6 +2931,7 @@ function stDelete(ripple = false) {
   }
   const s = stUi.sel;
   if (!s) return toast("Click a clip, transition, text, overlay or audio block first");
+  if (stIsLocked(s.kind, stSelItem())) return toast("This track is locked. Unlock it before deleting.");
   // a speed section: Del takes the speed off (keeps the footage); Del again deletes the footage
   if (s.kind === "clip") {
     const c = st.clips.find((x) => x.id === s.id);
@@ -2939,6 +2968,7 @@ function stDelete(ripple = false) {
 function stDuplicate() {
   const it = stSelItem(), s = stUi.sel;
   if (!it || s.kind === "trans") return;
+  if (stIsLocked(s.kind, it)) return toast("This track is locked. Unlock it before duplicating.");
   stPush();
   const y = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (s.kind === "clip") { y.tr = null; st.clips.splice(st.clips.indexOf(it) + 1, 0, y); }
