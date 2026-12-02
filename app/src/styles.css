@@ -532,6 +532,10 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-wave { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 100%; height: 30px; pointer-events: none; }
 .st-noaud { position: absolute; left: 8px; top: 9px; color: var(--dim); font-size: 10.5px; white-space: nowrap; }
 .st-lblbtns { display: flex; gap: 3px; }
+
+.st-lock { width: 20px; height: 18px; padding: 0; border-radius: 4px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); font: inherit; font-size: 11px; line-height: 1; cursor: pointer; }
+.st-lock.locked { color: var(--warn); border-color: var(--warn); background: var(--panel2); }
+.st-track.st-track-locked .st-block { cursor: not-allowed; opacity: .78; }
 .st-ms { width: 20px; height: 18px; padding: 0; border-radius: 4px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); font: 700 10px/1 inherit; cursor: pointer; }
 .st-ms.m { background: var(--danger); color: #fff; border-color: var(--danger); }
 .st-ms.s { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }

@@ -118,12 +118,12 @@ const fmtT = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${(s % 6
 
 function newStudio() {
   return { v: 2, name: "My video", canvas: "16:9", fill: "crop", clips: [], titles: [], music: [], preset: "yt1080", custom: { short: 1080, fps: 60, mbps: 16 }, burnInputs: false,
-    fadeStart: 0, fadeEnd: 0, fadeMusic: true };
+    fadeStart: 0, fadeEnd: 0, fadeMusic: true, trackLocks: {} };
 }
 const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, mic: { vol: 100, mute: false, solo: false }, music: { vol: 100, mute: false, solo: false }, sfx: { vol: 100, mute: false, solo: false } });
 // bring older projects up to date
 function stMigrate(p) {
-  p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults();
+  p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults(); p.trackLocks ??= {};
   p.fxr ??= [];
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
@@ -428,6 +428,7 @@ function stRenderBin() {
   }
 }
 async function stAddClip(src, name, at = null) {
+  if (st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding clips.");
   const dur = await probeDur(src);
   if (!dur) return toast("Couldn't read that clip (HEVC clips need the free HEVC Video Extensions to preview)", 5000);
   stPush();
@@ -483,7 +484,9 @@ async function stAttachWebcams() {
     c.camDone = true; // remember even when the webcam does not overlap enough to attach
     if (b - a < 0.3) continue;
     const at = cStart(i) + (a - c.in);
-    const layer = project.overlays.some((o) => o.layer === 2 && o.at < at + (b - a) && o.at + o.dur > at) ? 3 : 2;
+    const freeLayers = [2, 3].filter((n) => !project.trackLocks?.["ov:" + n]);
+    if (!freeLayers.length) { c.camDone = true; continue; }
+    const layer = freeLayers.find((n) => !project.overlays.some((o) => o.layer === n && o.at < at + (b - a) && o.at + o.dur > at)) || freeLayers[0];
     if (!added) stPush();
     project.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
@@ -495,6 +498,7 @@ async function stAttachWebcams() {
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
 async function stAddMusic(src, name, at, track = "music") {
+  if (st.trackLocks?.["music:" + track]) return toast("This audio track is locked. Unlock it before adding audio.");
   const dur = await probeDur(src, "audio");
   if (!dur) return toast("Couldn't read that audio file", 4000);
   stPush();
@@ -505,6 +509,7 @@ async function stAddMusic(src, name, at, track = "music") {
   stChanged(true);
 }
 async function stAddOverlay(src, name, kind, layer, at) {
+  if (st.trackLocks?.["ov:" + layer]) return toast("This overlay track is locked. Unlock it before adding overlays.");
   const info = await probeMedia(src, kind);
   if (!info || (kind === "video" && !info.dur)) return toast("Couldn't read that file", 4000);
   stPush();
@@ -517,6 +522,7 @@ async function stAddOverlay(src, name, kind, layer, at) {
 }
 // one kill-feed line per recorded kill on the timeline
 function stAutoKillfeed() {
+  if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding kill-feed titles.");
   const L = stTimes();
   let n = 0;
   stPush();
@@ -537,6 +543,7 @@ function stAutoKillfeed() {
   toast(`Added ${n} kill-feed line(s). Click one to change the names.`, 3000);
 }
 function stAddTitle(p) {
+  if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding titles.");
   stPush();
   const dur = p.dur || 3, total = stTotal();
   const t = { id: uid(), text: p.text, at: p.atEnd && total > dur ? total - dur : stUi.t, dur, pos: p.pos, size: p.size, color: p.color, style: p.style,
@@ -718,12 +725,31 @@ function stInspSearch(box, panels, kind) {
   box.append(none);
   if (stUi.inspQ) apply(stUi.inspQ);
 }
+function stTrackLockKey(kind, item) {
+  if (!item) return null;
+  if (kind === "trans" || kind === "clip" || kind === "clipA") return "clip";
+  if (kind === "ov") return "ov:" + (item.layer || 2);
+  if (kind === "fxr") return "fxr:" + (item.layer || 1);
+  if (kind === "music") return "music:" + (item.track || "music");
+  return kind;
+}
+function stIsLocked(kind, item) {
+  const key = stTrackLockKey(kind, item);
+  return !!(key && st.trackLocks?.[key]);
+}
 function stRenderInspectorInner() {
   const box = $("#stInsp");
   if (!box) return;
   box.innerHTML = "";
   const it = stSelItem();
   const kind = stUi.sel?.kind;
+  if (it && stIsLocked(kind, it)) {
+    const key = stTrackLockKey(kind, it);
+    box.append(panel("Track locked",
+      h("p", { class: "muted small" }, "This track is protected. Unlock it before changing, trimming, splitting or deleting its blocks."),
+      h("button", { class: "btn small", onclick: () => { stPush(); st.trackLocks[key] = false; stChanged(true); } }, "🔓 Unlock this track")));
+    return;
+  }
   if (!it) {
     box.append(panel("Project",
       h("p", { class: "muted small" }, `${st.clips.length} clip(s) · ${fmtT(stTotal())} long`),
@@ -1335,10 +1361,12 @@ function stPlace(t) {
 const ST_CENSOR_NAMES = { blur: "Blur area", pixel: "Pixelate area", black: "Black box" };
 function stAddCensor(mode, at) {
   if (!st.clips.length) return toast("Add a clip first");
+  const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
   const total = stTotal(), a = clamp(at ?? stUi.t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 3);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
+  const r = { id: uid(), at: a, dur: b - a, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
     censor: mode || "blur", box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
@@ -1431,10 +1459,12 @@ const ST_VIZ_BOX = { bars: { x: 0.2, y: 0.72, w: 0.6, h: 0.2 }, mirror: { x: 0.2
   circle: { x: 0.36, y: 0.25, w: 0.28, h: 0.5 }, wave: { x: 0.15, y: 0.72, w: 0.7, h: 0.18 } };
 function stAddViz(style = "mirror") {
   if (!st.clips.length) return toast("Add a clip first");
+  const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
   const total = stTotal();
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < total && x.at + x.dur > 0);
   stPush();
-  const r = { id: uid(), at: 0, dur: total, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
+  const r = { id: uid(), at: 0, dur: total, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
     viz: { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
@@ -1936,15 +1966,16 @@ function stDrawTimeline() {
   for (const m of st.markers) ruler.append(h("div", { class: "st-marker", "data-marker": m.id, title: (m.label || "Marker") + " · double-click to rename or delete", style: `left:${ST_HEAD + m.t * pps}px` }, h("span", {}, m.label || "")));
   inner.append(ruler);
 
-  const header = (label, bus) => h("div", { class: "st-lbl" }, (() => {
-      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);  // "A1 Game" -> small "A1" + "Game"
+  const header = (label, bus, lockKey) => h("div", { class: "st-lbl" }, (() => {
+      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);
       return m ? h("span", { class: "st-lname" }, h("i", {}, m[1].replace(/\s+/g, "")), m[2].trim()) : h("span", {}, label);
     })(),
-    bus ? h("span", { class: "st-lblbtns" },
-      h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M"),
-      h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S")) : null);
+    h("span", { class: "st-lblbtns" },
+      h("button", { class: "st-lock" + (st.trackLocks?.[lockKey] ? " locked" : ""), title: st.trackLocks?.[lockKey] ? "Unlock track" : "Lock track", "data-lock": lockKey, "aria-label": st.trackLocks?.[lockKey] ? "Unlock track" : "Lock track" }, st.trackLocks?.[lockKey] ? "🔒" : "🔓"),
+      bus ? h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M") : null,
+      bus ? h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S") : null));
   // tracks with nothing on them are drawn slim, so the busy ones get the room
-  const track = (kind, label, kids, bus, extra = "") => h("div", { class: `st-track k-${kind} ${extra}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind }, header(label, bus), ...kids);
+  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: `st-track k-${kind} ${extra}${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
   const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
@@ -1977,7 +2008,7 @@ function stDrawTimeline() {
       if (o.kind === "image") b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.5),rgba(20,20,24,.5)),url("${convertFileSrc(o.src)}")`;
       else { const th = stUi.thumbs.get(o.src); if (th) b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.55),rgba(20,20,24,.55)),url("${th}")`; else stThumb(o.src); }
       return b;
-    }), null, "v" + layer);
+    }), null, "v" + layer, "ov:" + layer);
     row.dataset.layer = layer;
     inner.append(row);
   }
@@ -1988,7 +2019,7 @@ function stDrawTimeline() {
       const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + stFxrName(r))));
       b.append(h("i", { class: "st-fadein", style: `width:${r.rampIn * pps}px` }), h("i", { class: "st-fadeout", style: `width:${r.rampOut * pps}px` }));
       return b;
-    }), null, "fx" + layer);
+    }), null, "fx" + layer, "fxr:" + layer);
     row.dataset.layer = layer;
     inner.append(row);
   }
@@ -2029,7 +2060,7 @@ function stDrawTimeline() {
         has ? stWave(c.src, stream, w, 30, (x) => { const sv = m.src(x / pps); return Math.abs(m.v(sv) - 1) > 0.02 ? -1 : sv; }, c.mute ? "#555" : color) : h("small", { class: "st-noaud" }, stream ? "no separate mic track" : "no sound"));
       return b;
     });
-    inner.append(track("aud", label, kids, bus, bus));
+    inner.append(track("aud", label, kids, bus, bus, "clip"));
   }
   // A3 music / A4 sfx
   for (const [tk, bus, label, color] of [["music", "music", "A3  Music", "#3ddc84"], ["sfx", "sfx", "A4  SFX", "#ffb547"]])
@@ -2045,7 +2076,7 @@ function stDrawTimeline() {
       // volume line: drag it up / down (top = 200%, middle = 100%), double-click for 100%
       b.append(h("div", { class: "st-volline", "data-vol": m.id, title: `Volume ${m.vol}% · drag up or down, double-click for 100%`, style: `top:${(1 - m.vol / 200) * 100}%` }));
       return b;
-    }), bus, "t-" + tk));
+    }), bus, "t-" + tk, "music:" + tk));
 
   inner.append(h("div", { class: "st-after", style: `left:${ST_HEAD + total * pps}px` }));
   if (st.fadeStart > 0) inner.append(h("div", { class: "st-gfade l", style: `left:${ST_HEAD}px;width:${st.fadeStart * pps}px`, title: "Video fades in" }));
@@ -2129,6 +2160,7 @@ function stNearestCut(t) {
 }
 function stSetTransition(i, type) {
   if (i < 0 || i + 1 >= st.clips.length) return toast("Transitions go between two clips. Add another clip first.");
+  if (st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before changing transitions.");
   stPush();
   const c = st.clips[i];
   c.tr = type ? { type, dur: c.tr?.dur || 0.5, ease: c.tr?.ease || "inout", ...(c.tr?.audio ? { audio: c.tr.audio } : {}) } : null;
@@ -2306,6 +2338,9 @@ function stFreezeAt(c) {
   toast("Freeze frame added (1.5 s). Change how long it holds on the right.");
 }
 function stSplitAt(kind, id, t) {
+  const lockArr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+  const lockItem = lockArr.find((x) => x.id === id);
+  if (stIsLocked(kind, lockItem)) return toast("This track is locked. Unlock it to split blocks.");
   if (kind === "sub") {
     const x = st.subs.find((y) => y.id === id);
     if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
@@ -2367,15 +2402,19 @@ function stSetupTimelineInput() {
     let d;
     try { d = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
     const t = stTimeAt(e.clientX);
-    if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
-    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(stRowAt(e.clientY)?.dataset.layer) || null);
     const row = stRowAt(e.clientY);
+    if (d.trans && st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding transitions.");
+    if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
+    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(row?.dataset.layer) || null);
     const kind = row?.dataset.kind;
+    if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
     else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), row.classList.contains("t-sfx") ? "sfx" : "music");
     else stAddClip(d.src, d.name, t);
   });
   tl.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest(".st-track");
+    if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) { e.preventDefault(); return toast("This track is locked. Unlock it to edit."); }
     const b = e.target.closest(".st-block");
     if (b) return stBlockMenu(e, b.dataset.kind, b.dataset.id);
     e.preventDefault();
@@ -2394,9 +2433,24 @@ function stSetupTimelineInput() {
   });
   tl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    // mute / solo buttons in the track headers
+    // Track locks are project-level and protect every edit gesture on that lane.
+    const lock = e.target.closest(".st-lock");
+    if (lock) {
+      stPush();
+      st.trackLocks ??= {};
+      st.trackLocks[lock.dataset.lock] = !st.trackLocks[lock.dataset.lock];
+      stChanged(true);
+      return;
+    }
+    // mute / solo buttons remain available even when a track is locked
     const ms = e.target.closest(".st-ms");
     if (ms) { stPush(); const b = st.mix[ms.dataset.bus]; b[ms.dataset.ms] = !b[ms.dataset.ms]; stChanged(true); return; }
+    const lockRow = e.target.closest(".st-track");
+    const editTarget = e.target.closest(".st-block, .st-cut, .st-trans, .st-volline");
+    if (editTarget && lockRow?.dataset.lockKey && st.trackLocks?.[lockRow.dataset.lockKey]) {
+      e.preventDefault(); e.stopPropagation();
+      return toast("This track is locked. Unlock it to edit.");
+    }
     const vl = e.target.closest(".st-volline");
     if (vl) {
       e.preventDefault(); e.stopPropagation();
@@ -2828,6 +2882,12 @@ function stSplit() {
 function stDelete(ripple = false) {
   if (stUi.multi.length) {
     const chosen = [...stUi.multi];
+    const selectedItems = chosen.map((x) => {
+      const arr = x.kind === "clip" ? st.clips : x.kind === "title" ? st.titles : x.kind === "ov" ? st.overlays : x.kind === "sub" ? st.subs : x.kind === "fxr" ? st.fxr : st.music;
+      return [x.kind, arr.find((v) => v.id === x.id)];
+    });
+    if (selectedItems.some(([kind, item]) => stIsLocked(kind, item))) return toast("A selected track is locked. Unlock it before deleting.");
+
     if (ripple) {
       // A ripple operation needs one unambiguous track. Mixed-track selections
       // remain available through ordinary Delete rather than shifting unrelated lanes.
@@ -2884,6 +2944,7 @@ function stDelete(ripple = false) {
   }
   const s = stUi.sel;
   if (!s) return toast("Click a clip, transition, text, overlay or audio block first");
+  if (stIsLocked(s.kind, stSelItem())) return toast("This track is locked. Unlock it before deleting.");
   // a speed section: Del takes the speed off (keeps the footage); Del again deletes the footage
   if (s.kind === "clip") {
     const c = st.clips.find((x) => x.id === s.id);
@@ -2920,6 +2981,7 @@ function stDelete(ripple = false) {
 function stDuplicate() {
   const it = stSelItem(), s = stUi.sel;
   if (!it || s.kind === "trans") return;
+  if (stIsLocked(s.kind, it)) return toast("This track is locked. Unlock it before duplicating.");
   stPush();
   const y = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (s.kind === "clip") { y.tr = null; st.clips.splice(st.clips.indexOf(it) + 1, 0, y); }
@@ -4180,6 +4242,7 @@ async function stEnsureModel(status) {
   }
 }
 async function stGenerateSubs(source) {
+  if (st.trackLocks?.sub) return toast("The Subtitles track is locked. Unlock it before generating subtitles.");
   if (!st.clips.length) return toast("Add clips first");
   if (st.subs.length && !(await askConfirm("Replace the subtitles you already have?"))) return;
   const status = (msg) => { const el = $("#stSubStatus"); if (el) el.textContent = msg; };
@@ -4565,8 +4628,10 @@ function stDropPreset(name, t, layer) {
   const v = name ? ST_FXR_PRESETS.find(([l]) => l === name)?.[1] : null;
   const total = stTotal(), a = clamp(t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 2);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const targetLayer = layer || (!busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : 2);
+  if (st.trackLocks?.["fxr:" + targetLayer]) return toast("That Effects track is locked. Unlock it before adding effects.");
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: layer || (!busy(1) ? 1 : !busy(2) ? 2 : 1), ...ST_FXR0, ...(v || {}) };
+  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...(v || {}) };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -4577,6 +4642,9 @@ function stAddFxRegion(preset, fromClip) {
     if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
     else return toast("Set A and B first: move the playhead to the start and press ⚑ Set A (or I), then to the end and press ⚑ Set B (or O).", 5000);
   }
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const layer = !busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!layer) return toast("Both Effects tracks are locked. Unlock one before adding an effect region.");
   stPush();
   const moved = {};
   if (fromClip) {
@@ -4589,9 +4657,6 @@ function stAddFxRegion(preset, fromClip) {
     if (fx.colorPop) fx.popHue = f.popHue;
     Object.assign(moved, fx);
   }
-  // FX 1 unless something's already there at that time, then FX 2
-  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
-  const layer = !busy(1) ? 1 : !busy(2) ? 2 : 1;
   const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
