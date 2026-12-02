@@ -2183,7 +2183,7 @@ function stEditPoints(ignoreId) {
   const pts = [0, L.total];
   L.start.forEach((x, i) => { if (st.clips[i]?.id !== ignoreId) pts.push(x, x + L.dur[i]); });
   for (const x of [...st.titles, ...st.subs, ...st.music, ...st.overlays, ...st.fxr]) if (x.id !== ignoreId) pts.push(x.at, x.at + x.dur);
-  for (const m of st.markers) pts.push(m.t);
+  for (const m of st.markers) if (m.id !== ignoreId) pts.push(m.t);
   return pts;
 }
 function stZoomAt(factor, clientX = null) {
@@ -2567,7 +2567,17 @@ function stSetupTimelineInput() {
       return;
     }
     const mk = e.target.closest(".st-marker");
-    if (mk) { const m = st.markers.find((x) => x.id === mk.dataset.marker); if (m) { stStop(); stSeek(m.t); } return; }
+    if (mk) {
+      const m = st.markers.find((x) => x.id === mk.dataset.marker);
+      if (!m) return;
+      e.preventDefault();
+      stPush();
+      stUi.drag = { type: "marker", id: m.id, x0: e.clientX, moved: false, origT: m.t };
+      window.addEventListener("pointermove", stDragMoveFrame);
+      window.addEventListener("pointerup", stDragEnd, { once: true });
+      window.addEventListener("pointercancel", stDragCancel, { once: true });
+      return;
+    }
     const cut = e.target.closest(".st-cut, .st-trans");
     if (cut) {
       e.preventDefault();
@@ -2692,6 +2702,14 @@ function stDragMove(e) {
   const dt = (e.clientX - d.x0) / stUi.pps;
   if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
   if (!d.moved) return;
+  if (d.type === "marker") {
+    const marker = st.markers.find((x) => x.id === d.id);
+    if (marker) {
+      marker.t = Math.round(clamp(stSnap(stTimeAt(e.clientX), marker.id), 0, stTotal()) * 100) / 100;
+      stDrawTimeline();
+    }
+    return;
+  }
   if (d.type === "multi") {
     if (d.kind === "clip") {
       const selected = new Set(d.ids), group = d.originals.map((x) => ({ ...x }));
@@ -2960,6 +2978,7 @@ function stDragEnd(e) {
   if (!d || d.type === "scrub") return;
   if (!d.moved) {
     stUi.undo.pop(); stUpdateHistoryButtons();
+    if (d.type === "marker") { stStop(); stSeek(d.origT); return; }
     if (d.type === "roll") {
       if (d.isCut) stTransMenu(d.i, d.cx - 20, d.cy + 12);
       else { stUi.sel = { kind: "trans", id: st.clips[d.i].id }; stRenderInspector(); stDrawTimeline(); }
