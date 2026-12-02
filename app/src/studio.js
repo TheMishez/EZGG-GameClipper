@@ -3069,7 +3069,7 @@ async function stQueueRun() {
       j.status = "running";
       stDrawQueue();
       let r;
-      try { r = await rec("export\\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
+      try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
       if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Recorder did not start the export"; stDrawQueue(); continue; }
       const t0 = Date.now();
       let statusFailures = 0;
