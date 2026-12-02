@@ -682,11 +682,41 @@ fn safe_name(n: &str) -> String {
 fn studio_save(name: String, project: Value) -> Result<(), String> {
     fs::create_dir_all(projects_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(&project).map_err(|e| e.to_string())?;
-    fs::write(projects_dir().join(safe_name(&name) + ".json"), text).map_err(|e| e.to_string())
+    let target = projects_dir().join(safe_name(&name) + ".json");
+    let temp = target.with_extension(format!("json.tmp-{}", std::process::id()));
+    let backup = target.with_extension("json.bak");
+
+    // Write the complete new project before touching the last known-good copy.
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|e| format!("Couldn't create project save file: {e}"))?;
+    if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Couldn't write project save file: {e}"));
+    }
+    drop(file);
+
+    let had_previous = target.exists();
+    if had_previous {
+        let _ = fs::remove_file(&backup);
+        if let Err(e) = fs::rename(&target, &backup) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Couldn't protect the previous project save: {e}"));
+        }
+    }
+    if let Err(e) = fs::rename(&temp, &target) {
+        if had_previous { let _ = fs::rename(&backup, &target); }
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Couldn't finish project save: {e}"));
+    }
+    if had_previous { let _ = fs::remove_file(&backup); }
+    Ok(())
 }
 #[tauri::command]
 fn studio_load(name: String) -> Value {
-    fs::read_to_string(projects_dir().join(safe_name(&name) + ".json"))
+    let target = projects_dir().join(safe_name(&name) + ".json");
+    let backup = target.with_extension("json.bak");
+    // Recover the previous complete save if the app was interrupted during replacement.
+    fs::read_to_string(&target).or_else(|_| fs::read_to_string(&backup))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null)
