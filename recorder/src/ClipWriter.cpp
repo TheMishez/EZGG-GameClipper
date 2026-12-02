@@ -45,8 +45,13 @@ static void FixH264Header(com_ptr<IMFMediaType>& type, const std::vector<PacketP
     for (auto& x : nals)
       if ((x.first[0] & 31) == 1 || (x.first[0] & 31) == 5) { frames.push_back(x); break; }
   }
-  auto fixed = webcam ? h264fix::FixWebcamPocWidth(sps, sl, pps, pl, frames) : std::nullopt;
-  if (!fixed) fixed = h264fix::FixSps(sps, sl, pps, pl, frames);
+  auto fixed = h264fix::FixSps(sps, sl, pps, pl, frames);
+  if (webcam) {
+    // The generic repair can also arrive at the ambiguous four-bit header.
+    auto corrected = h264fix::FixWebcamPocWidth(
+        fixed ? fixed->data() : sps, fixed ? fixed->size() : sl, pps, pl, frames);
+    if (corrected) fixed = std::move(corrected);
+  }
   if (!fixed) return;
   std::vector<uint8_t> out;
   const uint8_t sc[4] = {0, 0, 0, 1};
