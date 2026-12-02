@@ -2419,7 +2419,7 @@ function stSetupTimelineInput() {
       stPush();
       stUi.drag = { type: "roll", i, x0: e.clientX, moved: false, isCut: !!cut.dataset.cut, cx: e.clientX, cy: e.clientY,
         a: JSON.parse(JSON.stringify(st.clips[i])), b: JSON.parse(JSON.stringify(st.clips[i + 1])) };
-      window.addEventListener("pointermove", stDragMove);
+      window.addEventListener("pointermove", stDragMoveFrame);
       window.addEventListener("pointerup", stDragEnd, { once: true });
       return;
     }
@@ -2473,6 +2473,17 @@ function stSetupTimelineInput() {
 }
 // source seconds per timeline second for a clip (1 for ramps: close enough for trimming)
 const srcPer = (c) => (c.ramp?.length ? 1 : c.speed);
+let stDragFrame = 0, stDragPending = null;
+function stDragMoveFrame(e) {
+  stDragPending = e;
+  if (stDragFrame) return;
+  stDragFrame = requestAnimationFrame(() => {
+    stDragFrame = 0;
+    const latest = stDragPending;
+    stDragPending = null;
+    if (latest) stDragMove(latest);
+  });
+}
 function stDragMove(e) {
   const d = stUi.drag;
   if (!d) return;
@@ -2647,10 +2658,15 @@ function stTrimGhost(it, o, d, e) {
     : `Starts at ${fmtT(it.in)}` + (cut > 0.01 ? ` · cutting ${cut.toFixed(1)} s` : cut < -0.01 ? ` · adding ${(-cut).toFixed(1)} s` : "");
   document.body.append(h("div", { class: "st-trimtip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` }, tip));
 }
-function stDragEnd() {
+function stDragEnd(e) {
+  // Apply the pointer-up position too, and cancel any queued frame before committing the edit.
+  if (stDragFrame) cancelAnimationFrame(stDragFrame);
+  stDragFrame = 0;
+  stDragPending = null;
+  if (e) stDragMove(e);
   document.querySelectorAll(".st-trimtip").forEach((x) => x.remove());
   if (stUi.drag?.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: stUi.drag.fade.owner };  // show its settings
-  window.removeEventListener("pointermove", stDragMove);
+  window.removeEventListener("pointermove", stDragMoveFrame);
   const d = stUi.drag;
   stUi.drag = null;
   if (!d || d.type === "scrub") return;
