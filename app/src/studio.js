@@ -5,13 +5,13 @@
 // Shares helpers with main.js ($, $$, h, rec, invoke, convertFileSrc, toast, fmtTime, clips, S, outDir, loadClips).
 
 const ST_PRESETS = {
-  yt1080: { group: "YouTube", label: "YouTube 1080p60", canvas: "16:9", short: 1080, fps: 60, kbps: 16000, note: "The standard upload: 1920×1080, 60 fps, 16 Mbps." },
+  yt1080: { group: "YouTube", label: "YouTube 1080p60", canvas: "16:9", short: 1080, fps: 60, kbps: 16000, note: "The standard upload: 1920×1080, up to 60 fps, 16 Mbps." },
   yt1440: { group: "YouTube", label: "YouTube 1440p60", canvas: "16:9", short: 1440, fps: 60, kbps: 30000, note: "Upscaled to 1440p. YouTube tends to keep 1440p+ uploads at higher quality, so they usually look cleaner, even from 1080p footage." },
   yt4k: { group: "YouTube", label: "YouTube 4K60", canvas: "16:9", short: 2160, fps: 60, kbps: 60000, note: "3840×2160. Biggest file, slowest export." },
   shorts: { group: "Vertical", label: "YouTube Shorts", canvas: "9:16", short: 1080, fps: 60, kbps: 16000, max: 180, note: "1080×1920 vertical. Shorts can be up to 3 minutes." },
-  tiktok: { group: "Vertical", label: "TikTok", canvas: "9:16", short: 1080, fps: 60, kbps: 12000, note: "1080×1920 vertical, 60 fps." },
-  reels: { group: "Vertical", label: "Instagram Reels", canvas: "9:16", short: 1080, fps: 30, kbps: 8000, note: "1080×1920 at 30 fps, what Instagram keeps anyway." },
-  x: { group: "Other", label: "X / Twitter", canvas: "16:9", short: 1080, fps: 60, kbps: 12000, max: 140, note: "1080p60. Free accounts can post up to 2:20." },
+  tiktok: { group: "Vertical", label: "TikTok", canvas: "9:16", short: 1080, fps: 60, kbps: 12000, note: "1080×1920 vertical, up to 60 fps." },
+  reels: { group: "Vertical", label: "Instagram Reels", canvas: "9:16", short: 1080, fps: 30, kbps: 8000, note: "1080×1920 at up to 30 fps." },
+  x: { group: "Other", label: "X / Twitter", canvas: "16:9", short: 1080, fps: 60, kbps: 12000, max: 140, note: "1080p at up to 60 fps. Free accounts can post up to 2:20." },
   discord10: { group: "Other", label: "Discord (under 10 MB)", short: 720, fps: 60, targetMB: 9.5, note: "720p, squeezed to fit the free upload limit." },
   discord50: { group: "Other", label: "Discord Nitro (under 50 MB)", short: 1080, fps: 60, targetMB: 48, note: "1080p, fits Nitro's limit." },
   custom: { group: "Other", label: "Custom", note: "Pick resolution, frame rate and bitrate yourself." },
@@ -3705,7 +3705,7 @@ function stExportDialog() {
     if (st.preset === "custom")
       body.append(h("div", { class: "st-row" },
         h("select", { onchange: (e) => { st.custom.short = Number(e.target.value); draw(); } }, [[720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "4K"]].map(([v, l]) => h("option", { value: v, selected: st.custom.short === v }, l))),
-        h("select", { onchange: (e) => { st.custom.fps = Number(e.target.value); draw(); } }, [[30, "30 fps"], [60, "60 fps"], [0, "Same as clips"]].map(([v, l]) => h("option", { value: v, selected: st.custom.fps === v }, l))),
+        h("select", { onchange: (e) => { st.custom.fps = Number(e.target.value); draw(); } }, [[30, "Up to 30 fps"], [60, "Up to 60 fps"], [0, "Same as first clip"]].map(([v, l]) => h("option", { value: v, selected: st.custom.fps === v }, l))),
         h("input", { type: "number", min: 2, max: 150, value: st.custom.mbps, style: "width:80px", onchange: (e) => { st.custom.mbps = clamp(Number(e.target.value) || 16, 2, 150); draw(); } }), h("span", { class: "muted small" }, "Mbps")));
     // smart vertical: a 9:16 version of a 16:9 project
     if (p.canvas === "9:16" && st.canvas !== "9:16") {
@@ -3715,7 +3715,7 @@ function stExportDialog() {
           h("i", { class: "st-vlpic " + k }, h("span", {}), h("span", {})), h("b", {}, l), h("small", {}, d)))));
     } else if (p.canvas && p.canvas !== st.canvas) body.append(h("p", { class: "muted small" }, `Your project is ${st.canvas}; this ${p.canvas} version gets a blurred background.`));
     body.append(h("div", { class: "st-kv" },
-      h("span", {}, "Size"), h("b", {}, `${w}×${hgt}`), h("span", {}, "Frame rate"), h("b", {}, fps ? fps + " fps" : "same as clips"),
+      h("span", {}, "Size"), h("b", {}, `${w}×${hgt}`), h("span", {}, "Frame rate"), h("b", {}, fps ? `Up to ${fps} fps` : "Same as first clip"),
       h("span", {}, "Length"), h("b", {}, fmtT(total)),
       h("span", {}, p.targetMB ? "File size" : "Bitrate"), h("b", {}, p.targetMB ? `under ${Math.ceil(p.targetMB)} MB` : `${((p.kbps || st.custom.mbps * 1000) / 1000).toFixed(0)} Mbps · about ${Math.round((p.kbps || st.custom.mbps * 1000) * total / 8000)} MB`)));
     if (p.max && total > p.max) body.append(h("p", { class: "warnline" }, `⚠ ${p.label} allows up to ${fmtTime(p.max)}; this video is ${fmtTime(total)}. Trim it down or it may be rejected.`));
