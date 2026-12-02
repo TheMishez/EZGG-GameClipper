@@ -1461,7 +1461,7 @@ function stAddViz(style = "mirror") {
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < total && x.at + x.dur > 0);
   stPush();
   const r = { id: uid(), at: 0, dur: total, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
-    viz, { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
+    viz: { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -1971,7 +1971,7 @@ function stDrawTimeline() {
       bus ? h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M") : null,
       bus ? h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S") : null));
   // tracks with nothing on them are drawn slim, so the busy ones get the room
-  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: \`st-track k-\${kind} \${extra}\${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}\${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}\`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
+  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: `st-track k-${kind} ${extra}${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
   const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
@@ -4635,6 +4635,9 @@ function stAddFxRegion(preset, fromClip) {
     if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
     else return toast("Set A and B first: move the playhead to the start and press ⚑ Set A (or I), then to the end and press ⚑ Set B (or O).", 5000);
   }
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const layer = !busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!layer) return toast("Both Effects tracks are locked. Unlock one before adding an effect region.");
   stPush();
   const moved = {};
   if (fromClip) {
@@ -4647,10 +4650,6 @@ function stAddFxRegion(preset, fromClip) {
     if (fx.colorPop) fx.popHue = f.popHue;
     Object.assign(moved, fx);
   }
-  // Prefer an unlocked, available FX lane; never move clip settings into a locked lane.
-  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
-  const layer = !busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
-  if (!layer) return toast("Both Effects tracks are locked. Unlock one before adding an effect region.");
   const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
