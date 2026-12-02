@@ -2202,6 +2202,13 @@ function stJump(dir) {
   const nxt = dir > 0 ? pts.find((p) => p > t + 0.01) : [...pts].reverse().find((p) => p < t - 0.01);
   if (nxt !== undefined) { stStop(); stSeek(nxt); stFollow(); }
 }
+function stJumpMarker(dir) {
+  const markers = [...st.markers].sort((a, b) => a.t - b.t);
+  const marker = dir > 0
+    ? markers.find((m) => m.t > stUi.t + 0.01)
+    : [...markers].reverse().find((m) => m.t < stUi.t - 0.01);
+  if (marker) { stStop(); stSeek(marker.t); stFollow(); }
+}
 function stTimeAt(clientX) {
   const tl = $("#stTl");
   return Math.max(0, (clientX - tl.getBoundingClientRect().left + tl.scrollLeft - ST_HEAD) / stUi.pps);
@@ -3092,7 +3099,7 @@ stUi.active = false;
 document.addEventListener("pointerdown", (e) => { stUi.active = !!e.target.closest?.(".studio"); }, true);
 window.addEventListener("blur", () => { stUi.active = false; });
 const ST_KEYS = [
-  ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Home  End", "Go to the start / end"]]],
+  ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Alt + ↑ ↓", "Jump to the previous / next marker only"], ["Home  End", "Go to the start / end"]]],
   ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete selected item(s)"], ["Shift + Delete", "Ripple delete and close the gap"], ["Shift + click", "Select multiple timeline blocks"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"], ["Ctrl + Shift + C", "Copy the selected item's effects"], ["Ctrl + Shift + V", "Paste effects onto the selected item"]]],
   ["Tools", [["A", "Select tool"], ["B", "Blade (click to cut)"], ["Y", "Slip (move what's inside a clip)"], ["U", "Slide (move a clip between its neighbours)"], ["Esc", "Deselect / back to the select tool"]]],
   ["Timeline", [["+  -", "Zoom around the playhead"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
@@ -3127,6 +3134,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "s" || k === "c") stSplit();
   else if (k === "delete" || k === "backspace") stDelete(e.shiftKey);
   else if (k === "escape") { stUi.multi = []; stUi.sel = null; stUi.drag = null; stSetTool("select"); stRenderInspector(); stDrawTimeline(); }
+  else if (e.altKey && (k === "arrowup" || k === "arrowdown")) { e.preventDefault(); stJumpMarker(k === "arrowdown" ? 1 : -1); }
   else if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); stStop(); stSeek(stUi.t + (k === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : 1 / 60)); }
   else if (k === "arrowup" || k === "arrowdown") { e.preventDefault(); stJump(k === "arrowdown" ? 1 : -1); }
   else if (k === "home") stSeek(0);
