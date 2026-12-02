@@ -484,7 +484,9 @@ async function stAttachWebcams() {
     c.camDone = true; // remember even when the webcam does not overlap enough to attach
     if (b - a < 0.3) continue;
     const at = cStart(i) + (a - c.in);
-    const layer = project.overlays.some((o) => o.layer === 2 && o.at < at + (b - a) && o.at + o.dur > at) ? 3 : 2;
+    const freeLayers = [2, 3].filter((n) => !project.trackLocks?.["ov:" + n]);
+    if (!freeLayers.length) { c.camDone = true; continue; }
+    const layer = freeLayers.find((n) => !project.overlays.some((o) => o.layer === n && o.at < at + (b - a) && o.at + o.dur > at)) || freeLayers[0];
     if (!added) stPush();
     project.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
@@ -2156,6 +2158,7 @@ function stNearestCut(t) {
 }
 function stSetTransition(i, type) {
   if (i < 0 || i + 1 >= st.clips.length) return toast("Transitions go between two clips. Add another clip first.");
+  if (st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before changing transitions.");
   stPush();
   const c = st.clips[i];
   c.tr = type ? { type, dur: c.tr?.dur || 0.5, ease: c.tr?.ease || "inout", ...(c.tr?.audio ? { audio: c.tr.audio } : {}) } : null;
@@ -2397,9 +2400,10 @@ function stSetupTimelineInput() {
     let d;
     try { d = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
     const t = stTimeAt(e.clientX);
-    if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
-    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(stRowAt(e.clientY)?.dataset.layer) || null);
     const row = stRowAt(e.clientY);
+    if (d.trans && st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding transitions.");
+    if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
+    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(row?.dataset.layer) || null);
     const kind = row?.dataset.kind;
     if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
