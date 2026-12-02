@@ -191,12 +191,15 @@ function stUndo(redo = false) {
   stUi.sel = null;
   stChanged(true);
 }
+function stScheduleSave() {
+  clearTimeout(stUi.saveT);
+  stUi.saveT = setTimeout(() => { stSave().catch(() => {}); }, 800);
+}
 function stChanged(full = false) {
   stUi.revision++;
   stStop();
   stSyncWebcams();
-  clearTimeout(stUi.saveT);
-  stUi.saveT = setTimeout(() => { stSave().catch(() => {}); }, 800);
+  stScheduleSave();
   if (full) { stRenderInspector(); stRenderBin(); }
   stDrawTimeline();
   stSeek(Math.min(stUi.t, stTotal()));
@@ -567,7 +570,7 @@ function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
   const neg = /^(cool|green|left|up)\b/i;
   const range = h("input", { type: "range", min, max, step, value: get(),
     onpointerdown: stPush, onkeydown: stPush,
-    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stDrawTimeline(); stRefreshFrame(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } });
+    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stUi.revision++; stDrawTimeline(); stRefreshFrame(); stScheduleSave(); } });
   const commit = () => {
     let n = num(out.value);
     if (isNaN(n)) { out.value = fmt(get()); return; }
@@ -864,7 +867,7 @@ function stRenderInspectorInner() {
       h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
     const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
     box.append(panel("Text",
-      h("textarea", { rows: 3, onfocus: stPush, oninput: (e) => { t.text = e.target.value; stDrawTimeline(); stPaint(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } }, t.text),
+      h("textarea", { rows: 3, onfocus: stPush, oninput: (e) => { t.text = e.target.value; stUi.revision++; stDrawTimeline(); stPaint(); stScheduleSave(); } }, t.text),
       t.style === "killfeed" ? h("p", { class: "muted small" }, "Tip: write it like  Mishez  ▸  AK-47  ▸  enemy. Several kill-feed lines on screen stack up like in game.") : null,
       h("span", { class: "muted small" }, "Style"),
       stSegBtns([["outline", "Outline"], ["shadow", "Shadow"], ["box", "Box"], ["plain", "Plain"]], t.style, (v) => (t.style = v)),
@@ -3350,7 +3353,7 @@ function stMixerPanel() {
     return h("div", { class: "st-mixrow" },
       h("span", { title: note }, label),
       h("input", { type: "range", min: 0, max: 200, step: 5, value: b.vol, onpointerdown: stPush,
-        oninput: (e) => { b.vol = Number(e.target.value); out.textContent = b.vol + "%"; stPlace(stUi.t); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } }), out,
+        oninput: (e) => { b.vol = Number(e.target.value); out.textContent = b.vol + "%"; stUi.revision++; stPlace(stUi.t); stScheduleSave(); } }), out,
       h("button", { class: "st-ms" + (b.mute ? " m" : ""), title: "Mute", onclick: () => { stPush(); b.mute = !b.mute; stChanged(true); } }, "M"),
       h("button", { class: "st-ms" + (b.solo ? " s" : ""), title: "Solo", onclick: () => { stPush(); b.solo = !b.solo; stChanged(true); } }, "S"));
   };
