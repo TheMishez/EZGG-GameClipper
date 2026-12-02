@@ -85,7 +85,7 @@ function renderEditor() {
         h("button", { class: "btn ghost small", onclick: toggleAddList }, "+ Add a clip (montage)"),
         h("span", { class: "muted small" }, "Trim with the bar above · [ ] trim to playhead · , . step a frame · C splits · Delete removes · Space plays"),
       ),
-      h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
+      h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { edInvalidateSubtitlesForTimingChange(); ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
     h("div", { class: "ed-side" },
       panel("Trim", h("div", { id: "edTrim" })),
       panel("Crop", h("div", { class: "seg wide", id: "edAspect" }, [["original", "Original"], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"]].map(([v, l]) =>
@@ -276,11 +276,21 @@ function updateStripHead() {
 // ---------------- precise trimming ----------------
 const FRAME = 1 / 60;
 const fmtPrecise = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;
+function edInvalidateSubtitlesForTimingChange() {
+  if (!ed?.subtitles?.length) return;
+  ed.subtitles = [];
+  const status = $("#edSubStatus");
+  if (status) status.textContent = "Subtitles cleared because clip timing changed. Generate them again to resync.";
+  edDrawSubtitle();
+}
 function setEdge(i, edge, t, seek = true) {
   const g = ed.segs[i];
+  const before = edge === "start" ? g.start : g.end;
   const max = g.full || g.end;
   if (edge === "start") g.start = Math.max(0, Math.min(t, g.end - 0.1));
   else g.end = Math.min(max, Math.max(t, g.start + 0.1));
+  const after = edge === "start" ? g.start : g.end;
+  if (Math.abs(after - before) > 0.0001) edInvalidateSubtitlesForTimingChange();
   if (seek) previewAt(i, edge === "start" ? g.start : Math.max(g.start, g.end - 0.02));
 }
 // show the exact frame at an edge while trimming
@@ -425,18 +435,21 @@ function splitAtPlayhead() {
   const i = edPlay.idx, g = ed.segs[i];
   const t = v.currentTime;
   if (t - g.start < 0.2 || g.end - t < 0.2) return toast("Move the playhead inside a part to split it");
+  edInvalidateSubtitlesForTimingChange();
   ed.segs.splice(i, 1, { ...g, end: t }, { ...g, start: t });
   ed.sel = i + 1;
   drawTimeline();
 }
 function deleteSeg() {
   if (ed.segs.length < 2) return toast("Split first, then delete the part you don't want");
+  edInvalidateSubtitlesForTimingChange();
   ed.segs.splice(ed.sel, 1);
   ed.sel = Math.min(ed.sel, ed.segs.length - 1);
   drawTimeline();
   seekOut(outStartOf(ed.sel));
 }
 function setSpeed(sp) {
+  if (ed.segs[ed.sel]?.speed !== sp) edInvalidateSubtitlesForTimingChange();
   ed.segs[ed.sel].speed = sp;
   drawTimeline();
   seekOut(outStartOf(ed.sel));
@@ -583,7 +596,7 @@ async function doExport() {
     out: dir + name + ".mp4",
     segments: ed.segs.map((g) => ({ src: g.src, start: g.start, end: g.end, speed: g.speed, slowAudio: ed.slowAudio || "tape" })),
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
-    titles: ed.subtitles,
+    titles: ed.subtitles.map((t) => ({ ...t, style: ed.subtitleStyle === "plain" ? "shadow" : ed.subtitleStyle === "box" ? "box" : "outline" })),
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
     inputs: S.ui?.showInputs !== false && !!ed.hasInputs, ...inputsPlacement(), render: get("export.render") || "auto",
