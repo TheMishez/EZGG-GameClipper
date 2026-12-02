@@ -1904,7 +1904,7 @@ function stDrawTimeline() {
   if (!tl || !st) return;
   const scroll = tl.scrollLeft, scrollY = tl.scrollTop;
   const pps = stUi.pps, L = stTimes(), total = L.total;
-  const end = Math.max(total, ...st.titles.map((t) => t.at + t.dur), ...st.music.map((m) => m.at + m.dur), ...st.overlays.map((o) => o.at + o.dur), 10) + 10;
+  const end = Math.max(total, ...st.titles.map((t) => t.at + t.dur), ...st.subs.map((x) => x.at + x.dur), ...st.music.map((m) => m.at + m.dur), ...st.overlays.map((o) => o.at + o.dur), ...st.fxr.map((x) => x.at + x.dur), ...st.markers.map((m) => m.t), 10) + 10;
   tl.innerHTML = "";
   tl.dataset.tool = stUi.tool;
   const inner = h("div", { class: "st-inner", style: `width:${ST_HEAD + end * pps}px` });
