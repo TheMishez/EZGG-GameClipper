@@ -2844,7 +2844,7 @@ function stDelete(ripple = false) {
       const intervals = chosen.map((x) => {
         const i = arr.findIndex((v) => v.id === x.id), item = arr[i];
         if (!item) return null;
-        return kind === "clip" ? { id: x.id, start: L.start[i], end: L.start[i] + L.dur[i] } : { id: x.id, start: item.at, end: item.at + item.dur };
+        return kind === "clip" ? { id: x.id, start: L.start[i], end: L.start[i] + L.dur[i] - (L.tr[i] || 0) } : { id: x.id, start: item.at, end: item.at + item.dur };
       }).filter(Boolean).sort((a, b) => a.start - b.start);
       if (intervals.length !== chosen.length) return toast("One of the selected blocks is no longer on the timeline.");
       for (let i = 1; i < intervals.length; i++) if (intervals[i].start < intervals[i - 1].end - 0.001) return toast("Ripple-delete overlapping selections separately.");
