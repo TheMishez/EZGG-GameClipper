@@ -806,6 +806,21 @@ function stRenderInspectorInner() {
       h("p", { class: "muted small" }, `${st.clips.length} clip(s) · ${fmtT(stTotal())} long`),
       st.fill === "camtop" ? stSlider("Face cam height", 0.2, 0.5, 0.01, () => st.camBand ?? 0.32, (v) => { st.camBand = v; stPlaceCamTop(); }, (v) => Math.round(v * 100) + "%") : null,
       h("p", { class: "muted small" }, "Click anything on the timeline to edit it. Space plays, S splits, T adds a transition at the nearest cut, Del deletes, Ctrl+Z undoes, ← → step a frame (Shift = 1 s), + − zoom.")),
+    st.markers.length ? panel("Markers",
+      h("p", { class: "muted small" }, "Jump to saved moments, rename them, or remove ones you no longer need. Changes can be undone."),
+      h("div", { class: "st-marker-list" }, [...st.markers].sort((a, b) => a.t - b.t).map((m, i) =>
+        h("div", { class: "st-row st-marker-item" },
+          h("button", { class: "linkbtn small", title: "Jump to marker", onclick: () => { stStop(); stSeek(m.t); stFollow(); } }, fmtT(m.t)),
+          h("span", { class: "st-marker-label" }, m.label || `Marker ${i + 1}`),
+          h("button", { class: "btn ghost small", title: "Rename marker", "aria-label": "Rename marker", onclick: () => {
+            const label = prompt("Marker name:", m.label || "");
+            if (label === null) return;
+            stPush(); m.label = label.trim(); stChanged(true);
+          } }, "✎"),
+          h("button", { class: "btn ghost small", title: "Delete marker", "aria-label": "Delete marker", onclick: () => {
+            stPush(); st.markers = st.markers.filter((x) => x.id !== m.id); stChanged(true);
+          } }, "×")))),
+      h("button", { class: "btn ghost small", onclick: stAddMarker }, "+ Add marker at playhead")) : null,
     stMixerPanel(),
     panel("Start & end",
       stSlider("Fade in", 0, 5, 0.1, () => st.fadeStart, (v) => (st.fadeStart = v), (v) => v ? v.toFixed(1) + "s" : "off"),
