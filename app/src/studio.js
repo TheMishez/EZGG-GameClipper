@@ -4621,8 +4621,10 @@ function stDropPreset(name, t, layer) {
   const v = name ? ST_FXR_PRESETS.find(([l]) => l === name)?.[1] : null;
   const total = stTotal(), a = clamp(t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 2);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const targetLayer = layer || (!busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : 2);
+  if (st.trackLocks?.["fxr:" + targetLayer]) return toast("That Effects track is locked. Unlock it before adding effects.");
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: layer || (!busy(1) ? 1 : !busy(2) ? 2 : 1), ...ST_FXR0, ...(v || {}) };
+  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...(v || {}) };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -4645,9 +4647,10 @@ function stAddFxRegion(preset, fromClip) {
     if (fx.colorPop) fx.popHue = f.popHue;
     Object.assign(moved, fx);
   }
-  // FX 1 unless something's already there at that time, then FX 2
+  // Prefer an unlocked, available FX lane; never move clip settings into a locked lane.
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
-  const layer = !busy(1) ? 1 : !busy(2) ? 2 : 1;
+  const layer = !busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!layer) return toast("Both Effects tracks are locked. Unlock one before adding an effect region.");
   const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
