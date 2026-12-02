@@ -724,6 +724,18 @@ fn studio_load(name: String) -> Value {
 }
 #[tauri::command]
 fn studio_list() -> Vec<Value> {
+    // Remove abandoned atomic-save temp files left by crashes, but leave recent files
+    // alone so an in-progress save is never interrupted by the Projects page.
+    if let Ok(rd) = fs::read_dir(projects_dir()) {
+        for entry in rd.flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if file.contains(".json.tmp-") {
+                let stale = entry.metadata().and_then(|m| m.modified()).ok()
+                    .and_then(|t| t.elapsed().ok()).map_or(false, |age| age.as_secs() > 24 * 60 * 60);
+                if stale { let _ = fs::remove_file(entry.path()); }
+            }
+        }
+    }
     let mut v: Vec<(std::time::SystemTime, String)> = fs::read_dir(projects_dir())
         .map(|rd| {
             rd.flatten()
@@ -741,7 +753,7 @@ fn studio_list() -> Vec<Value> {
         })
         .unwrap_or_default();
     v.sort_by(|a, b| b.0.cmp(&a.0));
-    // Prefer the normal project file when both it and its backup exist.
+    // The newest normal or backup file determines the listed modification time.
     let mut seen = std::collections::HashSet::new();
     v.retain(|(_, name)| seen.insert(name.clone()));
     v.into_iter()
