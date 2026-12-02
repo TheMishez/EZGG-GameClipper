@@ -2464,17 +2464,48 @@ function stSetupTimelineInput() {
         stUi.sel = stUi.multi.length ? stUi.multi[stUi.multi.length - 1] : null;
         stDrawTimeline(); stRenderInspector(); e.preventDefault(); return;
       }
-      stUi.multi = [];
-      stUi.sel = { kind, id };
-      const it = stSelItem();
-      stPush();
-      const L = stTimes(), i = kind === "clip" ? st.clips.indexOf(it) : -1;
-      stUi.drag = { type: kind, id, edge: b.dataset.kind === "clipA" ? "" : e.target.dataset.edge || "", x0: e.clientX, orig: JSON.parse(JSON.stringify(it)), moved: false,
-        tool: b.dataset.kind === "clipA" ? "select" : stUi.tool, i,
-        prev: i > 0 ? JSON.parse(JSON.stringify(st.clips[i - 1])) : null, next: i >= 0 && i + 1 < st.clips.length ? JSON.parse(JSON.stringify(st.clips[i + 1])) : null,
-        order0: [...st.clips], trPrev: i > 0 && st.clips[i - 1].tr ? { ...st.clips[i - 1].tr } : null, trSelf: it.tr ? { ...it.tr } : null };
-      stRenderInspector();
-      stDrawTimeline();
+      const wasMulti = stUi.multi.some((x) => x.kind === kind && x.id === id);
+      if (wasMulti && stUi.multi.length > 1) {
+        const chosen = [...stUi.multi], sameKind = chosen.every((x) => x.kind === kind);
+        const arr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+        const group = chosen.map((x) => arr.find((v) => v.id === x.id)).filter(Boolean);
+        const sameLane = kind === "ov" ? group.every((x) => x.layer === group[0]?.layer) : kind === "fxr" ? group.every((x) => (x.layer || 1) === (group[0]?.layer || 1)) : kind === "music" ? group.every((x) => (x.track || "music") === (group[0]?.track || "music")) : true;
+        if (!sameKind || group.length !== chosen.length || !sameLane) {
+          toast("To move a group, select blocks from the same track.");
+          e.preventDefault(); return;
+        }
+        if (kind === "clip") {
+          const indices = group.map((x) => st.clips.indexOf(x)).sort((a, b) => a - b);
+          if (indices.some((x, j) => j && x !== indices[j - 1] + 1)) {
+            toast("Main video clips must be next to each other to move as a group.");
+            e.preventDefault(); return;
+          }
+          const L = stTimes(), first = indices[0];
+          stUi.sel = { kind, id };
+          stPush();
+          stUi.drag = { type: "multi", kind, ids: group.map((x) => x.id), originals: group.map((x) => JSON.parse(JSON.stringify(x))),
+            order0: [...st.clips], groupStart: L.start[first], x0: e.clientX, moved: false };
+        } else {
+          const anchor = group.find((x) => x.id === id) || group[0];
+          stUi.sel = { kind, id };
+          stPush();
+          stUi.drag = { type: "multi", kind, ids: group.map((x) => x.id), originals: group.map((x) => JSON.parse(JSON.stringify(x))),
+            anchorAt: anchor.at, anchorId: anchor.id, x0: e.clientX, moved: false };
+        }
+        stRenderInspector(); stDrawTimeline();
+      } else {
+        stUi.multi = [];
+        stUi.sel = { kind, id };
+        const it = stSelItem();
+        stPush();
+        const L = stTimes(), i = kind === "clip" ? st.clips.indexOf(it) : -1;
+        stUi.drag = { type: kind, id, edge: b.dataset.kind === "clipA" ? "" : e.target.dataset.edge || "", x0: e.clientX, orig: JSON.parse(JSON.stringify(it)), moved: false,
+          tool: b.dataset.kind === "clipA" ? "select" : stUi.tool, i,
+          prev: i > 0 ? JSON.parse(JSON.stringify(st.clips[i - 1])) : null, next: i >= 0 && i + 1 < st.clips.length ? JSON.parse(JSON.stringify(st.clips[i + 1])) : null,
+          order0: [...st.clips], trPrev: i > 0 && st.clips[i - 1].tr ? { ...st.clips[i - 1].tr } : null, trSelf: it.tr ? { ...it.tr } : null };
+        stRenderInspector();
+        stDrawTimeline();
+      }
     }
     e.preventDefault();
     window.addEventListener("pointermove", stDragMoveFrame);
@@ -2520,6 +2551,39 @@ function stDragMove(e) {
   const dt = (e.clientX - d.x0) / stUi.pps;
   if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
   if (!d.moved) return;
+  if (d.type === "multi") {
+    if (d.kind === "clip") {
+      const selected = new Set(d.ids), group = d.originals.map((x) => ({ ...x }));
+      const rest = d.order0.filter((x) => !selected.has(x.id));
+      st.clips = rest;
+      const target = Math.max(0, stSnap(d.groupStart + dt));
+      const L = stTimes();
+      let insertAt = 0, best = Infinity;
+      for (let i = 0; i <= rest.length; i++) {
+        const cut = i < rest.length ? L.start[i] : L.total;
+        const dist = Math.abs(cut - target);
+        if (dist < best) { best = dist; insertAt = i; }
+      }
+      st.clips = [...rest.slice(0, insertAt), ...group, ...rest.slice(insertAt)];
+      stSyncWebcams();
+    } else {
+      const arr = d.kind === "title" ? st.titles : d.kind === "ov" ? st.overlays : d.kind === "sub" ? st.subs : d.kind === "fxr" ? st.fxr : st.music;
+      const originals = new Map(d.originals.map((x) => [x.id, x]));
+      const snapped = stSnap(d.anchorAt + dt, d.anchorId) - d.anchorAt;
+      const minAt = Math.min(...d.originals.map((x) => x.at));
+      const shift = Math.max(-minAt, snapped);
+      for (const item of arr) if (originals.has(item.id)) {
+        const original = originals.get(item.id);
+        item.at = Math.max(0, original.at + shift);
+      }
+      const row = stRowAt(e.clientY);
+      if (d.kind === "ov" && row?.dataset.kind === "ov") for (const item of arr) if (originals.has(item.id)) item.layer = Number(row.dataset.layer) || item.layer;
+      if (d.kind === "fxr" && row?.dataset.kind === "fxr") for (const item of arr) if (originals.has(item.id)) item.layer = Number(row.dataset.layer) || 1;
+      if (d.kind === "music" && row?.dataset.kind === "music") for (const item of arr) if (originals.has(item.id)) item.track = row.classList.contains("t-sfx") ? "sfx" : "music";
+    }
+    stDrawTimeline();
+    return;
+  }
   if (d.type === "roll") {
     // roll: move the cut, the clip before gets longer and the one after shorter (or the other way)
     const A = st.clips[d.i], B = st.clips[d.i + 1];
