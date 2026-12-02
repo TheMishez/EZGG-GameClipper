@@ -2017,7 +2017,7 @@ function stDrawTimeline() {
   if (!tl || !st) return;
   const scroll = tl.scrollLeft, scrollY = tl.scrollTop;
   const pps = stUi.pps, L = stTimes(), total = L.total;
-  const end = Math.max(total, ...st.titles.map((t) => t.at + t.dur), ...st.subs.map((x) => x.at + x.dur), ...st.music.map((m) => m.at + m.dur), ...st.overlays.map((o) => o.at + o.dur), ...st.fxr.map((x) => x.at + x.dur), ...st.markers.map((m) => m.t), 10) + 10;
+  const end = stTimelineEnd() + 10;
   tl.innerHTML = "";
   tl.dataset.tool = stUi.tool;
   const inner = h("div", { class: "st-inner", style: `width:${ST_HEAD + end * pps}px` });
@@ -2203,10 +2203,24 @@ function stZoomAt(factor, clientX = null) {
   stDrawTimeline();
   tl.scrollLeft = Math.max(0, ST_HEAD + anchorT * stUi.pps - anchorX);
 }
+function stTimelineEnd() {
+  return Math.max(
+    stTotal(),
+    ...st.titles.map((x) => x.at + x.dur),
+    ...st.subs.map((x) => x.at + x.dur),
+    ...st.music.map((x) => x.at + x.dur),
+    ...st.overlays.map((x) => x.at + x.dur),
+    ...st.fxr.map((x) => x.at + x.dur),
+    ...st.markers.map((x) => x.t),
+    stUi.markA ?? 0,
+    stUi.markB ?? 0,
+    1
+  );
+}
 function stZoomFit() {
   const tl = $("#stTl");
   if (!tl) return;
-  stUi.pps = clamp((tl.clientWidth - ST_HEAD - 40) / Math.max(1, stTotal()), 4, 300);
+  stUi.pps = clamp((tl.clientWidth - ST_HEAD - 40) / stTimelineEnd(), 4, 300);
   if ($("#stZoom")) $("#stZoom").value = stUi.pps;
   stDrawTimeline();
   tl.scrollLeft = 0;
