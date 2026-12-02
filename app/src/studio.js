@@ -2608,7 +2608,7 @@ function stDragMove(e) {
       // Trim against timeline time, not raw source time: this keeps the edge aligned
       // with nearby cuts, markers and the playhead even when the clip is sped up.
       const L0 = stTimes(), ci = st.clips.indexOf(it), start0 = L0.start[ci] || 0;
-      const edge0 = start0 + (d.edge === "l" ? 0 : L0.dur[ci]);
+      const edge0 = start0 + (d.edge === "l" ? 0 : cOut(o));
       const target = edge0 + dt;
       const snapped = stSnap(target, it.id);
       const fps = Math.max(1, Number(st.custom?.fps || ST_PRESETS[st.preset]?.fps || 60));
