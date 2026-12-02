@@ -86,6 +86,7 @@ struct WebcamSettings {
 // Streaming: clips from Twitch chat and your voice while you stream, and the best moments of the whole stream after
 struct StreamerSettings {
   bool enabled = false;
+  bool keepConnectedWhenIdle = false;   // keep Twitch chat/VOD watcher connected while capture is inactive
   std::wstring channel;                 // Twitch channel name (chat is read anonymously, no login)
   bool liveClips = true;                // clip while streaming
   std::wstring command = L"!clip";      // chat command

@@ -403,9 +403,11 @@ const PAGES = [
         { k: "streamer.enabled", type: "toggle", label: "Streamer mode", desc: () => !get("streamer.enabled") ? "Off." :
           !get("streamer.channel") ? "Type your Twitch channel below." :
           status?.chatConnected ? `✓ Reading #${status.chatChannel} chat · ${status.chatPerMin} messages in the last minute${status?.streamSession ? " · recording this stream for highlights" : ""}` :
-          "Connecting to chat… (it works while the recorder runs, live or not)" },
+          get("streamer.keepConnectedWhenIdle") ? "Connecting to Twitch chat…" : "Twitch connects when capture starts. Turn on the option below to stay connected while waiting for a game." },
         { k: "streamer.channel", type: "text", label: "Twitch channel", placeholder: "yourname", show: () => get("streamer.enabled"),
           desc: "Just your channel name. Chat is read like a viewer who isn't logged in, so no password or account link is needed." },
+        { k: "streamer.keepConnectedWhenIdle", type: "toggle", label: "Stay connected while waiting for a game", show: () => get("streamer.enabled"),
+          desc: "Keeps Twitch chat and VOD monitoring connected when capture is stopped. Chat-triggered local clips still need an active recording buffer. Off saves background resources." },
         { type: "custom", render: twoPcInfo },
       ] },
       { title: "Clip while you stream", show: () => get("streamer.enabled"), desc: "Saved like any clip, a few seconds after the moment so the reactions are in it.", rows: [
