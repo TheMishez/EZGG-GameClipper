@@ -118,12 +118,12 @@ const fmtT = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${(s % 6
 
 function newStudio() {
   return { v: 2, name: "My video", canvas: "16:9", fill: "crop", clips: [], titles: [], music: [], preset: "yt1080", custom: { short: 1080, fps: 60, mbps: 16 }, burnInputs: false,
-    fadeStart: 0, fadeEnd: 0, fadeMusic: true };
+    fadeStart: 0, fadeEnd: 0, fadeMusic: true, trackLocks: {} };
 }
 const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, mic: { vol: 100, mute: false, solo: false }, music: { vol: 100, mute: false, solo: false }, sfx: { vol: 100, mute: false, solo: false } });
 // bring older projects up to date
 function stMigrate(p) {
-  p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults();
+  p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults(); p.trackLocks ??= {};
   p.fxr ??= [];
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
@@ -1936,15 +1936,16 @@ function stDrawTimeline() {
   for (const m of st.markers) ruler.append(h("div", { class: "st-marker", "data-marker": m.id, title: (m.label || "Marker") + " · double-click to rename or delete", style: `left:${ST_HEAD + m.t * pps}px` }, h("span", {}, m.label || "")));
   inner.append(ruler);
 
-  const header = (label, bus) => h("div", { class: "st-lbl" }, (() => {
-      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);  // "A1 Game" -> small "A1" + "Game"
+  const header = (label, bus, lockKey) => h("div", { class: "st-lbl" }, (() => {
+      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);
       return m ? h("span", { class: "st-lname" }, h("i", {}, m[1].replace(/\s+/g, "")), m[2].trim()) : h("span", {}, label);
     })(),
-    bus ? h("span", { class: "st-lblbtns" },
-      h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M"),
-      h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S")) : null);
+    h("span", { class: "st-lblbtns" },
+      h("button", { class: "st-lock" + (st.trackLocks?.[lockKey] ? " locked" : ""), title: st.trackLocks?.[lockKey] ? "Unlock track" : "Lock track", "data-lock": lockKey, "aria-label": st.trackLocks?.[lockKey] ? "Unlock track" : "Lock track" }, st.trackLocks?.[lockKey] ? "🔒" : "🔓"),
+      bus ? h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M") : null,
+      bus ? h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S") : null));
   // tracks with nothing on them are drawn slim, so the busy ones get the room
-  const track = (kind, label, kids, bus, extra = "") => h("div", { class: `st-track k-${kind} ${extra}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind }, header(label, bus), ...kids);
+  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: \`st-track k-\${kind} \${extra}\${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}\`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
   const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
@@ -1977,7 +1978,7 @@ function stDrawTimeline() {
       if (o.kind === "image") b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.5),rgba(20,20,24,.5)),url("${convertFileSrc(o.src)}")`;
       else { const th = stUi.thumbs.get(o.src); if (th) b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.55),rgba(20,20,24,.55)),url("${th}")`; else stThumb(o.src); }
       return b;
-    }), null, "v" + layer);
+    }), null, "v" + layer, "ov:" + layer);
     row.dataset.layer = layer;
     inner.append(row);
   }
@@ -1988,7 +1989,7 @@ function stDrawTimeline() {
       const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + stFxrName(r))));
       b.append(h("i", { class: "st-fadein", style: `width:${r.rampIn * pps}px` }), h("i", { class: "st-fadeout", style: `width:${r.rampOut * pps}px` }));
       return b;
-    }), null, "fx" + layer);
+    }), null, "fx" + layer, "fxr:" + layer);
     row.dataset.layer = layer;
     inner.append(row);
   }
@@ -2029,7 +2030,7 @@ function stDrawTimeline() {
         has ? stWave(c.src, stream, w, 30, (x) => { const sv = m.src(x / pps); return Math.abs(m.v(sv) - 1) > 0.02 ? -1 : sv; }, c.mute ? "#555" : color) : h("small", { class: "st-noaud" }, stream ? "no separate mic track" : "no sound"));
       return b;
     });
-    inner.append(track("aud", label, kids, bus, bus));
+    inner.append(track("aud", label, kids, bus, bus, "clip"));
   }
   // A3 music / A4 sfx
   for (const [tk, bus, label, color] of [["music", "music", "A3  Music", "#3ddc84"], ["sfx", "sfx", "A4  SFX", "#ffb547"]])
@@ -2045,7 +2046,7 @@ function stDrawTimeline() {
       // volume line: drag it up / down (top = 200%, middle = 100%), double-click for 100%
       b.append(h("div", { class: "st-volline", "data-vol": m.id, title: `Volume ${m.vol}% · drag up or down, double-click for 100%`, style: `top:${(1 - m.vol / 200) * 100}%` }));
       return b;
-    }), bus, "t-" + tk));
+    }), bus, "t-" + tk, "music:" + tk));
 
   inner.append(h("div", { class: "st-after", style: `left:${ST_HEAD + total * pps}px` }));
   if (st.fadeStart > 0) inner.append(h("div", { class: "st-gfade l", style: `left:${ST_HEAD}px;width:${st.fadeStart * pps}px`, title: "Video fades in" }));
@@ -2371,11 +2372,14 @@ function stSetupTimelineInput() {
     if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(stRowAt(e.clientY)?.dataset.layer) || null);
     const row = stRowAt(e.clientY);
     const kind = row?.dataset.kind;
+    if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
     else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), row.classList.contains("t-sfx") ? "sfx" : "music");
     else stAddClip(d.src, d.name, t);
   });
   tl.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest(".st-track");
+    if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) { e.preventDefault(); return toast("This track is locked. Unlock it to edit."); }
     const b = e.target.closest(".st-block");
     if (b) return stBlockMenu(e, b.dataset.kind, b.dataset.id);
     e.preventDefault();
@@ -2394,9 +2398,24 @@ function stSetupTimelineInput() {
   });
   tl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    // mute / solo buttons in the track headers
+    // Track locks are project-level and protect every edit gesture on that lane.
+    const lock = e.target.closest(".st-lock");
+    if (lock) {
+      stPush();
+      st.trackLocks ??= {};
+      st.trackLocks[lock.dataset.lock] = !st.trackLocks[lock.dataset.lock];
+      stChanged(true);
+      return;
+    }
+    // mute / solo buttons remain available even when a track is locked
     const ms = e.target.closest(".st-ms");
     if (ms) { stPush(); const b = st.mix[ms.dataset.bus]; b[ms.dataset.ms] = !b[ms.dataset.ms]; stChanged(true); return; }
+    const lockRow = e.target.closest(".st-track");
+    const editTarget = e.target.closest(".st-block, .st-cut, .st-trans, .st-volline");
+    if (editTarget && lockRow?.dataset.lockKey && st.trackLocks?.[lockRow.dataset.lockKey]) {
+      e.preventDefault(); e.stopPropagation();
+      return toast("This track is locked. Unlock it to edit.");
+    }
     const vl = e.target.closest(".st-volline");
     if (vl) {
       e.preventDefault(); e.stopPropagation();
