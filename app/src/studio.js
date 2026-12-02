@@ -493,7 +493,10 @@ async function stAttachWebcams() {
     const info = await probeMedia(cam.path, "video").catch(() => null);
     if (project !== st) return;
     const i = project.clips.indexOf(c);
-    if (!info?.dur) { if (i >= 0) c.camDone = true; continue; }
+    if (!info?.dur) {
+      if (i >= 0) { c.camDone = true; stUi.revision++; stScheduleSave(); }
+      continue;
+    }
     if (i < 0 || project.overlays.some((o) => o.webcamOf === c.id)) continue;
     const off = Number(cam.offset) || 0;
     const a = Math.max(c.in, off), b = Math.min(c.out, off + info.dur);
