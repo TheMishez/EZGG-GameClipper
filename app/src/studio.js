@@ -813,11 +813,7 @@ function stRenderInspectorInner() {
           h("div", { class: "st-row st-marker-item" },
             h("button", { class: "linkbtn small", title: "Jump to marker", onclick: () => { stStop(); stSeek(m.t); stFollow(); } }, fmtT(m.t)),
             h("span", { class: "st-marker-label" }, m.label || `Marker ${i + 1}`),
-            h("button", { class: "btn ghost small", title: "Rename marker", "aria-label": "Rename marker", onclick: () => {
-              const label = prompt("Marker name:", m.label || "");
-              if (label === null) return;
-              stPush(); m.label = label.trim(); stChanged(true);
-            } }, "✎"),
+            h("button", { class: "btn ghost small", title: "Rename marker", "aria-label": "Rename marker", onclick: () => stMarkerDialog(m) }, "✎"),
             h("button", { class: "btn ghost small", title: "Delete marker", "aria-label": "Delete marker", onclick: () => {
               stPush(); st.markers = st.markers.filter((x) => x.id !== m.id); stChanged(true);
             } }, "×"))))
@@ -2279,6 +2275,47 @@ function stAddMarker() {
   stChanged();
   toast("Marker added (double-click it to name it)", 1500);
 }
+
+function stMarkerDialog(marker) {
+  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } });
+  const name = h("input", {
+    type: "text", value: marker.label || "", maxlength: 80,
+    placeholder: "e.g. First kill, clutch, best moment",
+    "aria-label": "Marker name",
+    onkeydown: (e) => {
+      if (e.key === "Enter") { e.preventDefault(); save(); }
+      if (e.key === "Escape") { e.preventDefault(); dlg.remove(); }
+      e.stopPropagation();
+    }
+  });
+  const save = () => {
+    const label = name.value.trim();
+    if (label === (marker.label || "")) { dlg.remove(); return; }
+    stPush();
+    marker.label = label;
+    stChanged(true);
+    dlg.remove();
+  };
+  const remove = () => {
+    stPush();
+    st.markers = st.markers.filter((x) => x.id !== marker.id);
+    stChanged(true);
+    dlg.remove();
+    toast("Marker deleted", 1400);
+  };
+  dlg.append(h("div", { class: "st-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "stMarkerDialogTitle" },
+    h("h2", { id: "stMarkerDialogTitle" }, "Edit marker"),
+    h("p", { class: "muted small" }, `At ${fmtT(marker.t)} · Leave the name empty for an unnamed marker.`),
+    name,
+    h("div", { class: "st-row", style: "justify-content:flex-end;gap:8px" },
+      h("button", { class: "btn ghost small", onclick: () => dlg.remove() }, "Cancel"),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn ghost small", style: "color:var(--danger)", onclick: remove }, "Delete"),
+      h("button", { class: "btn small", onclick: save }, "Save"))));
+  document.body.append(dlg);
+  name.focus();
+  name.select();
+}
 // split anything at a time (blade tool / S)
 // speed for just part of a clip: the section becomes its own block (with its own speed), eased in and out
 function stSectionPanel(c) {
@@ -2517,12 +2554,7 @@ function stSetupTimelineInput() {
     if (!mk) return;
     const m = st.markers.find((x) => x.id === mk.dataset.marker);
     if (!m) return;
-    const name = prompt("Marker name (leave empty and press OK to keep it unnamed, type DELETE to remove it):", m.label || "");
-    if (name === null) return;
-    stPush();
-    if (name.trim().toUpperCase() === "DELETE") st.markers = st.markers.filter((x) => x !== m);
-    else m.label = name.trim();
-    stChanged();
+    stMarkerDialog(m);
   });
   tl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
