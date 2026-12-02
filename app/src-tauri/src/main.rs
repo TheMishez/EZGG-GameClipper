@@ -765,7 +765,10 @@ fn studio_list() -> Vec<Value> {
 }
 #[tauri::command]
 fn studio_delete(name: String) -> Result<(), String> {
-    fs::remove_file(projects_dir().join(safe_name(&name) + ".json")).map_err(|e| e.to_string())
+    let target = projects_dir().join(safe_name(&name) + ".json");
+    fs::remove_file(&target).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(target.with_extension("json.bak"));
+    Ok(())
 }
 
 /// Studio templates (intro / outro / a look to reuse) live in %APPDATA%\EZGGClipper\templates\<name>.json
