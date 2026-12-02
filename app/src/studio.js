@@ -318,6 +318,7 @@ function renderStudio(view) {
           h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: 4, max: 300, value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
           h("button", { class: "btn ghost small", title: "Zoom in (+)", "aria-label": "Zoom in timeline", onclick: () => stZoomAt(1.25) }, "+"),
           h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", "aria-label": "Fit timeline to project", onclick: stZoomFit }, "⤢"),
+          h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
           h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"),
           h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview: effects only show while paused, so long or effect-heavy edits play smoothly. Exports always have everything.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "⚡"))),
       h("div", { class: "st-insp", id: "stInsp" })),
@@ -2225,6 +2226,32 @@ function stZoomFit() {
   stDrawTimeline();
   tl.scrollLeft = 0;
 }
+function stZoomSelection() {
+  const tl = $("#stTl");
+  if (!tl) return;
+  const selected = stUi.multi.length ? stUi.multi : stUi.sel ? [stUi.sel] : [];
+  if (!selected.length) return toast("Select one or more timeline blocks first.");
+  const L = stTimes();
+  const ranges = selected.map(({ kind, id }) => {
+    if (kind === "trans") return null;
+    if (kind === "clip") {
+      const i = st.clips.findIndex((x) => x.id === id);
+      return i < 0 ? null : { start: L.start[i], end: L.start[i] + L.dur[i] };
+    }
+    const arr = kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : kind === "music" ? st.music : [];
+    const item = arr.find((x) => x.id === id);
+    return item ? { start: item.at, end: item.at + item.dur } : null;
+  }).filter((x) => x && Number.isFinite(x.start) && Number.isFinite(x.end));
+  if (!ranges.length) return toast("Select a timeline block to zoom to.");
+  const start = Math.max(0, Math.min(...ranges.map((x) => x.start)));
+  const end = Math.max(start + 0.25, ...ranges.map((x) => x.end));
+  const span = end - start;
+  const available = Math.max(80, tl.clientWidth - ST_HEAD - 64);
+  stUi.pps = clamp(available / (span * 1.12), 4, 300);
+  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stDrawTimeline();
+  tl.scrollLeft = Math.max(0, ST_HEAD + start * stUi.pps - 24);
+}
 function stSnap(t, ignoreId) {
   if (stUi.snap === false) return t;
   const pts = [...stEditPoints(ignoreId), stUi.t];
@@ -3215,7 +3242,7 @@ const ST_KEYS = [
   ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Alt + ↑ ↓", "Jump to the previous / next marker only"], ["Home  End", "Go to the start / end"]]],
   ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete selected item(s)"], ["Shift + Delete", "Ripple delete and close the gap"], ["Shift + click", "Select multiple timeline blocks"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"], ["Ctrl + Shift + C", "Copy the selected item's effects"], ["Ctrl + Shift + V", "Paste effects onto the selected item"]]],
   ["Tools", [["A", "Select tool"], ["B", "Blade (click to cut)"], ["Y", "Slip (move what's inside a clip)"], ["U", "Slide (move a clip between its neighbours)"], ["Esc", "Deselect / back to the select tool"]]],
-  ["Timeline", [["+  -", "Zoom around the playhead"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
+  ["Timeline", [["+  -", "Zoom around the playhead"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Zoom selection button", "Zoom in on the selected timeline block(s)"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
 ];
 function stShortcuts() {
   const old = $("#stKeys");
