@@ -178,17 +178,29 @@ function stImportFromSimple() {
 }
 
 // ---------------- history + autosave ----------------
+function stUpdateHistoryButtons() {
+  const undo = $("#stUndo"), redo = $("#stRedo");
+  if (undo) undo.disabled = !stUi.undo.length;
+  if (redo) redo.disabled = !stUi.redo.length;
+}
 function stPush() {
-  stUi.undo.push(JSON.stringify(st));
+  const snapshot = JSON.stringify(st);
+  if (stUi.undo[stUi.undo.length - 1] === snapshot) return;
+  stUi.undo.push(snapshot);
   if (stUi.undo.length > 100) stUi.undo.shift();
   stUi.redo.length = 0;
+  stUpdateHistoryButtons();
 }
 function stUndo(redo = false) {
   const from = redo ? stUi.redo : stUi.undo, to = redo ? stUi.undo : stUi.redo;
   if (!from.length) return;
   to.push(JSON.stringify(st));
+  if (to.length > 100) to.shift();
   st = JSON.parse(from.pop());
   stUi.sel = null;
+  stUi.multi = [];
+  stUi.drag = null;
+  stUpdateHistoryButtons();
   stChanged(true);
 }
 function stScheduleSave() {
@@ -197,6 +209,7 @@ function stScheduleSave() {
 }
 function stChanged(full = false) {
   stUi.revision++;
+  stUpdateHistoryButtons();
   stStop();
   stSyncWebcams();
   stScheduleSave();
@@ -293,6 +306,8 @@ function renderStudio(view) {
           h("div", { class: "seg st-tools", id: "stTools" }, ST_TOOLS.map(([v, l, key, ic]) => h("button", { "data-v": v, class: stUi.tool === v ? "on" : "", title: `${l} (${key})`, onclick: () => stSetTool(v) }, ic))),
           h("i", { class: "st-tsep" }),
           h("div", { class: "st-tgroup" },
+            h("button", { class: "btn ghost small", id: "stUndo", title: "Undo (Ctrl+Z)", disabled: !stUi.undo.length, onclick: () => stUndo(false) }, "↶"),
+            h("button", { class: "btn ghost small", id: "stRedo", title: "Redo (Ctrl+Y)", disabled: !stUi.redo.length, onclick: () => stUndo(true) }, "↷"),
             h("button", { class: "btn ghost small", title: "Split at the playhead (S)", onclick: stSplit }, "✂"),
             h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉"),
             h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: stDelete }, "🗑"),
@@ -2118,6 +2133,17 @@ function stEditPoints(ignoreId) {
   for (const m of st.markers) pts.push(m.t);
   return pts;
 }
+function stZoomAt(factor, clientX = null) {
+  const tl = $("#stTl");
+  if (!tl) return;
+  const rect = tl.getBoundingClientRect(), oldPps = stUi.pps;
+  const anchorX = clientX == null ? ST_HEAD + stUi.t * oldPps - tl.scrollLeft : clientX - rect.left;
+  const anchorT = clientX == null ? stUi.t : stTimeAt(clientX);
+  stUi.pps = clamp(oldPps * factor, 4, 300);
+  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stDrawTimeline();
+  tl.scrollLeft = Math.max(0, ST_HEAD + anchorT * stUi.pps - anchorX);
+}
 function stZoomFit() {
   const tl = $("#stTl");
   if (!tl) return;
@@ -2391,10 +2417,7 @@ function stSetupTimelineInput() {
   tl.addEventListener("wheel", (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    const t = stTimeAt(e.clientX);
-    stUi.pps = clamp(stUi.pps * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 4, 300);
-    stDrawTimeline();
-    tl.scrollLeft = ST_HEAD + t * stUi.pps - (e.clientX - tl.getBoundingClientRect().left);
+    stZoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX);
   }, { passive: false });
   tl.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
   tl.addEventListener("drop", (e) => {
@@ -2410,7 +2433,7 @@ function stSetupTimelineInput() {
     if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
     else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), row.classList.contains("t-sfx") ? "sfx" : "music");
-    else stAddClip(d.src, d.name, t);
+    else stAddClip(d.src, d.name, stSnap(t));
   });
   tl.addEventListener("contextmenu", (e) => {
     const row = e.target.closest(".st-track");
@@ -2689,7 +2712,7 @@ function stDragMove(e) {
       // (crossfade made / changed by sliding onto a neighbour)
     } else {
       if (d.fade) { stRestoreFades(d, it); d.fade = null; }
-      const t = stTimeAt(e.clientX);
+      const t = stSnap(stTimeAt(e.clientX), it.id);
       const rest = st.clips.filter((c) => c.id !== it.id);
       let i = 0, acc = 0;
       while (i < rest.length && acc + cOut(rest[i]) / 2 < t) { acc += cOut(rest[i]); i++; }
@@ -2998,7 +3021,7 @@ const ST_KEYS = [
   ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Home  End", "Go to the start / end"]]],
   ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete selected item(s)"], ["Shift + Delete", "Ripple delete and close the gap"], ["Shift + click", "Select multiple timeline blocks"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"], ["Ctrl + Shift + C", "Copy the selected item's effects"], ["Ctrl + Shift + V", "Paste effects onto the selected item"]]],
   ["Tools", [["A", "Select tool"], ["B", "Blade (click to cut)"], ["Y", "Slip (move what's inside a clip)"], ["U", "Slide (move a clip between its neighbours)"], ["Esc", "Deselect / back to the select tool"]]],
-  ["Timeline", [["+  -", "Zoom in / out"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
+  ["Timeline", [["+  -", "Zoom around the playhead"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
 ];
 function stShortcuts() {
   const old = $("#stKeys");
@@ -3034,8 +3057,8 @@ document.addEventListener("keydown", (e) => {
   else if (k === "arrowup" || k === "arrowdown") { e.preventDefault(); stJump(k === "arrowdown" ? 1 : -1); }
   else if (k === "home") stSeek(0);
   else if (k === "end") stSeek(stTotal());
-  else if (k === "=" || k === "+") { stUi.pps = clamp(stUi.pps * 1.25, 4, 300); stDrawTimeline(); }
-  else if (k === "-") { stUi.pps = clamp(stUi.pps / 1.25, 4, 300); stDrawTimeline(); }
+  else if (k === "=" || k === "+") stZoomAt(1.25);
+  else if (k === "-") stZoomAt(1 / 1.25);
   else if (k === "t") { const i = stNearestCut(stUi.t); if (i >= 0) stSetTransition(i, st.clips[i].tr?.type || "dissolve"); }
   else if (k === "m") stAddMarker();
   else if (k === "i") stSetFlag("A");
