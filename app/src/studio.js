@@ -32,7 +32,7 @@ const ST_ANIM_IN = [["none", "None"], ["fade", "Fade"], ["pop", "Pop"], ["slide_
 const ST_ANIM_OUT = [["none", "None"], ["fade", "Fade"], ["slide_down", "Slide down"], ["pop", "Pop"]];
 
 let st = null; // studio project
-const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "", saveChain: Promise.resolve() };
+const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "", revision: 0, savedRevision: 0, saveChain: Promise.resolve() };
 let edTab = "simple";
 
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -192,6 +192,7 @@ function stUndo(redo = false) {
   stChanged(true);
 }
 function stChanged(full = false) {
+  stUi.revision++;
   stStop();
   stSyncWebcams();
   clearTimeout(stUi.saveT);
@@ -201,12 +202,16 @@ function stChanged(full = false) {
   stSeek(Math.min(stUi.t, stTotal()));
 }
 async function stSave() {
-  if (!st || !["clips", "titles", "music", "overlays", "subs", "subWords", "fxr", "markers"].some((key) => Array.isArray(st[key]) && st[key].length)) return;
+  const hasContent = st && ["clips", "titles", "music", "overlays", "subs", "subWords", "fxr", "markers"].some((key) => Array.isArray(st[key]) && st[key].length);
+  // A settings-only project is still meaningful: save it after the user changes
+  // its canvas, export settings, or other project options, even before adding media.
+  if (!st || (!hasContent && stUi.revision <= stUi.savedRevision && !stUi.file)) return;
   // Capture an immutable snapshot now: edits made while a save is in flight must
   // be saved by the next queued write, not mutate the request already in progress.
   const name = st.name;
   const project = JSON.parse(JSON.stringify(st));
   const previousName = stUi.file;
+  const revision = stUi.revision;
   const save = async () => {
     try {
       await invoke("studio_save", { name, project });
@@ -214,6 +219,7 @@ async function stSave() {
         await invoke("studio_delete", { name: previousName }).catch(() => {});
       }
       if (st?.name === name) stUi.file = name;
+      if (st?.name === name && stUi.revision === revision) stUi.savedRevision = revision;
       const n = $("#stSaved");
       if (n && st?.name === name) {
         n.textContent = "✓ Saved";
@@ -2918,7 +2924,7 @@ async function stOpenProject(name) {
     if (!pj) return toast("Couldn't open that project");
     st = stMigrate(Object.assign(newStudio(), pj));
     st.name = name;
-    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
+    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   }
   edTab = "studio";
   go("editor");
@@ -2932,7 +2938,7 @@ async function stNewProject(list) {
   if (st) await stSave();
   st = newStudio();
   st.name = stUniqueName("My video", list || (await invoke("studio_list").catch(() => [])));
-  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
+  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   edTab = "studio";
   go("editor");
 }
