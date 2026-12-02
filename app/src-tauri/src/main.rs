@@ -776,8 +776,19 @@ fn studio_list() -> Vec<Value> {
 #[tauri::command]
 fn studio_delete(name: String) -> Result<(), String> {
     let target = projects_dir().join(safe_name(&name) + ".json");
-    fs::remove_file(&target).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(target.with_extension("json.bak"));
+    let backup = target.with_extension("json.bak");
+    let mut removed = false;
+    if target.exists() {
+        fs::remove_file(&target).map_err(|e| e.to_string())?;
+        removed = true;
+    }
+    if backup.exists() {
+        fs::remove_file(&backup).map_err(|e| e.to_string())?;
+        removed = true;
+    }
+    if !removed {
+        return Err("Studio project not found".into());
+    }
     Ok(())
 }
 
