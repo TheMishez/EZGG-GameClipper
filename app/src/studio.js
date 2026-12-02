@@ -2654,9 +2654,21 @@ function stDragMove(e) {
         item.at = Math.max(0, original.at + shift);
       }
       const row = stRowAt(e.clientY);
-      if (d.kind === "ov" && row?.dataset.kind === "ov") for (const item of arr) if (originals.has(item.id)) item.layer = Number(row.dataset.layer) || item.layer;
-      if (d.kind === "fxr" && row?.dataset.kind === "fxr") for (const item of arr) if (originals.has(item.id)) item.layer = Number(row.dataset.layer) || 1;
-      if (d.kind === "music" && row?.dataset.kind === "music") for (const item of arr) if (originals.has(item.id)) item.track = row.classList.contains("t-sfx") ? "sfx" : "music";
+      if (d.kind === "ov" && row?.dataset.kind === "ov") {
+        const layer = Number(row.dataset.layer) || 2;
+        if (st.trackLocks?.["ov:" + layer]) { if (!d.lockWarned) toast("That overlay track is locked."); d.lockWarned = true; }
+        else for (const item of arr) if (originals.has(item.id)) item.layer = layer;
+      }
+      if (d.kind === "fxr" && row?.dataset.kind === "fxr") {
+        const layer = Number(row.dataset.layer) || 1;
+        if (st.trackLocks?.["fxr:" + layer]) { if (!d.lockWarned) toast("That Effects track is locked."); d.lockWarned = true; }
+        else for (const item of arr) if (originals.has(item.id)) item.layer = layer;
+      }
+      if (d.kind === "music" && row?.dataset.kind === "music") {
+        const track = row.classList.contains("t-sfx") ? "sfx" : "music";
+        if (st.trackLocks?.["music:" + track]) { if (!d.lockWarned) toast("That audio track is locked."); d.lockWarned = true; }
+        else for (const item of arr) if (originals.has(item.id)) item.track = track;
+      }
     }
     stDrawTimeline();
     return;
@@ -2735,9 +2747,21 @@ function stDragMove(e) {
       it.at = Math.max(0, stSnap(o.at + dt, it.id));
       // move between V2 / V3 or Music / SFX by dragging up or down
       const row = stRowAt(e.clientY);
-      if (d.type === "ov" && row?.dataset.kind === "ov") it.layer = Number(row.dataset.layer) || it.layer;
-      if (d.type === "fxr" && row?.dataset.kind === "fxr") it.layer = Number(row.dataset.layer) || 1;
-      if (d.type === "music" && row?.dataset.kind === "music") it.track = row.classList.contains("t-sfx") ? "sfx" : "music";
+      if (d.type === "ov" && row?.dataset.kind === "ov") {
+        const layer = Number(row.dataset.layer) || 2;
+        if (st.trackLocks?.["ov:" + layer]) { if (!d.lockWarned) toast("That overlay track is locked."); d.lockWarned = true; }
+        else it.layer = layer;
+      }
+      if (d.type === "fxr" && row?.dataset.kind === "fxr") {
+        const layer = Number(row.dataset.layer) || 1;
+        if (st.trackLocks?.["fxr:" + layer]) { if (!d.lockWarned) toast("That Effects track is locked."); d.lockWarned = true; }
+        else it.layer = layer;
+      }
+      if (d.type === "music" && row?.dataset.kind === "music") {
+        const track = row.classList.contains("t-sfx") ? "sfx" : "music";
+        if (st.trackLocks?.["music:" + track]) { if (!d.lockWarned) toast("That audio track is locked."); d.lockWarned = true; }
+        else it.track = track;
+      }
     }
   }
   if (d.type === "clip") stSyncWebcams();
