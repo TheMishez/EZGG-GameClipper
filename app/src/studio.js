@@ -2277,30 +2277,38 @@ function stAddMarker() {
 }
 
 function stMarkerDialog(marker) {
-  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } });
+  const returnFocus = document.activeElement;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    dlg.remove();
+    if (returnFocus?.isConnected) returnFocus.focus();
+  };
+  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) close(); } });
   const name = h("input", {
     type: "text", value: marker.label || "", maxlength: 80,
     placeholder: "e.g. First kill, clutch, best moment",
     "aria-label": "Marker name",
     onkeydown: (e) => {
       if (e.key === "Enter") { e.preventDefault(); save(); }
-      if (e.key === "Escape") { e.preventDefault(); dlg.remove(); }
       e.stopPropagation();
     }
   });
   const save = () => {
     const label = name.value.trim();
-    if (label === (marker.label || "")) { dlg.remove(); return; }
-    stPush();
-    marker.label = label;
-    stChanged(true);
-    dlg.remove();
+    if (label !== (marker.label || "")) {
+      stPush();
+      marker.label = label;
+      stChanged(true);
+    }
+    close();
   };
   const remove = () => {
     stPush();
     st.markers = st.markers.filter((x) => x.id !== marker.id);
     stChanged(true);
-    dlg.remove();
+    close();
     toast("Marker deleted", 1400);
   };
   dlg.append(h("div", { class: "st-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "stMarkerDialogTitle" },
@@ -2308,10 +2316,23 @@ function stMarkerDialog(marker) {
     h("p", { class: "muted small" }, `At ${fmtT(marker.t)} · Leave the name empty for an unnamed marker.`),
     name,
     h("div", { class: "st-row", style: "justify-content:flex-end;gap:8px" },
-      h("button", { class: "btn ghost small", onclick: () => dlg.remove() }, "Cancel"),
+      h("button", { class: "btn ghost small", onclick: close }, "Cancel"),
       h("span", { class: "spacer" }),
       h("button", { class: "btn ghost small", style: "color:var(--danger)", onclick: remove }, "Delete"),
       h("button", { class: "btn small", onclick: save }, "Save"))));
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== "Tab") return;
+    const items = [...dlg.querySelectorAll('input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el.getClientRects().length);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !dlg.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !dlg.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  }, true);
   document.body.append(dlg);
   name.focus();
   name.select();
