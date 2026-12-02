@@ -21,6 +21,7 @@ let devices = { outputs: [], inputs: [] };
 let monitors = [];
 let clips = [];
 let page = "recording";
+let clipsMemoryMode = false;
 let outDir = "";
 
 // ---------------- helpers ----------------
@@ -1152,8 +1153,15 @@ function go(id) {
 
 function renderPage() {
   const view = $("#view");
-  if (typeof stSuspend === "function") stSuspend();
+  const leftStudio = typeof stSuspend === "function" && stSuspend();
   view.innerHTML = "";
+  if (page === "library" && leftStudio) {
+    clipsMemoryMode = true;
+    invoke("low_memory", { on: true }).catch(() => {});
+  } else if (page !== "library" && clipsMemoryMode) {
+    clipsMemoryMode = false;
+    if (!document.hidden) invoke("low_memory", { on: false }).catch(() => {});
+  }
   stopMeter();
   if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library" || page === "exports") return renderLibrary();
@@ -1605,6 +1613,10 @@ function syncCam(force) {
 for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCam(ev === "seeked"));
 video.addEventListener("timeupdate", () => syncCam(false));
 function openPlayer(c) {
+  if (clipsMemoryMode) {
+    clipsMemoryMode = false;
+    invoke("low_memory", { on: false }).catch(() => {});
+  }
   current = c;
   attachPlayerOverlay(c);
   if (c.webcam?.path) { camPip.src = convertFileSrc(c.webcam.path); camPip.classList.remove("hidden"); camPip.style.visibility = "hidden"; }
@@ -1947,7 +1959,7 @@ document.addEventListener("visibilitychange", () => {
     lightTimer = setTimeout(goLight, 5000);
   } else {
     const rebuild = wentLight || resumeStudio || (page === "editor" && !!$("#stStage") && !stSession);
-    if (wentLight) invoke("low_memory", { on: false }).catch(() => {});
+    if (wentLight && !clipsMemoryMode) invoke("low_memory", { on: false }).catch(() => {});
     wentLight = resumeStudio = false;
     if (rebuild) renderPage();
   }

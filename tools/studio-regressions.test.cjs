@@ -247,13 +247,31 @@ test("leaving Studio for Clips tears down preview before clearing the editor", (
   const renderPage = main.slice(main.indexOf("function renderPage()"), main.indexOf("// search across every page"));
   const calls = [];
   vm.runInNewContext(renderPage + "\nrenderPage();", {
-    page: "library",
+    page: "library", clipsMemoryMode: false,
     $: () => ({ set innerHTML(_) { calls.push("clear"); } }),
-    stSuspend: () => calls.push("suspend"),
+    stSuspend: () => { calls.push("suspend"); return true; },
+    invoke: (command, { on }) => { calls.push([command, on]); return Promise.resolve(); },
     stopMeter() {},
     renderLibrary: () => calls.push("clips"),
   });
-  assert.deepEqual(calls, ["suspend", "clear", "clips"]);
+  assert.deepEqual(calls, ["suspend", "clear", ["low_memory", true], "clips"]);
+});
+
+test("returning to Editor restores the normal WebView memory target", () => {
+  const main = readFileSync(join(__dirname, "../app/src/main.js"), "utf8");
+  const renderPage = main.slice(main.indexOf("function renderPage()"), main.indexOf("// search across every page"));
+  const calls = [];
+  const context = {
+    page: "editor", clipsMemoryMode: true, document: { hidden: false },
+    $: () => ({ innerHTML: "" }),
+    stSuspend: () => false,
+    invoke: (command, { on }) => { calls.push([command, on]); return Promise.resolve(); },
+    stopMeter() {},
+    renderEditor: () => calls.push("editor"),
+  };
+  vm.runInNewContext(renderPage + "\nrenderPage(); renderPage();", context);
+  assert.deepEqual(calls, [["low_memory", false], "editor", "editor"]);
+  assert.equal(context.clipsMemoryMode, false);
 });
 
 test("minimizing Studio stops immediately and a quick restore rebuilds the editor once", () => {
