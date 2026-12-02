@@ -1405,9 +1405,16 @@ function stCensorDrag(e, id, dir) {
     }
     stDrawCensors(stUi.t);
   };
-  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); stChanged(false); stRenderInspector(); };
+  const finish = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+    stChanged(false);
+    stRenderInspector();
+  };
   window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
 }
 
 // ---------------- sound visualizer ----------------
