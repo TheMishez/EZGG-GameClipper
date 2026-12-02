@@ -2776,7 +2776,7 @@ function stDelete(ripple = false) {
   const item = stSelItem();
   let rippleBy = 0, rippleAt = 0;
   if (ripple && item) {
-    if (s.kind === "clip") { const L = stTimes(), i = st.clips.indexOf(item); rippleAt = L.start[i] + L.dur[i]; rippleBy = L.dur[i]; }
+    if (s.kind === "clip") { const L = stTimes(), i = st.clips.indexOf(item); rippleAt = L.start[i]; rippleBy = L.dur[i]; }
     else { rippleAt = item.at + item.dur; rippleBy = item.dur; }
   }
   stPush();
