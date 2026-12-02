@@ -5,7 +5,9 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::Manager;
@@ -208,6 +210,70 @@ fn set_autostart(app: &tauri::AppHandle, enable: bool) {
 }
 #[cfg(not(windows))]
 fn set_autostart(_: &tauri::AppHandle, _: bool) {}
+
+struct StudioExportWorker {
+    child: Child,
+    replies: BufReader<ChildStdout>,
+}
+
+static STUDIO_EXPORT_WORKER: Mutex<Option<StudioExportWorker>> = Mutex::new(None);
+
+fn studio_export_command(app: &tauri::AppHandle, cmd: &str) -> Result<String, String> {
+    if cmd.contains('\n') || cmd.contains('\r') {
+        return Err("Invalid Studio export command".into());
+    }
+    let mut slot = STUDIO_EXPORT_WORKER.lock().map_err(|e| e.to_string())?;
+    if let Some(worker) = slot.as_mut() {
+        if worker.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            *slot = None;
+        }
+    }
+    if slot.is_none() {
+        if !cmd.starts_with("export\t") {
+            return Ok(json!({"running": false, "error": "Studio export worker exited"}).to_string());
+        }
+        let exe = find_recorder(app).ok_or("Build ezgg-recorder.exe before exporting")?;
+        let mut process = Command::new(exe);
+        process.arg("--studio-export-worker")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            process.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+        }
+        let mut child = process.spawn().map_err(|e| e.to_string())?;
+        let replies = BufReader::new(child.stdout.take().expect("piped stdout"));
+        *slot = Some(StudioExportWorker { child, replies });
+    }
+
+    let worker = slot.as_mut().expect("worker started");
+    let mut reply = String::new();
+    let result = (|| -> std::io::Result<usize> {
+        let input = worker.child.stdin.as_mut().expect("piped stdin");
+        writeln!(input, "{cmd}")?;
+        input.flush()?;
+        worker.replies.read_line(&mut reply)
+    })();
+    match result {
+        Ok(n) if n > 0 => Ok(reply),
+        _ => {
+            // A broken protocol cannot recover. Reap the child before allowing another export.
+            let _ = worker.child.kill();
+            let _ = worker.child.wait();
+            *slot = None;
+            Err("Lost the connection to the Studio export worker".into())
+        }
+    }
+}
+
+#[tauri::command]
+async fn studio_export(app: tauri::AppHandle, cmd: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_export_command(&app, &cmd))
+        .await
+        .map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
 async fn recorder(cmd: String) -> Result<String, String> {
@@ -1113,6 +1179,7 @@ fn main() {
             get_settings,
             save_settings,
             recorder,
+            studio_export,
             start_recorder,
             output_dir,
             list_clips,

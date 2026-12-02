@@ -9,6 +9,8 @@
 #include <shellapi.h>
 #include <dbghelp.h>
 #include <sstream>
+#include <iostream>
+#include <string_view>
 #include <cmath>
 #include <filesystem>
 #include <winrt/Windows.Foundation.h>
@@ -1334,7 +1336,35 @@ static void OnTerminate() {
   ExitProcess(3);
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+// Studio launches this mode over private inherited streams. It starts no capture devices,
+// tray, hooks, or recorder control pipe.
+static int RunStudioExportWorker() {
+  winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  if (FAILED(MFStartup(MF_VERSION))) return 1;
+  {
+    Exporter exporter;
+    std::string command;
+    while (std::getline(std::cin, command)) {
+      std::string reply;
+      try {
+        if (command.rfind("export\t", 0) == 0) reply = exporter.Start(command.substr(7));
+        else if (command == "export_status") reply = exporter.Status();
+        else if (command == "export_cancel") {
+          exporter.Cancel();
+          reply = "{\"ok\":true}";
+        } else reply = "{\"ok\":false,\"error\":\"Unknown Studio export command\"}";
+      } catch (...) {
+        reply = "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(DescribeException())) + "\"}";
+      }
+      if (!(std::cout << reply << std::endl)) break;
+    }
+  }
+  MFShutdown();
+  return 0;
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
+  if (std::wstring_view(args) == L"--studio-export-worker") return RunStudioExportWorker();
   std::set_terminate(OnTerminate);
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\EZGGGameClipperRecorder");
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;

@@ -168,7 +168,10 @@ struct Title {
 };
 
 struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
-  double start = 0, end = 0, rampIn = 0.2, rampOut = 0.2;
+  double start = 0, end = 0, duration = 0, rampIn = 0.2, rampOut = 0.2;
+  double strength = 1, lightFlash = 0;
+  bool mix = false;
+  Kf kf;
   double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1, panX = 0, panY = 0;
   double grain = 0, letterbox = 0, pixelate = 0, posterize = 0;
   double mblur = 0, glitch = 0, zblur = 0, vhs = 0, pop = 0, popHue = 0;
@@ -534,6 +537,11 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       FxRegion x;
       x.start = Num(r, L"start", 0);
       x.end = Num(r, L"end", 0);
+      x.duration = std::max(x.end - x.start, Num(r, L"duration", 0));
+      x.strength = std::clamp(Num(r, L"strength", 1), 0.0, 1.0);
+      x.mix = Str(r, L"blend") == L"mix";
+      x.lightFlash = std::clamp(Num(r, L"lightFlash", 0), 0.0, 1.0);
+      x.kf = ParseKf(r);
       x.rampIn = std::clamp(Num(r, L"rampIn", 0.2), 0.0, 10.0);
       x.rampOut = std::clamp(Num(r, L"rampOut", 0.2), 0.0, 10.0);
       x.blur = std::clamp(Num(r, L"blur", 0), 0.0, 1.0);
@@ -1313,6 +1321,13 @@ struct Painter {
     if (type.rfind("dip", 0) == 0) {
       const uint8_t c = type == "dip_white" ? 255 : 0;
       std::vector<uint8_t> col(row, c);
+      if (type == "dip_amber") {
+        for (size_t x = 0; x < row; x += 4) {
+          col[x] = 64;
+          col[x + 1] = 150;
+          col[x + 2] = 255;
+        }
+      }
       for (int y = 0; y < oh; ++y) {
         const size_t o = size_t(y) * row;
         if (p < 0.5) lerp(A + o, col.data(), int(p * 2 * 256), O + o, ow);
@@ -2996,30 +3011,37 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     // effect regions (A -> B) on top of the clip's own settings, eased in / out
     Segment Gm;
     bool regioned = false;
-    double regionZoom = 1, regionPanX = 0, regionPanY = 0;
+    double regionZoom = 1, regionPanX = 0, regionPanY = 0, regionFlash = 0;
     for (const auto& r : s.fxRegions) {
       if (t < r.start || t >= r.end) continue;
+      const double lt = t - r.start;
       double k = 1;
-      if (r.rampIn > 0) k = std::min(k, (t - r.start) / r.rampIn);
-      if (r.rampOut > 0) k = std::min(k, (r.end - t) / r.rampOut);
+      if (r.rampIn > 0) k = std::min(k, lt / r.rampIn);
+      if (r.rampOut > 0) k = std::min(k, (r.duration - lt) / r.rampOut);
       k = std::clamp(k, 0.0, 1.0);
-      k = k * k * (3 - 2 * k);
+      k *= k * (3 - 2 * k) * std::clamp(r.kf.At("strength", lt, r.strength), 0.0, 1.0);
+      if (k <= 0) continue;
+      regionFlash = std::max(regionFlash, std::clamp(r.kf.At("lightFlash", lt, r.lightFlash), 0.0, 1.0) * k);
       if (!regioned) { Gm = *T.g; regioned = true; }
-      Gm.blur = std::min(1.0, Gm.blur + r.blur * k);
-      Gm.sharpen = std::min(1.0, Gm.sharpen + r.sharpen * k);
-      Gm.glow = std::min(1.0, Gm.glow + r.glow * k);
-      Gm.vignette = std::min(1.0, Gm.vignette + r.vignette * k);
-      Gm.shake = std::min(1.0, Gm.shake + r.shake * k);
-      Gm.chroma = std::min(1.0, Gm.chroma + r.chroma * k);
-      Gm.grain = std::min(1.0, Gm.grain + r.grain * k);
-      Gm.letterbox = std::min(1.0, Gm.letterbox + r.letterbox * k);
-      Gm.pixelate = std::min(1.0, Gm.pixelate + r.pixelate * k);
-      Gm.posterize = std::min(1.0, Gm.posterize + r.posterize * k);
-      Gm.mblur = std::min(1.0, Gm.mblur + r.mblur * k);
-      Gm.glitch = std::min(1.0, Gm.glitch + r.glitch * k);
-      Gm.zblur = std::min(1.0, Gm.zblur + r.zblur * k);
-      Gm.vhs = std::min(1.0, Gm.vhs + r.vhs * k);
-      if (r.pop > 0) { Gm.pop = std::min(1.0, Gm.pop + r.pop * k); Gm.popHue = r.popHue; }
+      const auto blend = [&](double& base, double amount) {
+        if (amount <= 0) return;
+        base = r.mix ? base + (amount - base) * k : std::min(1.0, base + amount * k);
+      };
+      blend(Gm.blur, r.blur);
+      blend(Gm.sharpen, r.sharpen);
+      blend(Gm.glow, r.glow);
+      blend(Gm.vignette, r.vignette);
+      blend(Gm.shake, r.shake);
+      blend(Gm.chroma, r.chroma);
+      blend(Gm.grain, r.grain);
+      blend(Gm.letterbox, r.letterbox);
+      blend(Gm.pixelate, r.pixelate);
+      blend(Gm.posterize, r.posterize);
+      blend(Gm.mblur, r.mblur);
+      blend(Gm.glitch, r.glitch);
+      blend(Gm.zblur, r.zblur);
+      blend(Gm.vhs, r.vhs);
+      if (r.pop > 0) { blend(Gm.pop, r.pop); Gm.popHue = r.popHue; }
       Gm.exposure += r.exposure * k;
       Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
       Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
@@ -3028,9 +3050,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       Gm.vib = std::clamp(Gm.vib + r.vib * k, -1.0, 1.0);
       Gm.contrast *= 1 + (r.contrast - 1) * k;
       Gm.sat *= 1 + (r.sat - 1) * k;
-      regionZoom *= 1 + (r.zoom - 1) * k;
-      regionPanX += r.panX * k;
-      regionPanY += r.panY * k;
+      regionZoom *= 1 + (std::clamp(r.kf.At("zoom", lt, r.zoom), 1.0, 3.0) - 1) * k;
+      regionPanX += std::clamp(r.kf.At("panX", lt, r.panX), -1.0, 1.0) * k;
+      regionPanY += std::clamp(r.kf.At("panY", lt, r.panY), -1.0, 1.0) * k;
       if (r.splitAmt > 0) {
         for (int c = 0; c < 3; ++c) { Gm.splitSh[c] = r.splitSh[c]; Gm.splitHi[c] = r.splitHi[c]; }
         Gm.splitAmt = Gm.splitAmt * (1 - k) + r.splitAmt * k;
@@ -3048,7 +3070,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       crop = cropFor(T.v->w, T.v->h, &kg);
     }
     const Segment& G = regioned ? Gm : *T.g;
-    double zx = regionZoom, ox = 0, oy = 0, flash = 0;
+    double zx = regionZoom, ox = 0, oy = 0, flash = regionFlash;
     if (G.shake > 0) {
       const double A = G.shake * 0.025;
       ox = A * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;

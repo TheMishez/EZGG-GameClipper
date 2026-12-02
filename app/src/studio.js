@@ -38,7 +38,7 @@ let edTab = "simple";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ST_TRANS = [
-  ["dissolve", "Cross dissolve", "◐"], ["dip_black", "Dip to black", "●"], ["dip_white", "Flash white", "○"], ["zoom", "Zoom punch", "⊕"],
+  ["dissolve", "Cross dissolve", "◐"], ["dip_black", "Dip to black", "●"], ["dip_white", "Flash white", "○"], ["dip_amber", "Amber light leak", "☀"], ["zoom", "Zoom punch", "⊕"],
   ["whip_left", "Whip pan left", "⇇"], ["whip_right", "Whip pan right", "⇉"],
   ["push_left", "Push left", "←"], ["push_right", "Push right", "→"], ["push_up", "Push up", "↑"], ["push_down", "Push down", "↓"],
   ["slide_left", "Slide in left", "⇠"], ["slide_right", "Slide in right", "⇢"],
@@ -128,6 +128,9 @@ const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, m
 function stMigrate(p) {
   p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults(); p.trackLocks ??= {};
   p.fxr ??= [];
+  for (const r of p.fxr) {
+    for (const [key, value] of Object.entries(ST_FXR0)) r[key] ??= value;
+  }
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
   for (const m of p.music) m.track ??= "music";
@@ -389,21 +392,14 @@ function stRenderBin() {
   } else if (stUi.binTab === "fx") {
     list.append(h("p", { class: "muted small" }, "Drag an effect onto the FX 1 or FX 2 track where you want it, or click to add it at the playhead. Drag its ends to change how long it lasts."));
     const search = h("input", { class: "st-fx-search", type: "search", placeholder: "Search effects…", "aria-label": "Search effects" });
-    const categories = ["All", "Motion", "Distortion", "Color & Light", "Utility"];
-    const categoryFor = (name) => ({
-      "Hit shake": "Motion", "Rush": "Motion", "Smooth trail": "Motion", "Zoom in": "Motion",
-      "Glitch hit": "Distortion", "Retro tape": "Distortion",
-      "Red only": "Color & Light", "Flashbang": "Color & Light", "B&W moment": "Color & Light",
-      "Dreamy": "Color & Light", "Intense": "Color & Light", "Old film": "Color & Light",
-      "Cinematic bars": "Utility", "Censor": "Utility"
-    })[name] || "Utility";
+    const categories = ["All", "Motion", "Distortion", "Color & Light", "Utility", "My presets"];
     let activeCategory = "All";
     const filters = h("div", { class: "st-fx-filters", role: "group", "aria-label": "Filter effects by category" });
     const grid = h("div", { class: "st-trgrid" });
     const renderFxPresets = () => {
       const q = search.value.trim().toLowerCase();
-      const matches = ST_FXR_PRESETS.filter(([name]) =>
-        name.toLowerCase().includes(q) && (activeCategory === "All" || categoryFor(name) === activeCategory));
+      const matches = stFxPresets().filter(([name, , category]) =>
+        name.toLowerCase().includes(q) && (activeCategory === "All" || category === activeCategory));
       filters.innerHTML = "";
       for (const category of categories) {
         const button = h("button", { class: "st-fx-filter" + (activeCategory === category ? " on" : ""),
@@ -416,10 +412,10 @@ function stRenderBin() {
         grid.append(h("p", { class: "muted small" }, "No effects match these filters."));
         return;
       }
-      for (const [l] of matches)
-        grid.append(h("div", { class: "st-tritem st-fxitem", draggable: true, title: l,
-          ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
-          onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
+      for (const [l, , category] of matches)
+        grid.append(h("button", { type: "button", class: "st-tritem st-fxitem", draggable: true, title: l,
+          ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l, fxCategory: category })); e.dataTransfer.effectAllowed = "copy"; },
+          onclick: () => stDropPreset(l, stUi.t, null, category) }, h("i", {}, "✦"), h("span", {}, l)));
     };
     search.addEventListener("input", renderFxPresets);
     renderFxPresets();
@@ -736,7 +732,7 @@ function stCollapsePanels() {
     [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
     p.append(body);
     const active = stPanelActive(title, it, kind);
-    const open = active || (stUi.open[key] ?? i === 0);
+    const open = stUi.open[key] ?? (i === 0 || (active && !(kind === "fxr" && !it?.viz && !it?.censor)));
     p.classList.toggle("closed", !open);
     h3.classList.add("fold");
     if (active) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
@@ -1394,7 +1390,7 @@ function stPlace(t) {
     const A = slots[a % 2].box, B = slots[b % 2].box, q = p;
     const dirX = type.endsWith("_left") ? -1 : type.endsWith("_right") ? 1 : 0, dirY = type.endsWith("_up") ? -1 : type.endsWith("_down") ? 1 : 0;
     if (type.startsWith("dip")) {
-      dip.style.background = type === "dip_white" ? "#fff" : "#000";
+      dip.style.background = type === "dip_white" ? "#fff" : type === "dip_amber" ? "#ff9640" : "#000";
       dip.style.opacity = q < 0.5 ? q * 2 : 2 - q * 2;
       (q < 0.5 ? B : A).style.opacity = 0;
     } else if (type.startsWith("push") || type.startsWith("whip")) {
@@ -1692,7 +1688,7 @@ function stVizPanel(r) {
     panel("Position and size",
       ...["x", "y", "w", "h"].map((k) => stKfSlider("fxr", r, k, { x: "Left", y: "Top", w: "Width", h: "Height" }[k], 0, 1, 0.01, (v) => Math.round(v * 100) + "%")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
   ];
 }
 
@@ -1863,7 +1859,7 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
     panel("Follow something that moves",
       h("p", { class: "muted small" }, "Put the box over a name, face or anything else at the playhead, then press Follow. It tracks it to the end of the box and writes keyframes you can fix by hand."),
       h("div", { class: "st-row" },
@@ -2610,7 +2606,7 @@ function stSetupTimelineInput() {
     const row = stRowAt(e.clientY);
     if (d.trans && st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding transitions.");
     if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
-    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(row?.dataset.layer) || null);
+    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(row?.dataset.layer) || null, d.fxCategory);
     const kind = row?.dataset.kind;
     if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
@@ -3585,7 +3581,9 @@ function stBuildSpec(fileName, presetKey) {
         thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
         shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
     }),
-    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
+    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), duration: r.dur, rampIn: r.rampIn, rampOut: r.rampOut,
+      blend: r.blend, strength: r.strength, lightFlash: r.lightFlash, panX: r.panX, panY: r.panY,
+      splitAmount: r.splitAmt, splitShadows: r.splitSh, splitHighlights: r.splitHi, ...kfOut(r),
       blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
       grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
       motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
@@ -3602,20 +3600,22 @@ function stBuildSpec(fileName, presetKey) {
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
 }
-// the queue: jobs run one after another in the recorder; it keeps going if you close the dialog
+// The queue keeps running after the export dialog closes.
 const stQueue = [];
 let stQueueRunning = false;
 function stQueueAdd(fileName, presetKey) {
   const p = ST_PRESETS[presetKey];
-  const spec = stBuildSpec(fileName, presetKey);
+  const spec = structuredClone(stBuildSpec(fileName, presetKey));
   const name = spec.out.split("\\").pop();
   if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
   stQueue.push({ id: uid(), name, label: p.label + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
   stDrawQueue();
 }
+async function stExportCommand(cmd) {
+  return JSON.parse(await invoke("studio_export", { cmd }));
+}
 async function stQueueRun() {
   if (stQueueRunning) return;
-  if (!(await ensureRecorder())) return;
   stQueueRunning = true;
   try {
     for (const j of stQueue) {
@@ -3623,22 +3623,22 @@ async function stQueueRun() {
       j.status = "running";
       stDrawQueue();
       let r;
-      try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
-      if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Recorder did not start the export"; stDrawQueue(); continue; }
+      try { r = await stExportCommand("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
+      if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Studio could not start the export"; stDrawQueue(); continue; }
       const t0 = Date.now();
       let statusFailures = 0;
       for (;;) {
         await waitMs(500);
         let status;
         try {
-          status = await rec("export_status");
+          status = await stExportCommand("export_status");
           if (!status || typeof status !== "object") throw new Error("Invalid export status response");
           statusFailures = 0;
         } catch (e) {
           statusFailures++;
           if (statusFailures >= 60) {
             j.status = "failed";
-            j.error = "The recorder stopped responding while checking export progress. Check the recorder and try again.";
+            j.error = "The Studio export worker stopped responding. Retry the export.";
             console.error("Studio export status polling failed:", e);
             break;
           }
@@ -3677,7 +3677,7 @@ function stDrawQueue() {
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
         h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
-      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel") :
+      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => stExportCommand("export_cancel").catch((e) => toast(String(e))) }, "Cancel") :
       h("button", { class: "x", title: "Remove", disabled: stQueueRunning, onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
   }
   const waiting = stQueue.filter((j) => j.status === "waiting").length;
@@ -3905,7 +3905,7 @@ function kfTimes(kind, it) {
 }
 // a slider that can be keyframed: the ◆ adds / removes a key at the playhead
 function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
-  const lt = () => stItemLt(kind, it);
+  const lt = () => kind === "fxr" ? clamp(stItemLt(kind, it), 0, it.dur) : stItemLt(kind, it);
   const row = stSlider(label, min, max, step, () => kfAt(it, prop, lt()), (v) => kfPut(it, prop, lt(), v), fmt);
   const here = kfIdx(it, prop, lt()) >= 0, has = kfHas(it, prop);
   row.append(h("button", { class: "st-kf" + (here ? " on" : has ? " has" : ""), title: here ? "Remove the keyframe here" : "Add a keyframe here (animate this)",
@@ -4214,7 +4214,7 @@ function stFilterFor(k, c) {
 // shake / punch-in / kill flash for a clip at output time t and source time src (same formulas as the export)
 function stMotion(c, t, src) {
   const fx = c.fx || ST_FX0;
-  let z = 1, ox = 0, oy = 0, flash = 0;
+  let z = 1, ox = 0, oy = 0, flash = fx.lightFlash || 0;
   if (fx.shake > 0) {
     const A = fx.shake * 0.025;
     ox = A * (Math.sin(t * 13.1) + 0.5 * Math.sin(t * 29.7 + 1.3) + 0.25 * Math.sin(t * 51.3 + 2.1)) / 1.75;
@@ -4291,7 +4291,7 @@ function stColorPanel(c) {
 // effects come in four groups so the list stays short
 const ST_FX_GROUPS = {
   Look: [["Blur", "blur"], ["Sharpen", "sharpen"], ["Glow", "glow"], ["Vignette", "vignette"], ["Color pop", "colorPop"]],
-  Motion: [["Shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
+  Motion: [["Camera shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
   Stylize: [["RGB split", "chroma"], ["Glitch", "glitch"], ["Pixelate", "pixelate"], ["Posterize", "posterize"]],
   Retro: [["Film grain", "grain"], ["VHS / CRT", "vhs"], ["Cinema bars", "letterbox"]],
 };
@@ -4844,24 +4844,49 @@ function stAutoEditDialog() {
 }
 
 // ---------------- effect regions (A -> B) ----------------
-const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, zoom: 1, panX: 0, panY: 0,
+const ST_FXR0 = { blend: "add", strength: 1, lightFlash: 0, kf: null, kfEase: "smooth", rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, zoom: 1, panX: 0, panY: 0,
   exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FXR_PRESETS = [
-  ["Hit shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }],
-  ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }],
-  ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }],
-  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }],
-  ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }],
-  ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }],
-  ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }],
-  ["Flashbang", { exposure: 2, glow: 0.6, rampIn: 0.05, rampOut: 1.2 }],
-  ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }],
-  ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }],
-  ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }],
-  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }],
-  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }],
-  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }],
+  ["Camera shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }, "Motion"],
+  ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }, "Distortion"],
+  ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }, "Motion"],
+  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }, "Motion"],
+  ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }, "Distortion"],
+  ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }, "Color & Light"],
+  ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }, "Motion"],
+  ["Flashbang", { exposure: 2, glow: 0.6, rampIn: 0.05, rampOut: 1.2 }, "Color & Light"],
+  ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }, "Color & Light"],
+  ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }, "Color & Light"],
+  ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }, "Color & Light"],
+  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }, "Color & Light"],
+  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }, "Color & Light"],
+  ["Whip zoom", { zoom: 1.45, panX: 0.65, zoomBlur: 0.42, rampIn: 0.12, rampOut: 0.45 }, "Motion"],
+  ["Handheld drift", { shake: 0.25, zoom: 1.08, rampIn: 0.5, rampOut: 0.5 }, "Motion"],
+  ["Signal tear", { glitch: 0.65, vhs: 0.45, chroma: 0.45, rampIn: 0.04, rampOut: 0.2 }, "Distortion"],
+  ["Soft focus", { blur: 0.38, glow: 0.48, rampIn: 0.3, rampOut: 0.45 }, "Color & Light"],
+  ["Impact flash", { lightFlash: 0.7, rampIn: 0.02, rampOut: 0.35 }, "Color & Light"],
+  ["Teal shadows", { splitAmt: 0.55, splitSh: "#167e92", splitHi: "#f4b179", contrast: 1.12, vignette: 0.28 }, "Color & Light"],
+  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }, "Utility"],
 ];
+
+const ST_MY_FX_KEY = "ezgg.studio.fxPresets";
+function stReadFxPresets() {
+  try {
+    const presets = JSON.parse(localStorage.getItem(ST_MY_FX_KEY) || "[]");
+    return Array.isArray(presets) ? presets : [];
+  } catch { return []; }
+}
+function stFxPresets() {
+  return [...ST_FXR_PRESETS, ...stReadFxPresets().map(([name, settings]) => [name, settings, "My presets"])];
+}
+function stUpdateFxPreset(name, region) {
+  const presets = stReadFxPresets().filter(([saved]) => saved !== name);
+  if (region) presets.push([name, Object.fromEntries(Object.keys(ST_FXR0).map((key) => [key, region[key] ?? ST_FXR0[key]]))]);
+  try { localStorage.setItem(ST_MY_FX_KEY, JSON.stringify(presets)); }
+  catch { return toast("Studio couldn't save your presets on this device."); }
+  stRenderBin();
+  stRenderInspector();
+}
 function stSetFlag(which) {
   // a selected effect region: A / B move its start / end to the playhead
   const sel = stUi.sel?.kind === "fxr" ? stSelItem() : null;
@@ -4881,15 +4906,16 @@ function stSetFlag(which) {
 // fromClip: the clip whose panel the button was pressed in. Its zoom / colour / effects move into the region
 // (that's what "only for part of the video" means), and the rest of the clip goes back to normal.
 // an FX block from a preset, dropped at time t (2 s long, or until the end of the video)
-function stDropPreset(name, t, layer) {
+function stDropPreset(name, t, layer, category) {
   if (!st.clips.length) return toast("Add a clip first");
-  const v = name ? ST_FXR_PRESETS.find(([l]) => l === name)?.[1] : null;
+  const v = name ? stFxPresets().find(([l, , group]) => l === name && (!category || group === category))?.[1] : null;
+  if (name && !v) return toast("That preset is no longer available.");
   const total = stTotal(), a = clamp(t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 2);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   const targetLayer = layer || (!busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : 2);
   if (st.trackLocks?.["fxr:" + targetLayer]) return toast("That Effects track is locked. Unlock it before adding effects.");
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...(v || {}) };
+  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...structuredClone(v || {}) };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -4925,7 +4951,7 @@ function stAddFxRegion(preset, fromClip) {
 }
 // the clip as it should look at time t, with any effect regions on top (same maths as the export)
 function stEffClip(c, t) {
-  const rs = (st.fxr || []).filter((r) => t >= r.at && t < r.at + r.dur);
+  const rs = st.fxr.filter((r) => !r.censor && !r.viz && t >= r.at && t < r.at + r.dur);
   if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
   const e = { ...c, color: { ...c.color }, fx: { ...c.fx } };
   let zoom = 1, panX = 0, panY = 0;
@@ -4934,22 +4960,31 @@ function stEffClip(c, t) {
     if (r.rampIn > 0) k = Math.min(k, (t - r.at) / r.rampIn);
     if (r.rampOut > 0) k = Math.min(k, (r.at + r.dur - t) / r.rampOut);
     k = clamp(k, 0, 1); k = k * k * (3 - 2 * k);
-    for (const f of ST_FXKEYS) e.fx[f] = Math.min(1, (e.fx[f] || 0) + (r[f] || 0) * k);
+    const lt = t - r.at;
+    k *= clamp(kfAt(r, "strength", lt, r.strength ?? 1), 0, 1);
+    if (k <= 0) continue;
+    e.fx.lightFlash = Math.max(e.fx.lightFlash || 0, clamp(kfAt(r, "lightFlash", lt, r.lightFlash ?? 0), 0, 1) * k);
+    for (const f of ST_FXKEYS) {
+      const amount = r[f] || 0;
+      if (amount <= 0) continue;
+      const base = e.fx[f] || 0;
+      e.fx[f] = r.blend === "mix" ? base + (amount - base) * k : Math.min(1, base + amount * k);
+    }
     if (r.colorPop > 0) e.fx.popHue = r.popHue || 0;
     e.color.exposure += r.exposure * k;
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;
     e.sat *= 1 + (r.sat - 1) * k;
-    zoom *= 1 + ((r.zoom ?? 1) - 1) * k;
-    panX += (r.panX || 0) * k;
-    panY += (r.panY || 0) * k;
+    zoom *= 1 + (clamp(kfAt(r, "zoom", lt, r.zoom ?? 1), 1, 3) - 1) * k;
+    panX += clamp(kfAt(r, "panX", lt, r.panX ?? 0), -1, 1) * k;
+    panY += clamp(kfAt(r, "panY", lt, r.panY ?? 0), -1, 1) * k;
     if (r.splitAmt > 0) { e.color.splitSh = r.splitSh; e.color.splitHi = r.splitHi; e.color.splitAmt = (e.color.splitAmt || 0) * (1 - k) + r.splitAmt * k; }
   }
   return { c: e, zoom, panX: clamp(panX, -1, 1), panY: clamp(panY, -1, 1) };
 }
 // what this region does, at a glance (each one jumps to its slider)
 function stFxrSummary(r) {
-  const names = { zoom: "Zoom", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
+  const names = { zoom: "Zoom", lightFlash: "White flash", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
     letterbox: "Cinema bars", pixelate: "Pixelate", posterize: "Posterize", motionBlur: "Ghost trail", zoomBlur: "Zoom blur", glitch: "Glitch", vhs: "VHS", colorPop: "Color pop",
     exposure: "Exposure", temp: "Temp", tint: "Tint", hi: "Highlights", sh: "Shadows", vib: "Vibrance", contrast: "Contrast", sat: "Saturation", splitAmt: "Split tone" };
   const on = Object.entries(names).filter(([k]) => (k === "zoom" || k === "contrast" || k === "sat") ? (r[k] ?? 1) !== 1 : !!r[k])
@@ -4960,26 +4995,48 @@ function stFxrSummary(r) {
 function stFxrPanel(r) {
   if (r.viz) return stVizPanel(r);
   if (r.censor) return stCensorPanel(r);
-  const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
+  const S2 = (label, min, max, step, key, fmt = (v) => Math.round(v * 100)) =>
+    ["strength", "lightFlash", "zoom", "panX", "panY"].includes(key)
+      ? stKfSlider("fxr", r, key, label, min, max, step, fmt)
+      : stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt);
+  const presetName = h("input", { type: "text", maxlength: 60, placeholder: "Preset name", "aria-label": "Preset name" });
+  const saved = stReadFxPresets();
   return [
     panel("Effect region (A → B)",
       h("div", { class: "st-kv" }, h("span", {}, "A"), h("b", {}, fmtT(r.at)), h("span", {}, "B"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
       h("div", { class: "st-row" },
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start (A) at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End (B) at playhead")),
       h("p", { class: "muted small" }, "Works on whatever video is under it. Drag the purple block to move it, drag its ends, or use the buttons / I and O keys while it's selected."),
       stFxrSummary(r),
-      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { class: Object.entries(v).every(([k, x]) => r[k] === x) ? "on" : "", onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
+      S2("Strength", 0, 1, 0.01, "strength", (v) => Math.round(v * 100) + "%")),
+    panel("Presets",
+      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([name, settings]) =>
+        h("button", { onclick: () => { stPush(); Object.assign(r, ST_FXR0, settings); stChanged(true); } }, name))),
+      h("div", { class: "st-row" }, presetName,
+        h("button", { class: "btn ghost small", onclick: () => {
+          const name = presetName.value.trim();
+          if (!name) return presetName.focus();
+          if (saved.some(([label]) => label === name) && !window.confirm("Replace your saved preset?")) return;
+          stUpdateFxPreset(name, r);
+        } }, "Save preset")),
+      ...saved.map(([name, settings]) => h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(r, ST_FXR0, structuredClone(settings)); stChanged(true); } }, name),
+        h("button", { class: "btn ghost small", "aria-label": "Delete preset " + name, onclick: () => stUpdateFxPreset(name) }, "Delete")))),
+    panel("Timing and blending",
+      h("p", { class: "muted small" }, "Add builds up overlapping filter amounts. Mix moves each active filter toward this block’s setting."),
+      stSegBtns([["add", "Add"], ["mix", "Mix"]], r.blend, (v) => (r.blend = v)),
       S2("Ease in", 0, 3, 0.05, "rampIn", (v) => v.toFixed(2) + "s"),
       S2("Ease out", 0, 3, 0.05, "rampOut", (v) => v.toFixed(2) + "s")),
+    stKfPanel("fxr", r),
     panel("Zoom & position",
       S2("Zoom", 1, 3, 0.01, "zoom", (v) => v.toFixed(2) + "×"),
       S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
       S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
-    panel("Look", ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
+    panel("Look", S2("White flash", 0, 1, 0.02, "lightFlash"), ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Stylize", ...ST_FX_GROUPS.Stylize.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Retro", ...ST_FX_GROUPS.Retro.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
@@ -5010,7 +5067,7 @@ function stFxrName(r) {
   if (r.censor) return ST_CENSOR_NAMES[r.censor] || "Censor";
   const p = ST_FXR_PRESETS.find(([, v]) => Object.entries(v).every(([k, x]) => r[k] === x));
   if (p) return p[0];
-  const on = [["zoom", r.zoom > 1], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],
+  const on = [["zoom", r.zoom > 1], ["flash", r.lightFlash], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],
     ["colour", r.exposure || r.temp || r.hi || r.sh || r.contrast !== 1 || r.sat !== 1]].filter(([, v]) => v).map(([n]) => n);
   return on.length ? on.join(" + ") : "Effect region";
 }
