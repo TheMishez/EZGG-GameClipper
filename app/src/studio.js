@@ -195,7 +195,7 @@ function stChanged(full = false) {
   stStop();
   stSyncWebcams();
   clearTimeout(stUi.saveT);
-  stUi.saveT = setTimeout(stSave, 800);
+  stUi.saveT = setTimeout(() => { stSave().catch(() => {}); }, 800);
   if (full) { stRenderInspector(); stRenderBin(); }
   stDrawTimeline();
   stSeek(Math.min(stUi.t, stTotal()));
