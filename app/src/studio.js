@@ -522,6 +522,7 @@ async function stAddOverlay(src, name, kind, layer, at) {
 }
 // one kill-feed line per recorded kill on the timeline
 function stAutoKillfeed() {
+  if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding kill-feed titles.");
   const L = stTimes();
   let n = 0;
   stPush();
@@ -542,6 +543,7 @@ function stAutoKillfeed() {
   toast(`Added ${n} kill-feed line(s). Click one to change the names.`, 3000);
 }
 function stAddTitle(p) {
+  if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding titles.");
   stPush();
   const dur = p.dur || 3, total = stTotal();
   const t = { id: uid(), text: p.text, at: p.atEnd && total > dur ? total - dur : stUi.t, dur, pos: p.pos, size: p.size, color: p.color, style: p.style,
@@ -4240,6 +4242,7 @@ async function stEnsureModel(status) {
   }
 }
 async function stGenerateSubs(source) {
+  if (st.trackLocks?.sub) return toast("The Subtitles track is locked. Unlock it before generating subtitles.");
   if (!st.clips.length) return toast("Add clips first");
   if (st.subs.length && !(await askConfirm("Replace the subtitles you already have?"))) return;
   const status = (msg) => { const el = $("#stSubStatus"); if (el) el.textContent = msg; };
