@@ -2031,7 +2031,17 @@ function stDrawTimeline() {
   for (let x = 0; x <= end; x += step) ruler.append(h("span", { class: "st-tick", style: `left:${ST_HEAD + x * pps}px` }, fmtTime(x)));
   for (const w of ["A", "B"]) if (stUi["mark" + w] != null) ruler.append(h("div", { class: "st-flag", "data-flag": w, title: `Flag ${w}: drag it, or press ${w === "A" ? "I" : "O"} to put it at the playhead`, style: `left:${ST_HEAD + stUi["mark" + w] * pps}px` }, w));
   if (stUi.markA != null && stUi.markB != null) ruler.append(h("div", { class: "st-flagspan", style: `left:${ST_HEAD + stUi.markA * pps}px;width:${(stUi.markB - stUi.markA) * pps}px` }));
-  for (const m of st.markers) ruler.append(h("div", { class: "st-marker", "data-marker": m.id, title: (m.label || "Marker") + " · double-click to rename or delete", style: `left:${ST_HEAD + m.t * pps}px` }, h("span", {}, m.label || "")));
+  for (const m of st.markers) ruler.append(h("div", {
+    class: "st-marker", "data-marker": m.id, role: "button", tabindex: "0",
+    "aria-label": `Jump to marker ${m.label || "unnamed"} at ${fmtT(m.t)}`,
+    title: (m.label || "Marker") + " · Enter/Space to jump · double-click to rename or delete",
+    style: `left:${ST_HEAD + m.t * pps}px`,
+    onkeydown: (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault(); e.stopPropagation();
+      stStop(); stSeek(m.t); stFollow();
+    }
+  }, h("span", {}, m.label || "")));
   inner.append(ruler);
 
   const header = (label, bus, lockKey) => h("div", { class: "st-lbl" }, (() => {
