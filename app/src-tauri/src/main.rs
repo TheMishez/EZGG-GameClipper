@@ -257,7 +257,19 @@ fn studio_export_command(app: &tauri::AppHandle, cmd: &str) -> Result<String, St
         worker.replies.read_line(&mut reply)
     })();
     match result {
-        Ok(n) if n > 0 => Ok(reply),
+        Ok(n) if n > 0 => {
+            if let Ok(status) = serde_json::from_str::<Value>(&reply) {
+                let finished = cmd == "export_status" && status["running"].as_bool() == Some(false);
+                let rejected = cmd.starts_with("export\t") && status["ok"].as_bool() == Some(false);
+                if finished || rejected {
+                    // Closing the request stream lets the worker release its codec and GPU state.
+                    // Child::wait closes its stdin before waiting for the worker to exit.
+                    let _ = worker.child.wait();
+                    *slot = None;
+                }
+            }
+            Ok(reply)
+        },
         _ => {
             // A broken protocol cannot recover. Reap the child before allowing another export.
             let _ = worker.child.kill();
