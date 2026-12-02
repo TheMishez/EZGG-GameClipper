@@ -1235,7 +1235,9 @@ function stLoadSlot(slot, c, srcTime, force) {
     return;
   }
   const live = stUi.playing && stUi.rate > 0;
-  if (v.readyState >= 1 && (force || Math.abs(v.currentTime - srcTime) > (live ? 0.25 : stUi.playing ? 0.06 : 0.01))) v.currentTime = srcTime;
+  // Avoid restarting an in-flight seek; keep active preview video within roughly four frames at 30 fps.
+  const tolerance = live ? 0.12 : stUi.playing ? 0.06 : 0.01;
+  if (v.readyState >= 1 && (force || (!v.seeking && Math.abs(v.currentTime - srcTime) > tolerance))) v.currentTime = srcTime;
 }
 function stResetFx(slot) {
   Object.assign(slot.box.style, { transform: "", opacity: "", clipPath: "", filter: "", zIndex: "" });
@@ -1830,7 +1832,8 @@ function stSyncMusic() {
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
       el.volume = clamp(g, 0, 1);
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
-      else if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want;
+      // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
+      else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
     } else if (!el.paused) el.pause();
   }
   for (const [id, el] of stUi.audio) if (!live.has(id)) { el.pause(); stUi.audio.delete(id); }
@@ -3483,7 +3486,8 @@ function stSyncOverlays(t, gf) {
     Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
     if (v) {
       const want = o.from + lt, fwd = stUi.playing && stUi.rate > 0;
-      if (v.readyState >= 1 && Math.abs(v.currentTime - want) > (fwd ? 0.25 : 0.04)) v.currentTime = want;
+      // Keep picture-in-picture video aligned without repeatedly restarting an in-flight seek.
+      if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
       v.playbackRate = fwd ? clamp(stUi.rate, 0.0625, 16) : 1;
       v.muted = o.mute || stUi.rate !== 1;
       v.volume = clamp((o.vol / 100) * fade * stBus("game") * (1 - gf), 0, 1);
