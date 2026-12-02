@@ -12,7 +12,7 @@ namespace ClipWriter {
 
 // Some hardware H.264 encoders hand out a header (SPS) that doesn't match the frames they make, and then no
 // player can decode the file. Check the header against the first frames and correct it if needed.
-static void FixH264Header(com_ptr<IMFMediaType>& type, const std::vector<PacketPtr>& packets, int64_t start) {
+static void FixH264Header(com_ptr<IMFMediaType>& type, const std::vector<PacketPtr>& packets, int64_t start, bool webcam) {
   GUID sub{};
   UINT32 sz = 0;
   if (!type || FAILED(type->GetGUID(MF_MT_SUBTYPE, &sub)) || sub != MFVideoFormat_H264) return;
@@ -45,7 +45,8 @@ static void FixH264Header(com_ptr<IMFMediaType>& type, const std::vector<PacketP
     for (auto& x : nals)
       if ((x.first[0] & 31) == 1 || (x.first[0] & 31) == 5) { frames.push_back(x); break; }
   }
-  auto fixed = h264fix::FixSps(sps, sl, pps, pl, frames);
+  auto fixed = webcam ? h264fix::FixWebcamPocWidth(sps, sl, pps, pl, frames) : std::nullopt;
+  if (!fixed) fixed = h264fix::FixSps(sps, sl, pps, pl, frames);
   if (!fixed) return;
   std::vector<uint8_t> out;
   const uint8_t sc[4] = {0, 0, 0, 1};
@@ -71,7 +72,7 @@ static com_ptr<IMFSinkWriter> OpenSink(const std::wstring& path) {
   return w;
 }
 
-bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start) {
+bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start, bool webcam) {
   auto w = OpenSink(path);
   if (!w) return false;
 
@@ -81,7 +82,7 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start) 
   for (size_t t = 0; t < tracks.size(); ++t) {
     auto& tr = tracks[t];
     if (!tr.type || tr.packets.empty()) continue;
-    FixH264Header(tr.type, tr.packets, start);
+    FixH264Header(tr.type, tr.packets, start, webcam);
     DWORD idx = 0;
     if (FAILED(w->AddStream(tr.type.get(), &idx)) || FAILED(w->SetInputMediaType(idx, tr.type.get(), nullptr))) {
       Log("Track %zu rejected by MP4 muxer, skipping it", t);

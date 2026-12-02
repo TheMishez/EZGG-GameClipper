@@ -28,8 +28,10 @@ jobs:
 
       - name: Build recorder (C++)
         run: |
-          cmake -S recorder -B recorder/build -A x64
+          cmake -S recorder -B recorder/build -A x64 -DEZGG_BUILD_TESTS=ON
           cmake --build recorder/build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir recorder/build -C Release --output-on-failure
 
       # offline AI subtitles: whisper.cpp's command line tool, bundled next to the recorder
       - uses: actions/cache@v4

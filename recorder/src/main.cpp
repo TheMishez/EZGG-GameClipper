@@ -530,7 +530,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
     Log("%s %s", ok ? "Saved" : "FAILED to save", Utf8(path).c_str());
     if (ok && !camTracks.empty()) {
       const std::wstring camPath = path.substr(0, path.size() - 4) + L"_cam.mp4";
-      if (ClipWriter::Write(camPath, camTracks, camStart)) {
+      if (ClipWriter::Write(camPath, camTracks, camStart, true)) {
         // where the facecam starts on the clip's timeline (it starts on its own keyframe)
         const size_t at = sidecar.rfind("\n}");
         const std::wstring camName = camPath.substr(camPath.find_last_of(L'\\') + 1);
