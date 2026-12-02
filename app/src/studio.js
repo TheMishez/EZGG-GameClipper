@@ -32,7 +32,7 @@ const ST_ANIM_IN = [["none", "None"], ["fade", "Fade"], ["pop", "Pop"], ["slide_
 const ST_ANIM_OUT = [["none", "None"], ["fade", "Fade"], ["slide_down", "Slide down"], ["pop", "Pop"]];
 
 let st = null; // studio project
-const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "" };
+const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "", saveChain: Promise.resolve() };
 let edTab = "simple";
 
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -195,20 +195,44 @@ function stChanged(full = false) {
   stStop();
   stSyncWebcams();
   clearTimeout(stUi.saveT);
-  stUi.saveT = setTimeout(stSave, 800);
+  stUi.saveT = setTimeout(() => { stSave().catch(() => {}); }, 800);
   if (full) { stRenderInspector(); stRenderBin(); }
   stDrawTimeline();
   stSeek(Math.min(stUi.t, stTotal()));
 }
 async function stSave() {
   if (!st || (!st.clips.length && !st.titles.length && !st.music.length)) return;
-  try {
-    await invoke("studio_save", { name: st.name, project: st });
-    if (stUi.file && stUi.file !== st.name) invoke("studio_delete", { name: stUi.file }).catch(() => {});
-    stUi.file = st.name;
-    const n = $("#stSaved");
-    if (n) { n.textContent = "✓ Saved"; setTimeout(() => n.textContent = "", 1500); }
-  } catch {}
+  // Capture an immutable snapshot now: edits made while a save is in flight must
+  // be saved by the next queued write, not mutate the request already in progress.
+  const name = st.name;
+  const project = JSON.parse(JSON.stringify(st));
+  const previousName = stUi.file;
+  const save = async () => {
+    try {
+      await invoke("studio_save", { name, project });
+      if (previousName && previousName !== name) {
+        await invoke("studio_delete", { name: previousName }).catch(() => {});
+      }
+      if (st?.name === name) stUi.file = name;
+      const n = $("#stSaved");
+      if (n && st?.name === name) {
+        n.textContent = "✓ Saved";
+        setTimeout(() => { if (n.textContent === "✓ Saved") n.textContent = ""; }, 1800);
+      }
+    } catch (e) {
+      const n = $("#stSaved");
+      if (n && st?.name === name) {
+        n.textContent = "⚠ Save failed";
+        n.title = String(e?.message || e);
+      }
+      toast("Couldn't save this Studio project. Your current edits are still open; try again.", 4500);
+      console.error("Studio project save failed:", e);
+      throw e;
+    }
+  };
+  // Serialize writes so an older, slower save can never overwrite a newer one.
+  stUi.saveChain = (stUi.saveChain || Promise.resolve()).catch(() => {}).then(save);
+  return stUi.saveChain;
 }
 
 // ---------------- page ----------------
