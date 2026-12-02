@@ -1964,7 +1964,7 @@ function stDrawTimeline() {
       bus ? h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M") : null,
       bus ? h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S") : null));
   // tracks with nothing on them are drawn slim, so the busy ones get the room
-  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: \`st-track k-\${kind} \${extra}\${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}\`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
+  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: \`st-track k-\${kind} \${extra}\${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}\${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}\`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
   const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
