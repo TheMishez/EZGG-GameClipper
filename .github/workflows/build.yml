@@ -76,6 +76,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed: $($file.FullName)" }
           }
 
+      - name: Check Studio regressions
+        run: node --test tools/studio-regressions.test.cjs
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
