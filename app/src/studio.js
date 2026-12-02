@@ -104,8 +104,11 @@ function stTimes() {
   let acc = 0;
   for (let i = 0; i < n; i++) {
     const c = st.clips[i];
-    let d = i + 1 < n && c.tr ? Math.min(c.tr.dur, 0.45 * Math.min(dur[i], dur[i + 1])) : 0;
-    if (d < 0.02) d = 0;
+    // Match the Windows exporter when loading projects with out-of-range transition lengths.
+    const requested = c.tr?.type ? (c.tr.dur ?? 0.5) : 0;
+    let d = i + 1 < n && requested >= 0.04
+      ? Math.min(requested, 5, 0.45 * Math.min(dur[i], dur[i + 1])) : 0;
+    if (d <= 0.02) d = 0;
     tr.push(d);
     start.push(acc);
     acc += dur[i] - d;
