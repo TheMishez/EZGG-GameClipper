@@ -553,7 +553,7 @@ function stAutoKillfeed() {
       n++;
     }
   });
-  if (!n) { stUi.undo.pop(); return toast("No kills found in these clips (they come from CS2 auto-clipping)", 4000); }
+  if (!n) { stUi.undo.pop(); stUpdateHistoryButtons(); return toast("No kills found in these clips (they come from CS2 auto-clipping)", 4000); }
   stChanged(true);
   toast(`Added ${n} kill-feed line(s). Click one to change the names.`, 3000);
 }
@@ -2877,7 +2877,7 @@ function stDragCancel() {
   const d = stUi.drag;
   stUi.drag = null;
   if (!d || d.type === "scrub") return;
-  if (!d.moved) { stUi.undo.pop(); stRenderInspector(); return; }
+  if (!d.moved) { stUi.undo.pop(); stUpdateHistoryButtons(); stRenderInspector(); return; }
   if (d.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: d.fade.owner };
   stChanged(true);
 }
@@ -2895,7 +2895,7 @@ function stDragEnd(e) {
   stUi.drag = null;
   if (!d || d.type === "scrub") return;
   if (!d.moved) {
-    stUi.undo.pop();
+    stUi.undo.pop(); stUpdateHistoryButtons();
     if (d.type === "roll") {
       if (d.isCut) stTransMenu(d.i, d.cx - 20, d.cy + 12);
       else { stUi.sel = { kind: "trans", id: st.clips[d.i].id }; stRenderInspector(); stDrawTimeline(); }
