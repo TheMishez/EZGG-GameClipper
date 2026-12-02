@@ -2064,7 +2064,7 @@ function stEditPoints(ignoreId) {
   const L = stTimes();
   const pts = [0, L.total];
   L.start.forEach((x, i) => pts.push(x, x + L.dur[i]));
-  for (const x of [...st.titles, ...st.music, ...st.overlays]) if (x.id !== ignoreId) pts.push(x.at, x.at + x.dur);
+  for (const x of [...st.titles, ...st.subs, ...st.music, ...st.overlays, ...st.fxr]) if (x.id !== ignoreId) pts.push(x.at, x.at + x.dur);
   for (const m of st.markers) pts.push(m.t);
   return pts;
 }
