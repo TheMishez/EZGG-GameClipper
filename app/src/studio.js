@@ -732,7 +732,8 @@ function stCollapsePanels() {
     [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
     p.append(body);
     const active = stPanelActive(title, it, kind);
-    const open = stUi.open[key] ?? (i === 0 || (active && !(kind === "fxr" && !it?.viz && !it?.censor)));
+    const simpleFx = kind === "fxr" && !it?.viz && !it?.censor;
+    const open = (!simpleFx && active) || (stUi.open[key] ?? i === 0);
     p.classList.toggle("closed", !open);
     h3.classList.add("fold");
     if (active) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
@@ -3909,6 +3910,7 @@ function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
   const row = stSlider(label, min, max, step, () => kfAt(it, prop, lt()), (v) => kfPut(it, prop, lt(), v), fmt);
   const here = kfIdx(it, prop, lt()) >= 0, has = kfHas(it, prop);
   row.append(h("button", { class: "st-kf" + (here ? " on" : has ? " has" : ""), title: here ? "Remove the keyframe here" : "Add a keyframe here (animate this)",
+    "aria-label": (here ? "Remove " : "Add ") + label + " keyframe",
     onclick: () => { stPush(); kfToggle(it, prop, lt()); stChanged(true); } }, "◆"));
   return row;
 }
@@ -4873,7 +4875,9 @@ const ST_MY_FX_KEY = "ezgg.studio.fxPresets";
 function stReadFxPresets() {
   try {
     const presets = JSON.parse(localStorage.getItem(ST_MY_FX_KEY) || "[]");
-    return Array.isArray(presets) ? presets : [];
+    if (!Array.isArray(presets)) return [];
+    return presets.filter((entry) => Array.isArray(entry) && typeof entry[0] === "string"
+      && entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]));
   } catch { return []; }
 }
 function stFxPresets() {
