@@ -2,6 +2,7 @@
 #include "Motion.h"
 #include "Denoise.h"
 #include "Exporter.h"
+#include "Mp4Timing.h"
 
 #include <propvarutil.h>
 #include <algorithm>
@@ -762,13 +763,46 @@ com_ptr<IMFSourceReader> OpenDecoder(const std::wstring& path, std::vector<DWORD
   return r;
 }
 
+static int64_t SourceTimeOffset(IMFSourceReader* reader, const std::wstring& path, DWORD stream) {
+  const auto tracks = Mp4Timing::Reader(path).Tracks();
+  if (std::none_of(tracks.begin(), tracks.end(), [](const auto& t) { return t.offset != 0; })) return 0;
+  // Media Foundation stream numbers are not MP4 track IDs. Match streams in order
+  // within each media type and require matching counts before applying a correction.
+  std::vector<DWORD> video, audio;
+  for (DWORD i = 0;; ++i) {
+    com_ptr<IMFMediaType> type;
+    const HRESULT hr = reader->GetNativeMediaType(i, 0, type.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) break;
+    if (FAILED(hr)) return 0;
+    GUID major{};
+    if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major))) return 0;
+    if (major == MFMediaType_Video) video.push_back(i);
+    else if (major == MFMediaType_Audio) audio.push_back(i);
+  }
+  if (stream == MF_SOURCE_READER_FIRST_VIDEO_STREAM && !video.empty()) stream = video.front();
+  if (stream == MF_SOURCE_READER_FIRST_AUDIO_STREAM && !audio.empty()) stream = audio.front();
+  const bool isVideo = std::find(video.begin(), video.end(), stream) != video.end();
+  const auto& streams = isVideo ? video : audio;
+  const auto it = std::find(streams.begin(), streams.end(), stream);
+  const auto kind = isVideo ? Mp4Timing::Kind("vide") : Mp4Timing::Kind("soun");
+  if (it == streams.end() || size_t(std::count_if(tracks.begin(), tracks.end(),
+      [kind](const auto& t) { return t.kind == kind; })) != streams.size()) return 0;
+  size_t index = size_t(it - streams.begin());
+  for (const auto& track : tracks) {
+    if (track.kind == kind && index-- == 0) return track.offset;
+  }
+  return 0;
+}
+
 // decodes any audio (mp3 / m4a / wav / the audio of a video) at its native rate, read forward only
 struct AudioIn {
   com_ptr<IMFSourceReader> r;
   UINT32 rate = 48000, ch = 2;
   bool eof = false;
   std::vector<float> buf;  // stereo, native rate
-  int64_t base = -1;       // native frame index of buf[0]
+  int64_t base = 0;       // native frame index of buf[0]
+  bool haveBase = false;
+  int64_t sourceOffset = 0;
   DWORD stream = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
   std::unique_ptr<Denoise> dn;  // mic clean-up: decoded sound goes through it (a little later, same timing)
   bool flushed = false;
@@ -791,15 +825,16 @@ struct AudioIn {
     r->GetCurrentMediaType(stream, cur.put());
     rate = MFGetAttributeUINT32(cur.get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
     ch = std::max<UINT32>(1, MFGetAttributeUINT32(cur.get(), MF_MT_AUDIO_NUM_CHANNELS, 2));
+    sourceOffset = SourceTimeOffset(r.get(), path, stream);
     PROPVARIANT pv;
-    InitPropVariantFromInt64(int64_t(from * 1e7), &pv);
+    InitPropVariantFromInt64(std::max<int64_t>(0, int64_t(from * 1e7) - sourceOffset), &pv);
     r->SetCurrentPosition(GUID_NULL, pv);
     PropVariantClear(&pv);
     return true;
   }
   // make sure native frames [.., upTo) are buffered
   void Ensure(int64_t upTo) {
-    while (!eof && (base < 0 || base + int64_t(buf.size() / 2) < upTo)) {
+    while (!eof && (!haveBase || base + int64_t(buf.size() / 2) < upTo)) {
       DWORD si = 0, flags = 0;
       LONGLONG ts = 0;
       com_ptr<IMFSample> smp;
@@ -812,7 +847,10 @@ struct AudioIn {
       DWORD len = 0;
       if (FAILED(b->Lock(&p, nullptr, &len))) continue;
       // (cleaned sound comes out Latency() samples late, so it starts that much earlier on the timeline)
-      if (base < 0) base = ts * rate / 10'000'000 - (dn ? dn->Latency() : 0);
+      if (!haveBase) {
+        base = std::llround((ts + sourceOffset) * double(rate) / 10'000'000) - (dn ? dn->Latency() : 0);
+        haveBase = true;
+      }
       const auto* pcm = reinterpret_cast<const int16_t*>(p);
       const size_t frames = len / 2 / ch;
       for (size_t i = 0; i < frames; ++i) {
@@ -825,7 +863,7 @@ struct AudioIn {
     if (eof && dn && !flushed) { flushed = true; dn->Flush(buf); }
   }
   void Drop(int64_t before) {
-    if (base < 0 || before <= base + 4096) return;
+    if (!haveBase || before <= base + 4096) return;
     const size_t n = std::min(buf.size() / 2, size_t(before - base - 2));
     buf.erase(buf.begin(), buf.begin() + n * 2);
     base += int64_t(n);
@@ -836,7 +874,7 @@ struct AudioIn {
     const int64_t i = int64_t(std::floor(f));
     Ensure(i + 2);
     l = rr = 0;
-    if (base < 0 || i < base) return;
+    if (!haveBase || i < base) return;
     const size_t k = size_t(i - base);
     if (k + 1 >= buf.size() / 2) return;
     const float w = float(f - double(i));
@@ -852,6 +890,7 @@ struct VSource {
   com_ptr<IMFSample> cur, nxt;
   LONGLONG curTs = -1, nxtTs = -1;
   bool eof = false;
+  int64_t sourceOffset = 0;
   std::vector<DWORD> audio;  // native audio stream indices
 
   bool Open(const std::wstring& path, double from) {
@@ -860,8 +899,9 @@ struct VSource {
     com_ptr<IMFMediaType> ct;
     r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
     MFGetAttributeSize(ct.get(), MF_MT_FRAME_SIZE, &w, &h);
+    sourceOffset = SourceTimeOffset(r.get(), path, MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     PROPVARIANT pv;
-    InitPropVariantFromInt64(int64_t(from * 1e7), &pv);
+    InitPropVariantFromInt64(std::max<int64_t>(0, int64_t(from * 1e7) - sourceOffset), &pv);
     r->SetCurrentPosition(GUID_NULL, pv);
     PropVariantClear(&pv);
     return w && h;
@@ -875,7 +915,7 @@ struct VSource {
           (flags & MF_SOURCE_READERF_ENDOFSTREAM)) { eof = true; return false; }
       if (!smp) continue;
       nxt = smp;
-      nxtTs = ts;
+      nxtTs = ts + sourceOffset;
       return true;
     }
   }
@@ -888,7 +928,7 @@ struct VSource {
       cache.clear();
       const LONGLONG a = std::max(minTs, ts - 4'000'000), b = ts + 300'000;
       PROPVARIANT pv;
-      InitPropVariantFromInt64(a, &pv);
+      InitPropVariantFromInt64(std::max<int64_t>(0, a - sourceOffset), &pv);
       r->SetCurrentPosition(GUID_NULL, pv);
       PropVariantClear(&pv);
       eof = false;
@@ -900,6 +940,7 @@ struct VSource {
         if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &flags, &fts, smp.put())) ||
             (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
         if (!smp) continue;
+        fts += sourceOffset;
         if (fts < a - 400'000) continue;  // pre-roll from the keyframe
         com_ptr<IMFMediaBuffer> buf;
         if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
@@ -3357,7 +3398,7 @@ bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
       int64_t done = 0;
       for (;;) {
         in.Ensure(done + in.rate);  // ~1 s at a time
-        if (in.base < 0) break;
+        if (!in.haveBase) break;
         const int64_t have = in.base + int64_t(in.buf.size() / 2);
         while (done + per <= have || (in.eof && done < have)) {
           float m = 0;
@@ -3443,7 +3484,7 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
     for (size_t f = 0; f < frames; ++f) {
       const int64_t center = int64_t(double(f) / kFps * in.rate), from = center - kN / 2;
       in.Ensure(center + kN / 2);
-      if (in.base < 0) break;
+      if (!in.haveBase) break;
       const int64_t have = in.base + int64_t(in.buf.size() / 2);
       for (int i = 0; i < kN; ++i) {
         const int64_t s = from + i;
