@@ -683,7 +683,8 @@ fn studio_save(name: String, project: Value) -> Result<(), String> {
     fs::create_dir_all(projects_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(&project).map_err(|e| e.to_string())?;
     let target = projects_dir().join(safe_name(&name) + ".json");
-    let temp = target.with_extension(format!("json.tmp-{}", std::process::id()));
+    let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let temp = target.with_extension(format!("json.tmp-{}-{stamp}", std::process::id()));
     let backup = target.with_extension("json.bak");
 
     // Write the complete new project before touching the last known-good copy.
@@ -716,9 +717,9 @@ fn studio_load(name: String) -> Value {
     let target = projects_dir().join(safe_name(&name) + ".json");
     let backup = target.with_extension("json.bak");
     // Recover the previous complete save if the app was interrupted during replacement.
-    fs::read_to_string(&target).or_else(|_| fs::read_to_string(&backup))
-        .ok()
+    fs::read_to_string(&target).ok()
         .and_then(|t| serde_json::from_str(&t).ok())
+        .or_else(|| fs::read_to_string(&backup).ok().and_then(|t| serde_json::from_str(&t).ok()))
         .unwrap_or(Value::Null)
 }
 #[tauri::command]
