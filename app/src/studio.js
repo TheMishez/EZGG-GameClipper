@@ -383,13 +383,31 @@ function stRenderBin() {
   } else if (stUi.binTab === "fx") {
     list.append(h("p", { class: "muted small" }, "Drag an effect onto the FX 1 or FX 2 track where you want it, or click to add it at the playhead. Drag its ends to change how long it lasts."));
     const search = h("input", { class: "st-fx-search", type: "search", placeholder: "Search effects…", "aria-label": "Search effects" });
+    const categories = ["All", "Motion", "Distortion", "Color & Light", "Utility"];
+    const categoryFor = (name) => ({
+      "Hit shake": "Motion", "Rush": "Motion", "Smooth trail": "Motion", "Zoom in": "Motion",
+      "Glitch hit": "Distortion", "Retro tape": "Distortion",
+      "Red only": "Color & Light", "Flashbang": "Color & Light", "B&W moment": "Color & Light",
+      "Dreamy": "Color & Light", "Intense": "Color & Light", "Old film": "Color & Light",
+      "Cinematic bars": "Utility", "Censor": "Utility"
+    })[name] || "Utility";
+    let activeCategory = "All";
+    const filters = h("div", { class: "st-fx-filters", role: "group", "aria-label": "Filter effects by category" });
     const grid = h("div", { class: "st-trgrid" });
-    const renderFxPresets = (query = "") => {
-      const q = query.trim().toLowerCase();
-      const matches = ST_FXR_PRESETS.filter(([name]) => name.toLowerCase().includes(q));
+    const renderFxPresets = () => {
+      const q = search.value.trim().toLowerCase();
+      const matches = ST_FXR_PRESETS.filter(([name]) =>
+        name.toLowerCase().includes(q) && (activeCategory === "All" || categoryFor(name) === activeCategory));
+      filters.innerHTML = "";
+      for (const category of categories) {
+        const button = h("button", { class: "st-fx-filter" + (activeCategory === category ? " on" : ""),
+          type: "button", "aria-pressed": activeCategory === category ? "true" : "false",
+          onclick: () => { activeCategory = category; renderFxPresets(); } }, category);
+        filters.append(button);
+      }
       grid.innerHTML = "";
       if (!matches.length) {
-        grid.append(h("p", { class: "muted small" }, "No effects match that search."));
+        grid.append(h("p", { class: "muted small" }, "No effects match these filters."));
         return;
       }
       for (const [l] of matches)
@@ -397,9 +415,9 @@ function stRenderBin() {
           ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
           onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
     };
-    search.addEventListener("input", () => renderFxPresets(search.value));
+    search.addEventListener("input", renderFxPresets);
     renderFxPresets();
-    list.append(search, grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
+    list.append(search, filters, grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
       h("h4", { class: "st-binh" }, "Sound visualizer"),
       h("p", { class: "muted small" }, "Bars that move with the music or the game sound. Outline, glow and drop shadow are in its settings."),
       h("div", { class: "st-trgrid" }, ST_VIZ_STYLES.map(([v, l]) => h("div", { class: "st-tritem st-fxitem", onclick: () => stAddViz(v) }, h("i", {}, "🎵"), h("span", {}, l)))),
