@@ -2449,7 +2449,7 @@ function stSetupTimelineInput() {
       stDrawTimeline();
     }
     e.preventDefault();
-    window.addEventListener("pointermove", stDragMove);
+    window.addEventListener("pointermove", stDragMoveFrame);
     window.addEventListener("pointerup", stDragEnd, { once: true });
   });
   // drag the picture to reframe the main clip
