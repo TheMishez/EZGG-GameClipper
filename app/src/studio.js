@@ -2523,6 +2523,10 @@ function stSetupTimelineInput() {
     const b = e.target.closest(".st-block");
     if (!b && e.target.closest(".st-lbl")) return;
     if (!b) {
+      stUi.multi = [];
+      stUi.sel = null;
+      stRenderInspector();
+      stDrawTimeline();
       stStop();
       stUi.drag = { type: "scrub" };
       stSeek(stTimeAt(e.clientX));
@@ -2700,7 +2704,7 @@ function stDragMove(e) {
       const edge0 = start0 + (d.edge === "l" ? 0 : cOut(o));
       const target = edge0 + dt;
       const snapped = stSnap(target, it.id);
-      const fps = Math.max(1, Number(st.custom?.fps || ST_PRESETS[st.preset]?.fps || 60));
+      const fps = Math.max(1, Number(st.preset === "custom" ? (st.custom?.fps || 60) : (ST_PRESETS[st.preset]?.fps || 60)));
       const frameTarget = Math.round(snapped * fps) / fps;
       const trimDt = frameTarget - edge0;
       if (d.edge === "l") it.in = clamp(o.in + trimDt * srcPer(it), 0, o.out - 0.2);
@@ -2939,7 +2943,8 @@ function stDelete(ripple = false) {
       // A ripple operation needs one unambiguous track. Mixed-track selections
       // remain available through ordinary Delete rather than shifting unrelated lanes.
       const laneKey = (x) => {
-        if (x.kind === "ov") return `ov:${st.overlays.find((v) => v.id === x.id)?.layer}`;
+        if (x.kind === "ov") return `ov:${st.overlays.find((v) => v.id === x.id)?.layer || 2}`;
+        if (x.kind === "fxr") return `fxr:${st.fxr.find((v) => v.id === x.id)?.layer || 1}`;
         if (x.kind === "music") return `music:${st.music.find((v) => v.id === x.id)?.track || "music"}`;
         return x.kind;
       };
@@ -2960,14 +2965,17 @@ function stDelete(ripple = false) {
       if (kind === "clip") {
         st.clips = st.clips.filter((v) => !removed.has(v.id));
         const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
-        for (const key of ["titles", "overlays", "subs", "music", "fxr"]) for (const item of st[key]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.titles) if (!st.trackLocks?.title) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.subs) if (!st.trackLocks?.sub) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.overlays) if (!st.trackLocks?.[`ov:${item.layer || 2}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.music) if (!st.trackLocks?.[`music:${item.track || "music"}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.fxr) if (!st.trackLocks?.[`fxr:${item.layer || 1}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const m of st.markers) m.t = Math.max(0, m.t - shiftAt(m.t));
       } else {
         const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
-        for (const item of arr) if (!removed.has(item.id)) {
-          const sameLane = kind !== "ov" || item.layer === arr.find((v) => removed.has(v.id))?.layer;
-          const sameTrack = kind !== "music" || (item.track || "music") === (arr.find((v) => removed.has(v.id))?.track || "music");
-          if (sameLane && sameTrack) item.at = Math.max(0, item.at - shiftAt(item.at));
+        const lane = laneKey(chosen[0]);
+        for (const item of arr) if (!removed.has(item.id) && laneKey({ kind, id: item.id }) === lane && !stIsLocked(kind, item)) {
+          item.at = Math.max(0, item.at - shiftAt(item.at));
         }
         const kept = arr.filter((v) => !removed.has(v.id));
         if (kind === "title") st.titles = kept;
@@ -3002,7 +3010,7 @@ function stDelete(ripple = false) {
   const item = stSelItem();
   let rippleBy = 0, rippleAt = 0;
   if (ripple && item) {
-    if (s.kind === "clip") { const L = stTimes(), i = st.clips.indexOf(item); rippleAt = L.start[i]; rippleBy = L.dur[i]; }
+    if (s.kind === "clip") { const L = stTimes(), i = st.clips.indexOf(item); rippleAt = L.start[i]; rippleBy = Math.max(0, L.dur[i] - (L.tr[i] || 0)); }
     else { rippleAt = item.at + item.dur; rippleBy = item.dur; }
   }
   stPush();
@@ -3014,13 +3022,19 @@ function stDelete(ripple = false) {
   else if (s.kind === "fxr") st.fxr = st.fxr.filter((x) => x.id !== s.id);
   else st.music = st.music.filter((x) => x.id !== s.id);
   if (rippleBy > 0) {
-    const shiftLater = (arr) => { for (const x of arr) if (x.at >= rippleAt - 0.001) x.at = Math.max(0, x.at - rippleBy); };
-    if (s.kind === "clip") { shiftLater(st.titles); shiftLater(st.overlays); shiftLater(st.subs); shiftLater(st.music); shiftLater(st.fxr); for (const m of st.markers) if (m.t >= rippleAt - 0.001) m.t = Math.max(0, m.t - rippleBy); }
-    else if (s.kind === "title") shiftLater(st.titles);
-    else if (s.kind === "ov") shiftLater(st.overlays);
+    const shiftLater = (arr, allowed = () => true) => { for (const x of arr) if (allowed(x) && x.at >= rippleAt - 0.001) x.at = Math.max(0, x.at - rippleBy); };
+    if (s.kind === "clip") {
+      shiftLater(st.titles, () => !st.trackLocks?.title);
+      shiftLater(st.overlays, (x) => !st.trackLocks?.[`ov:${x.layer || 2}`]);
+      shiftLater(st.subs, () => !st.trackLocks?.sub);
+      shiftLater(st.music, (x) => !st.trackLocks?.[`music:${x.track || "music"}`]);
+      shiftLater(st.fxr, (x) => !st.trackLocks?.[`fxr:${x.layer || 1}`]);
+      for (const m of st.markers) if (m.t >= rippleAt - 0.001) m.t = Math.max(0, m.t - rippleBy);
+    } else if (s.kind === "title") shiftLater(st.titles);
+    else if (s.kind === "ov") shiftLater(st.overlays, (x) => (x.layer || 2) === (item.layer || 2));
     else if (s.kind === "sub") shiftLater(st.subs);
-    else if (s.kind === "fxr") shiftLater(st.fxr);
-    else if (s.kind === "music") shiftLater(st.music);
+    else if (s.kind === "fxr") shiftLater(st.fxr, (x) => (x.layer || 1) === (item.layer || 1));
+    else if (s.kind === "music") shiftLater(st.music, (x) => (x.track || "music") === (item.track || "music"));
   }
   stUi.multi = []; stUi.sel = null;
   stChanged(true);
@@ -3076,7 +3090,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === " ") { e.preventDefault(); stToggle(); }
   else if (k === "s" || k === "c") stSplit();
   else if (k === "delete" || k === "backspace") stDelete(e.shiftKey);
-  else if (k === "escape") { stUi.sel = null; stSetTool("select"); stRenderInspector(); stDrawTimeline(); }
+  else if (k === "escape") { stUi.multi = []; stUi.sel = null; stUi.drag = null; stSetTool("select"); stRenderInspector(); stDrawTimeline(); }
   else if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); stStop(); stSeek(stUi.t + (k === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : 1 / 60)); }
   else if (k === "arrowup" || k === "arrowdown") { e.preventDefault(); stJump(k === "arrowdown" ? 1 : -1); }
   else if (k === "home") stSeek(0);
@@ -3215,13 +3229,13 @@ async function stTemplatesDialog() {
 // ---------------- Projects page ----------------
 let projFilter = "";
 async function stOpenProject(name) {
-  if (st && stUi.file !== name) await stSave();
+  if (st && stUi.file !== name) { try { await stSave(); } catch { /* stSave reports the error; project navigation should continue. */ } }
   if (!st || stUi.file !== name) {
     const pj = await invoke("studio_load", { name });
     if (!pj) return toast("Couldn't open that project");
     st = stMigrate(Object.assign(newStudio(), pj));
     st.name = name;
-    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
+    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.multi = []; stUi.drag = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   }
   edTab = "studio";
   go("editor");
@@ -3232,10 +3246,10 @@ function stUniqueName(base, list) {
   for (let n = 2; ; n++) if (!names.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
 }
 async function stNewProject(list) {
-  if (st) await stSave();
+  if (st) { try { await stSave(); } catch { /* stSave reports the error; creating a project should continue. */ } }
   st = newStudio();
   st.name = stUniqueName("My video", list || (await invoke("studio_list").catch(() => [])));
-  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
+  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.multi = []; stUi.drag = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   edTab = "studio";
   go("editor");
 }
@@ -3261,7 +3275,7 @@ function stAgo(secs) {
 }
 async function renderProjects() {
   const view = $("#view");
-  if (st && (st.clips.length || st.titles.length || st.music.length)) await stSave();
+  if (st) { try { await stSave(); } catch { /* stSave already displays Save failed; keep rendering Projects. */ } }
   let list = await invoke("studio_list").catch(() => []);
   const grid = h("div", { class: "proj-grid" });
   const draw = () => {
