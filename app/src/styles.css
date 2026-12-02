@@ -533,6 +533,9 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-noaud { position: absolute; left: 8px; top: 9px; color: var(--dim); font-size: 10.5px; white-space: nowrap; }
 .st-lblbtns { display: flex; gap: 3px; }
 
+
+.st-tgroup button:disabled { opacity: .35; cursor: not-allowed; }
+.st-tgroup button:disabled:hover { background: transparent; }
 .st-lock { width: 20px; height: 18px; padding: 0; border-radius: 4px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); font: inherit; font-size: 11px; line-height: 1; cursor: pointer; }
 .st-lock.locked { color: var(--warn); border-color: var(--warn); background: var(--panel2); }
 .st-track.st-track-locked .st-block { cursor: not-allowed; opacity: .78; }
