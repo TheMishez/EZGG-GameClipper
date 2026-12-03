@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::process::Command;
 use std::sync::Mutex;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::Manager;
 
 const PIPE: &str = r"\\.\pipe\ezgg-clipper";
@@ -245,6 +245,7 @@ use studio_worker::{StagedExport, StudioExportWorker};
 struct StudioExportSession {
     worker: StudioExportWorker,
     output: StagedExport,
+    cancel_deadline: Option<Instant>,
 }
 
 static STUDIO_EXPORT_WORKER: Mutex<Option<StudioExportSession>> = Mutex::new(None);
@@ -252,8 +253,9 @@ static STUDIO_EXPORT_WORKER: Mutex<Option<StudioExportSession>> = Mutex::new(Non
 fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<String, String> {
     let starting = cmd.starts_with("export\t");
     let status_request = cmd == "export_status";
+    let cancel_request = cmd == "export_cancel";
     if cmd.contains('\n') || cmd.contains('\r') ||
-        !(starting || status_request || cmd == "export_cancel") {
+        !(starting || status_request || cancel_request) {
         return Err("Invalid Studio export command".into());
     }
     let mut slot = STUDIO_EXPORT_WORKER.lock().map_err(|e| e.to_string())?;
@@ -286,7 +288,7 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
         }
         let worker = StudioExportWorker::spawn(process)
             .map_err(|error| format!("Studio could not start the export worker: {error}"))?;
-        *slot = Some(StudioExportSession { worker, output });
+        *slot = Some(StudioExportSession { worker, output, cancel_deadline: None });
     } else if starting {
         return Err("A Studio export worker is already running.".into());
     }
@@ -299,17 +301,29 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
         let field = if status_request { "running" } else { "ok" };
         let state = value[field].as_bool()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid export response"))?;
-        Ok((value, (starting || status_request) && !state))
+        if status_request && !state && value["error"].as_str().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing export result"));
+        }
+        Ok((value, state))
     });
-    let grace = match &reply {
-        Ok((value, false)) => return Ok(value.to_string()),
-        Ok((_, true)) => Duration::from_secs(2),
-        Err(_) => Duration::ZERO,
+    let (reply, grace) = match reply {
+        Ok((value, true)) if cancel_request => {
+            // Some codec calls can remain stuck even while the control loop still replies.
+            session.cancel_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+            return Ok(value.to_string());
+        }
+        Ok((_, true)) if status_request &&
+            session.cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) => (
+                Ok(json!({"running": false, "error": "cancelled"})), Duration::ZERO,
+            ),
+        Ok((value, false)) if starting || status_request => (Ok(value), Duration::from_secs(2)),
+        Ok((value, _)) => return Ok(value.to_string()),
+        Err(error) => (Err(error), Duration::ZERO),
     };
     session.worker.stop(grace)
         .map_err(|error| format!("Could not stop the Studio export worker: {error}"))?;
     let session = slot.take().expect("worker stopped");
-    let (mut value, _) = reply.map_err(|error| {
+    let mut value = reply.map_err(|error| {
         if error.kind() == io::ErrorKind::TimedOut {
             "The Studio export worker stopped responding and was closed. Retry the export."
         } else {
