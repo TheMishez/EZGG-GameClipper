@@ -1498,15 +1498,19 @@ function stPlace(t) {
 
 // ---------------- blur / censor an area ----------------
 const ST_CENSOR_NAMES = { blur: "Blur area", pixel: "Pixelate area", black: "Black box" };
-function stAddCensor(mode, at) {
+function stAddCensor(mode, at, overlay) {
   if (!st.clips.length) return toast("Add a clip first");
   const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
   if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
-  const total = stTotal(), a = clamp(at ?? stUi.t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 3);
+  const start = overlay?.at ?? 0;
+  const end = Math.min(stTotal(), overlay ? overlay.at + overlay.dur : Infinity);
+  if (end - start <= 0.02) return toast("This overlay has no visible time on the timeline.");
+  const a = clamp(at ?? stUi.t, start, Math.max(start, end - 0.3));
+  const b = Math.min(end, a + 3);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   stPush();
   const r = { id: uid(), at: a, dur: b - a, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
-    censor: mode || "blur", box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
+    censor: mode || "blur", ...(overlay ? { targetOverlay: overlay.id } : {}), box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -1517,8 +1521,25 @@ function stAddCensor(mode, at) {
 function stDrawCensors(t) {
   const layer = $("#stCensors");
   if (!layer || !st) return;
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  const stage = $("#stStage");
   const live = st.fxr.filter((r) => (r.censor || r.viz) && t >= r.at && t < r.at + r.dur);
+  stPaintCensorLayer(layer, live.filter((r) => !r.targetOverlay), t, stage.clientWidth, stage.clientHeight, stUi.ovSlot);
+  for (const [id, overlay] of stUi.ovEls) {
+    const masks = overlay.classList.contains("hidden") ? [] : live.filter((r) => r.censor && r.targetOverlay === id);
+    let local = overlay.querySelector(".st-local-censors");
+    if (!masks.length) { local?.remove(); continue; }
+    if (!local) {
+      local = h("div", { class: "st-censors st-local-censors" });
+      overlay.append(local);
+    }
+    const v = overlay.querySelector("video");
+    const slot = overlay.fxSlot || { v, map: { cx: 0, cy: 0, cw: v.videoWidth, ch: v.videoHeight,
+      dx: 0, dy: 0, dw: overlay.clientWidth, dh: overlay.clientHeight } };
+    stPaintCensorLayer(local, masks, t, overlay.clientWidth, overlay.clientHeight, slot);
+  }
+}
+
+function stPaintCensorLayer(layer, live, t, SW, SH, slot) {
   const selId = stUi.sel?.kind === "fxr" ? stUi.sel.id : null;
   const keep = new Set(live.map((r) => r.id));
   for (const el of [...layer.children]) if (!keep.has(el.dataset.id)) el.remove();
@@ -1535,19 +1556,26 @@ function stDrawCensors(t) {
     Object.assign(el.style, { left: x + "px", top: y + "px", width: w + "px", height: hh + "px", borderRadius: r.round ? "50%" : "2px" });
     el.classList.toggle("sel", r.id === selId);
     if (r.viz) { el.classList.add("viz"); el.style.backdropFilter = "none"; stVizPaint(el.firstChild, r, t, w, hh, SH); continue; }
-    el.classList.toggle("black", r.censor === "black");
+    el.classList.toggle("black", r.censor === "black" || (r.targetOverlay && r.censor === "pixel"));
     const amt = r.camt ?? 0.6;
     el.style.backdropFilter = r.censor === "blur" ? `blur(${Math.max(2, amt * Math.min(SW, SH) * 0.03).toFixed(1)}px)` : "none";
     const cv = el.firstChild;
     cv.style.display = r.censor === "pixel" ? "block" : "none";
     if (r.censor === "pixel") {
-      const slot = stUi.ovSlot, m = slot?.map, v = slot?.v;
+      const m = slot?.map, v = slot?.v;
+      const rendered = slot?.elements?.Fxc;
+      const drawRendered = rendered && !rendered.classList.contains("hidden");
       const blk = Math.max(3, (0.2 + amt) * Math.min(SW, SH) * 0.045);
       const bw = Math.max(1, Math.round(w / blk)), bh = Math.max(1, Math.round(hh / blk));
       if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
       if (m && v?.readyState >= 2) {
         const sx = m.cx + ((x - m.dx) / m.dw) * m.cw, sy = m.cy + ((y - m.dy) / m.dh) * m.ch;
-        try { cv.getContext("2d").drawImage(v, sx, sy, (w / m.dw) * m.cw, (hh / m.dh) * m.ch, 0, 0, bw, bh); } catch {}
+        try {
+          const ctx = cv.getContext("2d");
+          if (drawRendered) ctx.drawImage(rendered, x / SW * rendered.width, y / SH * rendered.height,
+            w / SW * rendered.width, hh / SH * rendered.height, 0, 0, bw, bh);
+          else ctx.drawImage(v, sx, sy, (w / m.dw) * m.cw, (hh / m.dh) * m.ch, 0, 0, bw, bh);
+        } catch {}
       }
     }
   }
@@ -1560,12 +1588,18 @@ function stCensorDrag(e, id, dir) {
   e.preventDefault(); e.stopPropagation();
   if (stUi.sel?.id !== id) { stUi.sel = { kind: "fxr", id }; stRenderInspector(); stDrawTimeline(); }
   const lt0 = stUi.t - r.at;
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY;
+  const stage = r.targetOverlay ? stUi.ovEls.get(r.targetOverlay) : $("#stStage");
+  if (!stage || !stage.clientWidth || !stage.clientHeight) return;
+  const SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY;
+  const transform = r.targetOverlay && getComputedStyle(stage).transform;
+  const inverse = transform && transform !== "none" ? new DOMMatrix(transform).inverse() : null;
   const b0 = { x: kfAt(r, "x", lt0), y: kfAt(r, "y", lt0), w: kfAt(r, "w", lt0), h: kfAt(r, "h", lt0) };
   stPush();
   const MIN = 0.02;
   const move = (ev) => {
-    const dx = (ev.clientX - x0) / SW, dy = (ev.clientY - y0) / SH;
+    const sx = ev.clientX - x0, sy = ev.clientY - y0;
+    const dx = (inverse ? inverse.a * sx + inverse.c * sy : sx) / SW;
+    const dy = (inverse ? inverse.b * sx + inverse.d * sy : sy) / SH;
     if (!dir) { kfPut(r, "x", lt0, clamp(b0.x + dx, 0, 1 - b0.w)); kfPut(r, "y", lt0, clamp(b0.y + dy, 0, 1 - b0.h)); }
     else {
       let L = b0.x, T = b0.y, R = b0.x + b0.w, B = b0.y + b0.h;
@@ -1939,7 +1973,7 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
         ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
-    panel("Follow something that moves",
+    r.targetOverlay ? null : panel("Follow something that moves",
       h("p", { class: "muted small" }, "Put the box over a name, face or anything else at the playhead, then press Follow. It tracks it to the end of the box and writes keyframes you can fix by hand."),
       h("div", { class: "st-row" },
         h("button", { class: "btn small", onclick: () => stTrack(r, 1) }, "▶ Follow forward"),
@@ -3662,6 +3696,7 @@ function stBuildSpec(fileName, presetKey) {
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
+      ...(r.targetOverlay ? { targetOverlay: r.targetOverlay } : {}),
       x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, mode: r.censor, amount: r.camt ?? 0.6, round: !!r.round, ...kfOut(r) })),
     visualizers: st.fxr.filter((r) => r.viz && r.at < total).map((r) => {
       const z = { ...ST_VIZ0, ...r.viz }, vd = stVizData(r);
@@ -4096,7 +4131,7 @@ function stSyncOverlays(t, gf) {
       opacity: clamp(kfAt(o, "opacity", lt) * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
     Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
     if (v) {
-      if (st.fxr.some((r) => r.targetOverlay === o.id && t >= r.at && t < r.at + r.dur)) {
+      if (st.fxr.some((r) => !r.censor && r.targetOverlay === o.id && t >= r.at && t < r.at + r.dur)) {
         stWebcamRegionFrame(el, v, o, t, w, hh);
       } else if (el.fxSlot) {
         const { box, elements } = el.fxSlot;
@@ -4204,6 +4239,9 @@ function stOvFxPanels(o) {
       stKfSlider("ov", o, "shake", "Shake", 0, 1, 0.01, percent),
       o.kind !== "image" ? h("button", { class: "btn ghost small", onclick: () => stAddFxRegion(null, null, o) },
         o.webcamOf ? "Add webcam FX block" : "Add overlay FX block") : null),
+    o.kind !== "image" ? panel(o.webcamOf ? "Webcam masks" : "Overlay masks",
+      h("div", { class: "st-row" }, Object.entries(ST_CENSOR_NAMES).map(([mode, label]) =>
+        h("button", { class: "btn ghost small", onclick: () => stAddCensor(mode, stUi.t, o) }, label)))) : null,
     panel("Rotate & flip",
       stKfSlider("ov", o, "rot", "Rotation", -180, 180, 1, (v) => Math.round(v) + "°"),
       h("div", { class: "st-row" },

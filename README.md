@@ -196,9 +196,9 @@ For Windows performance testing, record the same gameplay scene with Clips visib
 
 Select your webcam on V2 or V3 to open **Webcam effects**. Presets such as Monochrome, Soft focus, Neon edge, Camera shake, and Pop in apply to that overlay. Click an active preset again to turn it off and restore the underlying adjustments and keyframes. When active presets share a setting, the one switched on most recently controls it. Use the diamond next to shake, brightness, contrast, saturation, blur, or glow to animate the underlying setting during the overlay.
 
-Select a purple FX block and use **Apply to** to target Gameplay, a webcam, or another video overlay. You can also select the webcam and use **Add webcam FX block**. Webcam blocks use the same presets, stack order, keyframes, and Add/Mix settings as gameplay blocks. Their timing is set on the project timeline. Censor boxes and sound visualizers are separate tools.
+Select a purple FX block and use **Apply to** to target Gameplay, a webcam, or another video overlay. You can also select the webcam and use **Add webcam FX block**. Webcam blocks use the same presets, stack order, keyframes, and Add/Mix settings as gameplay blocks. Their timing is set on the project timeline. To hide part of the webcam, select it and open **Webcam masks**. Add a blur, pixelate, or black box, then drag or resize it on the webcam. Adjust the block on the FX track to control when the mask is visible. The mask follows the overlay as it moves, scales, or rotates. Sound visualizers remain separate.
 
-Studio saves projects with active overlay preset toggles in format version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
+Studio saves projects with overlay masks in format version 8. Projects with active overlay preset toggles and no overlay masks save in version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
 
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 
