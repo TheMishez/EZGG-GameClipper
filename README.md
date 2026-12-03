@@ -194,11 +194,11 @@ Studio releases its preview when you switch to Clips or Quick Edit, or minimize 
 
 For Windows performance testing, record the same gameplay scene with Clips visible, with Studio playing, after returning to Clips, and after minimizing from Studio. Compare game frame times, recorder drops and app CPU/GPU usage. Repeat while exporting to measure GPU contention separately from idle Studio work.
 
-Select your webcam on V2 or V3 to open **Webcam effects**. Presets such as Monochrome, Soft focus, Neon edge, Camera shake, and Pop in apply to that overlay. Use the diamond next to shake, brightness, contrast, saturation, blur, or glow to animate the setting during the overlay.
+Select your webcam on V2 or V3 to open **Webcam effects**. Presets such as Monochrome, Soft focus, Neon edge, Camera shake, and Pop in apply to that overlay. Click an active preset again to turn it off and restore the underlying adjustments and keyframes. When active presets share a setting, the one switched on most recently controls it. Use the diamond next to shake, brightness, contrast, saturation, blur, or glow to animate the underlying setting during the overlay.
 
 Select a purple FX block and use **Apply to** to target Gameplay, a webcam, or another video overlay. You can also select the webcam and use **Add webcam FX block**. Webcam blocks use the same presets, stack order, keyframes, and Add/Mix settings as gameplay blocks. Their timing is set on the project timeline. Censor boxes and sound visualizers are separate tools.
 
-Studio saves projects with targeted FX blocks in format version 6. Projects without targeted blocks still save in version 5. Existing projects open with their saved settings.
+Studio saves projects with active overlay preset toggles in format version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
 
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 

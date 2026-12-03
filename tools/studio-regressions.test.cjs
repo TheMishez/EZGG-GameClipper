@@ -425,7 +425,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 7 }
+      ? { v: 8 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -445,26 +445,29 @@ test("webcam presets and keyframes apply to the overlay in preview and export af
       at: 2, dur: 4, x: 0.8, y: 0.8, w: 0.25, opacity: 1, kfEase: "linear",
       kf: { shake: [[0, 0], [2, 0]], blur: [[0, 0], [2, 10]], x: [[0, 0.8], [2, 0.7]] } }];
     const cam = st.overlays[0];
-    stApplyOverlayPreset(cam, ST_OVERLAY_PRESETS.find(([name]) => name === "Camera shake")[1], 4);
-    stApplyOverlayPreset(cam, ST_OVERLAY_PRESETS.find(([name]) => name === "Monochrome")[1], 3);
+    stToggleOverlayPreset(cam, "cameraShake");
+    stToggleOverlayPreset(cam, "monochrome");
     const stored = JSON.parse(JSON.stringify(stWriteProject(st)));
     st = stMigrate(stReadProjectEffects(stored));
   `);
   assert.equal(run("stored.overlays[0].effect.type"), "overlay-adjustment");
-  assert.equal(run("stored.overlays[0].effect.parameters.sat"), 0);
+  assert.equal(run("stored.v"), 7);
+  assert.equal(run("stored.overlays[0].activePresets.join(',')"), "cameraShake,monochrome");
   assert.equal(run("stored.overlays[0].webcamOf"), "game");
   assert.equal(run("st.clips[0].fx.shake"), 0);
   assert.equal(run("st.clips[0].fx.blur"), 0);
   const preview = JSON.parse(run("JSON.stringify(stOvFxNow(st.overlays[0], 1, 1080, 480))"));
   assert.match(preview.filter, /blur\(2\.5px\).*contrast\(1\.2\).*saturate\(0\)/);
   const [, x, y] = preview.transform.match(/^translate\(([-\d.]+)px, ([-\d.]+)px\)/);
-  near(Number(x), 0.4 * 480 * 0.035 * (Math.sin(31) + 0.5 * Math.sin(53)));
-  near(Number(y), 0.4 * 480 * 0.035 * (Math.sin(27) + 0.5 * Math.sin(47)));
+  near(Number(x), 0.8 * 480 * 0.035 * (Math.sin(31) + 0.5 * Math.sin(53)));
+  near(Number(y), 0.8 * 480 * 0.035 * (Math.sin(27) + 0.5 * Math.sin(47)));
   const overlay = JSON.parse(run("JSON.stringify(stBuildSpec('QA', 'yt1080').overlays[0])"));
   assert.equal(overlay.sat, 0);
   assert.equal(overlay.contrast, 1.2);
   assert.equal(overlay.kfEase, "linear");
-  assert.deepEqual(overlay.kf.shake, [[0, 0], [2, 0.8]]);
+  assert.equal(overlay.shake, 0.8);
+  assert.equal(overlay.kf.shake, undefined);
+  assert.equal(run("st.overlays[0].kf.shake[1][1]"), 0);
   assert.deepEqual(overlay.kf.blur, [[0, 0], [2, 10]]);
   assert.deepEqual(overlay.kf.x, [[0, 0.8], [2, 0.7]]);
 });
@@ -534,4 +537,35 @@ test("webcam FX blocks stack independently and survive project save and export",
   assert.equal(spec.overlays[0].id, "facecam");
   assert.deepEqual(spec.fxRegions.map((r) => r.targetOverlay), [undefined, "facecam", "facecam"]);
   assert.deepEqual(spec.fxRegions[2].kf.strength, [[0, 0], [2, 1]]);
+});
+
+test("Soft focus toggles off after reopening and restores base adjustments and keys", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", kind: "video", at: 0, dur: 8,
+      bright: 0.85, contrast: 1.12, blur: 1, sat: 0.8, kf: { blur: [[0, 1], [2, 3]], x: [[0, 0.5]] } }];
+    stToggleOverlayPreset(st.overlays[0], "monochrome");
+    stToggleOverlayPreset(st.overlays[0], "softFocus");
+    st = stMigrate(stReadProjectEffects(stWriteProject(st)));
+  `);
+  assert.equal(run("stOvFxNow(st.overlays[0], 1, 1080, 400).filter"), "blur(2.5px) brightness(1.08) contrast(0.92) saturate(0)");
+  assert.equal(run("stBuildSpec('QA', 'yt1080').overlays[0].kf.blur"), undefined);
+
+  run("stToggleOverlayPreset(st.overlays[0], 'softFocus')");
+  assert.equal(run("stOvFxNow(st.overlays[0], 1, 1080, 400).filter"), "blur(1px) brightness(0.85) contrast(1.2) saturate(0)");
+  run("stToggleOverlayPreset(st.overlays[0], 'monochrome')");
+  const restored = JSON.parse(run("JSON.stringify(stBuildSpec('QA', 'yt1080').overlays[0])"));
+  assert.equal(restored.contrast, 1.12);
+  assert.equal(restored.sat, 0.8);
+  assert.deepEqual(restored.kf, { blur: [[0, 1], [2, 3]], x: [[0, 0.5]] });
+});
+
+test("a legacy Soft focus match can be switched off without touching other adjustments", () => {
+  const { run } = loadStudio();
+  run(`
+    const oldCam = { blur: 5, bright: 1.08, contrast: 0.92, sat: 0.8, borderW: 0.03 };
+    stToggleOverlayPreset(oldCam, "softFocus");
+  `);
+  assert.equal(run("stOvFxNow(oldCam, 0, 1080, 400).filter"), "saturate(0.8)");
+  assert.equal(run("oldCam.borderW"), 0.03);
 });
