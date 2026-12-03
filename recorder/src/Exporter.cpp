@@ -3891,10 +3891,8 @@ std::wstring ThumbPath(const std::wstring& mp4) {
 
 bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg) {
   std::vector<DWORD> aud;
-  auto r = OpenDecoder(mp4, aud);
+  auto r = OpenDecoder(mp4, aud, false);
   if (!r) return false;
-  r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-  r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
   com_ptr<IMFMediaType> ct;
   r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
   UINT32 w = 0, hgt = 0;

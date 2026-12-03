@@ -561,7 +561,6 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
           saved_++;
         }
         EnforceStorage(outDir_, limitGB, days);
-        MakeThumbnail(path, ThumbPath(path));  // library shows it instantly
       }
       if (done) done(path);
     }
@@ -750,7 +749,6 @@ static int CutHighlights(const std::wstring& src, double secOffset, const std::v
         fwrite(side.data(), 1, side.size(), f);
         fclose(f);
       }
-      MakeThumbnail(out, ThumbPath(out));
       made++;
     } else {
       Log("Highlight %d couldn't be cut", rank);
@@ -840,7 +838,6 @@ void Recorder::EndSession() {
         if (MoveFileExW(c.path.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) {
           MoveFileExW((fromStem + L".json").c_str(), (toStem + L".json").c_str(), MOVEFILE_COPY_ALLOWED);
           MoveFileExW((fromStem + L"_cam.mp4").c_str(), (toStem + L"_cam.mp4").c_str(), MOVEFILE_COPY_ALLOWED);
-          MakeThumbnail(to, ThumbPath(to));
           made++;
         } else {
           del(c.path);
@@ -1077,11 +1074,6 @@ void Recorder::FinishManual() {
       fwrite(side.data(), 1, side.size(), f);
       fclose(f);
     }
-    std::thread([path] {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-      MakeThumbnail(path, ThumbPath(path));
-      CoUninitialize();
-    }).detach();
     saved_++;
   }
   if (s_.sounds.recording) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, s_.sounds.volume);
