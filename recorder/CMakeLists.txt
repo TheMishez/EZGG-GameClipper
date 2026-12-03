@@ -44,3 +44,11 @@ target_link_libraries(ezgg-recorder PRIVATE
   ole32 oleaut32 propsys shell32 user32 gdi32 winmm windowscodecs dbghelp ws2_32 psapi winhttp
   windowsapp
 )
+
+option(EZGG_BUILD_TESTS "Build recorder regression tests" OFF)
+if(EZGG_BUILD_TESTS)
+  enable_testing()
+  add_executable(webcam-h264-test ../tools/webcam-h264.test.cpp)
+  target_include_directories(webcam-h264-test PRIVATE src)
+  add_test(NAME webcam-h264-header COMMAND webcam-h264-test)
+endif()

@@ -38,7 +38,7 @@ let edTab = "simple";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ST_TRANS = [
-  ["dissolve", "Cross dissolve", "◐"], ["dip_black", "Dip to black", "●"], ["dip_white", "Flash white", "○"], ["zoom", "Zoom punch", "⊕"],
+  ["dissolve", "Cross dissolve", "◐"], ["dip_black", "Dip to black", "●"], ["dip_white", "Flash white", "○"], ["dip_amber", "Amber light leak", "☀"], ["zoom", "Zoom punch", "⊕"],
   ["whip_left", "Whip pan left", "⇇"], ["whip_right", "Whip pan right", "⇉"],
   ["push_left", "Push left", "←"], ["push_right", "Push right", "→"], ["push_up", "Push up", "↑"], ["push_down", "Push down", "↓"],
   ["slide_left", "Slide in left", "⇠"], ["slide_right", "Slide in right", "⇢"],
@@ -128,6 +128,9 @@ const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, m
 function stMigrate(p) {
   p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults(); p.trackLocks ??= {};
   p.fxr ??= [];
+  for (const r of p.fxr) {
+    for (const [key, value] of Object.entries(ST_FXR0)) r[key] ??= value;
+  }
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
   for (const m of p.music) m.track ??= "music";
@@ -143,13 +146,22 @@ function stBus(name) {
   if (b.mute || (anySolo && !b.solo)) return 0;
   return b.vol / 100;
 }
-async function probeMedia(src, kind) {
+async function probeMedia(src, kind, signal) {
   if (kind === "image") return new Promise((res) => { const im = new Image(); im.onload = () => res({ dur: 0, w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res(null); im.src = convertFileSrc(src); });
   return new Promise((res) => {
     const el = document.createElement("video");
     el.preload = "metadata";
-    el.onloadedmetadata = () => res({ dur: isFinite(el.duration) ? el.duration : 0, w: el.videoWidth || 16, h: el.videoHeight || 9 });
-    el.onerror = () => res(null);
+    const finish = (result) => {
+      signal?.removeEventListener("abort", abort);
+      el.onloadedmetadata = el.onerror = null;
+      stReleaseMedia(el);
+      res(result);
+    };
+    const abort = () => finish(null);
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    el.onloadedmetadata = () => finish({ dur: isFinite(el.duration) ? el.duration : 0, w: el.videoWidth || 16, h: el.videoHeight || 9 });
+    el.onerror = abort;
     el.src = convertFileSrc(src);
   });
 }
@@ -177,7 +189,6 @@ function stImportFromSimple() {
   if (st.clips.length || !ed?.segs?.length) return;
   st.clips = ed.segs.filter((g) => g.end).map((g) => ({ ...mkClip(g.src, g.name, g.end, g.start, g.end), speed: g.speed }));
   st.name = ed.name || st.name;
-  setTimeout(stAttachWebcams, 0);
 }
 
 // ---------------- history + autosave ----------------
@@ -261,12 +272,60 @@ async function stSave() {
 }
 
 // ---------------- page ----------------
+// A visible Studio mount owns its preview work. Project state and exports live separately.
+let stSession = null;
+let stAnalysisStopped = Promise.resolve();
+
+function stReleaseMedia(media) {
+  if (!media) return;
+  media.pause();
+  delete media.dataset.src;
+  media.removeAttribute("src");
+  media.load();
+}
+
+function stSuspend() {
+  const session = stSession;
+  if (!session) return false;
+  if (stUi.drag) stDragCancel();
+  stSession = null;
+  session.controller.abort();
+  stStop();
+  cancelAnimationFrame(stUi.refreshFrame);
+  cancelAnimationFrame(stDragFrame);
+  clearTimeout(stUi.kfT);
+  clearTimeout(stUi.waveT);
+  stUi.refreshFrame = stDragFrame = 0;
+  stUi.drag = stDragPending = null;
+  $("#stVolTip")?.remove();
+  stUi.tracking = null;
+  for (const media of session.stage.querySelectorAll("video, audio")) stReleaseMedia(media);
+  for (const canvas of session.stage.querySelectorAll("canvas")) canvas.width = canvas.height = 0;
+  for (const media of stUi.audio.values()) stReleaseMedia(media);
+  stUi.audio.clear();
+  stUi.ovEls.clear();
+  stUi.ov?.dispose();
+  stUi.ov = stUi.ovSlot = null;
+  stUi.ovSrc = "";
+  stUi.glx?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  stUi.glx = null;
+  stUi.vizCache?.clear();
+  stUi.spec?.clear();
+  stUi.peaks.clear();
+  stUi.thumbs.clear();
+  if (session.requestedAnalysis) {
+    // New sessions wait until requests from the old session have drained and been cancelled.
+    stAnalysisStopped = Promise.allSettled(session.analysisRequests)
+      .then(() => invoke("recorder", { cmd: "cancel_analysis" })).catch(() => {});
+  }
+  return true;
+}
+
 function renderStudio(view) {
   if (!st) st = newStudio();
   stMigrate(st);
   stStop();
   stSyncWebcams();  // (learns how existing webcams line up before anything is edited)
-  setTimeout(stAttachWebcams, 0);  // clips already on the timeline that have a webcam
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
@@ -344,7 +403,11 @@ function renderStudio(view) {
     stUi.noise = nc.toDataURL();
     document.documentElement.style.setProperty("--st-noise", `url(${stUi.noise})`);
   }
-  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); });
+  const controller = new AbortController();
+  const session = stSession = { controller, stage: $("#stStage"), analysisRequests: new Set(), requestedAnalysis: false, thumbQueue: Promise.resolve() };
+  if (document.hidden) { stSuspend(); return; }
+  stAttachWebcams();
+  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); }, { signal: controller.signal });
   const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
   stUi.ov = ov;
   $("#stInputsBtn").append(inputsToggle(ov));
@@ -356,10 +419,10 @@ function renderStudio(view) {
   for (const c of st.clips) { c.ramp ??= []; c.tr ??= null; }
   stLayout();
   stSeek(Math.min(stUi.t, stTotal()));
-  if (!clips.length) loadClips().then(stRenderBin);
+  if (!clips.length) loadClips().then(() => { if (stSession === session) stRenderBin(); });
 }
 function stMark() { $$("#stCanvas button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.canvas)); }
-window.addEventListener("resize", () => { if ($("#stStage")) { stLayout(); stDrawTimeline(); } });
+window.addEventListener("resize", () => { if (stSession) { stLayout(); stDrawTimeline(); } });
 
 // ---------------- media bin ----------------
 function stRenderBin() {
@@ -389,21 +452,14 @@ function stRenderBin() {
   } else if (stUi.binTab === "fx") {
     list.append(h("p", { class: "muted small" }, "Drag an effect onto the FX 1 or FX 2 track where you want it, or click to add it at the playhead. Drag its ends to change how long it lasts."));
     const search = h("input", { class: "st-fx-search", type: "search", placeholder: "Search effects…", "aria-label": "Search effects" });
-    const categories = ["All", "Motion", "Distortion", "Color & Light", "Utility"];
-    const categoryFor = (name) => ({
-      "Hit shake": "Motion", "Rush": "Motion", "Smooth trail": "Motion", "Zoom in": "Motion",
-      "Glitch hit": "Distortion", "Retro tape": "Distortion",
-      "Red only": "Color & Light", "Flashbang": "Color & Light", "B&W moment": "Color & Light",
-      "Dreamy": "Color & Light", "Intense": "Color & Light", "Old film": "Color & Light",
-      "Cinematic bars": "Utility", "Censor": "Utility"
-    })[name] || "Utility";
+    const categories = ["All", "Motion", "Distortion", "Color & Light", "Utility", "My presets"];
     let activeCategory = "All";
     const filters = h("div", { class: "st-fx-filters", role: "group", "aria-label": "Filter effects by category" });
     const grid = h("div", { class: "st-trgrid" });
     const renderFxPresets = () => {
       const q = search.value.trim().toLowerCase();
-      const matches = ST_FXR_PRESETS.filter(([name]) =>
-        name.toLowerCase().includes(q) && (activeCategory === "All" || categoryFor(name) === activeCategory));
+      const matches = stFxPresets().filter(([name, , category]) =>
+        name.toLowerCase().includes(q) && (activeCategory === "All" || category === activeCategory));
       filters.innerHTML = "";
       for (const category of categories) {
         const button = h("button", { class: "st-fx-filter" + (activeCategory === category ? " on" : ""),
@@ -416,10 +472,10 @@ function stRenderBin() {
         grid.append(h("p", { class: "muted small" }, "No effects match these filters."));
         return;
       }
-      for (const [l] of matches)
-        grid.append(h("div", { class: "st-tritem st-fxitem", draggable: true, title: l,
-          ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
-          onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
+      for (const [l, , category] of matches)
+        grid.append(h("button", { type: "button", class: "st-tritem st-fxitem", draggable: true, title: l,
+          ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l, fxCategory: category })); e.dataTransfer.effectAllowed = "copy"; },
+          onclick: () => stDropPreset(l, stUi.t, null, category) }, h("i", {}, "✦"), h("span", {}, l)));
     };
     search.addEventListener("input", renderFxPresets);
     renderFxPresets();
@@ -518,16 +574,17 @@ function stSyncWebcams() {
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
 async function stAttachWebcams() {
-  if (!st || typeof clips === "undefined") return;
+  const session = stSession;
+  if (!session || !st || typeof clips === "undefined") return;
   const project = st;
   let added = 0;
   for (const c of [...project.clips]) {
-    if (project !== st) return; // the user opened another project while media was being probed
+    if (project !== st || stSession !== session) return; // the user opened another project while media was being probed
     if (c.camDone || project.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
     const cam = clips.find((x) => x.path === c.src)?.webcam;
     if (!cam?.path) continue;
-    const info = await probeMedia(cam.path, "video").catch(() => null);
-    if (project !== st) return;
+    const info = await probeMedia(cam.path, "video", session.controller.signal).catch(() => null);
+    if (project !== st || stSession !== session) return;
     const i = project.clips.indexOf(c);
     if (!info?.dur) {
       if (i >= 0) { c.camDone = true; stUi.revision++; stScheduleSave(); }
@@ -547,8 +604,10 @@ async function stAttachWebcams() {
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
       vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
     added++;
+    stUi.revision++;
+    stScheduleSave();
   }
-  if (project !== st) return;
+  if (project !== st || stSession !== session) return;
   if (added && st.fill === "camtop") stPlaceCamTop();
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
@@ -618,10 +677,10 @@ function stSelItem() {
 }
 // redraw the preview after a setting changed: the whole frame (effects included) when paused, at most once per frame
 function stRefreshFrame() {
+  if (!stSession) return;
   if (stUi.playing) return stPaint();
-  if (stUi.refreshPending) return;
-  stUi.refreshPending = true;
-  requestAnimationFrame(() => { stUi.refreshPending = false; stPlace(stUi.t); });
+  if (stUi.refreshFrame) return;
+  stUi.refreshFrame = requestAnimationFrame(() => { stUi.refreshFrame = 0; stPlace(stUi.t); });
 }
 // a slider plus a value you can click and type into (e.g. "35", "-20", "1.5")
 function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
@@ -736,7 +795,8 @@ function stCollapsePanels() {
     [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
     p.append(body);
     const active = stPanelActive(title, it, kind);
-    const open = active || (stUi.open[key] ?? i === 0);
+    const simpleFx = kind === "fxr" && !it?.viz && !it?.censor;
+    const open = (!simpleFx && active) || (stUi.open[key] ?? i === 0);
     p.classList.toggle("closed", !open);
     h3.classList.add("fold");
     if (active) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
@@ -1314,18 +1374,18 @@ function stClipGain(L, i, lt) {
   return g;
 }
 function stLoadSlot(slot, c, srcTime, force) {
-  const v = slot.v;
+  const v = slot.v, { signal } = stSession.controller;
   if (v.dataset.src !== c.src) {
     v.dataset.src = c.src;
     // ask for CORS so the effects canvas may read the pixels (glitch, VHS, colour pop); fall back if the file won't load that way
     if (!stUi.noCors) {
       v.crossOrigin = "anonymous";
       v.addEventListener("error", () => {
-        if (v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
-      }, { once: true });
+        if (v.dataset.src === c.src && v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
+      }, { once: true, signal });
     } else v.removeAttribute("crossorigin");
     v.src = convertFileSrc(c.src);
-    v.addEventListener("loadedmetadata", () => { v.currentTime = srcTime; stPlace(stUi.t); }, { once: true });
+    v.addEventListener("loadedmetadata", () => { if (v.dataset.src === c.src) { v.currentTime = srcTime; stPlace(stUi.t); } }, { once: true, signal });
     return;
   }
   const live = stUi.playing && stUi.rate > 0;
@@ -1338,7 +1398,7 @@ function stResetFx(slot) {
 }
 // put the timeline at time t on screen (both players, effects, sound)
 function stPlace(t) {
-  if (!$("#stStage") || !st) return;
+  if (!stSession || !st) return;
   const L = stTimes();
   const slots = stSlots();
   let a = -1, b = -1;
@@ -1394,7 +1454,7 @@ function stPlace(t) {
     const A = slots[a % 2].box, B = slots[b % 2].box, q = p;
     const dirX = type.endsWith("_left") ? -1 : type.endsWith("_right") ? 1 : 0, dirY = type.endsWith("_up") ? -1 : type.endsWith("_down") ? 1 : 0;
     if (type.startsWith("dip")) {
-      dip.style.background = type === "dip_white" ? "#fff" : "#000";
+      dip.style.background = type === "dip_white" ? "#fff" : type === "dip_amber" ? "#ff9640" : "#000";
       dip.style.opacity = q < 0.5 ? q * 2 : 2 - q * 2;
       (q < 0.5 ? B : A).style.opacity = 0;
     } else if (type.startsWith("push") || type.startsWith("whip")) {
@@ -1419,7 +1479,7 @@ function stPlace(t) {
   if (dom >= 0) {
     const c = st.clips[dom], slot = slots[dom % 2];
     stUi.ovSlot = slot;
-    if (stUi.ov && stUi.ovSrc !== c.src) { stUi.ovSrc = c.src; stUi.ov.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ovSrc === c.src) stUi.ov.setData(inp); }); }
+    if (stUi.ov && stUi.ovSrc !== c.src) { const overlay = stUi.ov; stUi.ovSrc = c.src; overlay.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ov === overlay && stUi.ovSrc === c.src) overlay.setData(inp); }); }
   }
   stPaint();
   stDrawCensors(t);
@@ -1513,9 +1573,9 @@ function stCensorDrag(e, id, dir) {
     stChanged(false);
     stRenderInspector();
   };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", finish);
-  window.addEventListener("pointercancel", finish);
+  window.addEventListener("pointermove", move, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", finish, { signal: stSession?.controller.signal });
+  window.addEventListener("pointercancel", finish, { signal: stSession?.controller.signal });
 }
 
 // ---------------- sound visualizer ----------------
@@ -1542,25 +1602,12 @@ function stAddViz(style = "mirror") {
 // frequency bands of a file (64 bands, 30 a second), worked out by the recorder and cached
 function stSpectrum(src) {
   stUi.spec ??= new Map();
-  const hit = stUi.spec.get(src);
-  if (hit) return hit.data || null;
-  const job = { data: null, tries: 0 };
-  stUi.spec.set(src, job);
-  const ask = async () => {
-    try {
-      const r = await rec("spectrum\t" + src);
-      if (r.ok && r.file) {
-        const j = await (await fetch(convertFileSrc(r.file))).json();
-        job.data = { fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)) };
-        stUi.vizCache?.clear();
-        stPlace(stUi.t);
-        return;
-      }
-      if (r.pending && job.tries++ < 120) setTimeout(ask, 1000);
-    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
-  };
-  ask();
-  return null;
+  return stAudioAnalysis(stUi.spec, "spectrum", src, 120, 1000, (j) => ({
+    fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)),
+  }), () => {
+    stUi.vizCache?.clear();
+    stPlace(stUi.t);
+  });
 }
 // bar heights for the whole item, 30 frames a second (the export uses exactly the same numbers)
 function stVizData(r) {
@@ -1692,7 +1739,7 @@ function stVizPanel(r) {
     panel("Position and size",
       ...["x", "y", "w", "h"].map((k) => stKfSlider("fxr", r, k, { x: "Left", y: "Top", w: "Width", h: "Height" }[k], 0, 1, 0.01, (v) => Math.round(v * 100) + "%")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
   ];
 }
 
@@ -1712,11 +1759,23 @@ function stCensorBtns(clip, fxr) {
 // ---------------- follow a moving thing (motion tracking) ----------------
 // Steps the preview frame by frame, finds where the patch under the box went (template match on a small
 // grey copy of the frame) and writes x / y keyframes for the box.
-const stWaitFrame = (v) => new Promise((res) => {
-  if (!v.seeking && v.readyState >= 2) return requestAnimationFrame(() => res());
-  const done = () => { clearTimeout(to); res(); };
-  const to = setTimeout(done, 1500);
-  v.addEventListener("seeked", () => requestAnimationFrame(done), { once: true });
+const stWaitFrame = (v, signal) => new Promise((resolve) => {
+  if (signal.aborted) return resolve(false);
+  let frame = 0, timeout = 0;
+  const finish = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", finish);
+    v.removeEventListener("seeked", ready);
+    resolve(!signal.aborted);
+  };
+  const ready = () => { frame = requestAnimationFrame(finish); };
+  signal.addEventListener("abort", finish, { once: true });
+  if (!v.seeking && v.readyState >= 2) ready();
+  else {
+    timeout = setTimeout(finish, 1500);
+    v.addEventListener("seeked", ready, { once: true });
+  }
 });
 function stGrab(cv, k) {
   const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
@@ -1778,7 +1837,9 @@ function kfThin(k, tol = 0.003) {
   return out;
 }
 async function stTrack(r, dir = 1) {
-  if (stUi.tracking) return;
+  const session = stSession;
+  if (!session || stUi.tracking) return;
+  const { signal } = session.controller;
   stStop();
   const t0 = clamp(stUi.t, r.at, r.at + r.dur - 0.05), tEnd = dir > 0 ? r.at + r.dur : r.at;
   if (Math.abs(tEnd - t0) < 0.1) return toast(dir > 0 ? "Move the playhead before the end of the box first." : "Move the playhead after the start of the box first.");
@@ -1794,7 +1855,8 @@ async function stTrack(r, dir = 1) {
   stPush();
   const pts = [];
   try {
-    stSeek(t0); await stWaitFrame(stSlots()[0].v); await stWaitFrame(stSlots()[1].v);
+    stSeek(t0);
+    for (const sl of stSlots()) { if (!sl.box.classList.contains("hidden") && !(await stWaitFrame(sl.v, signal))) return; }
     let f;
     try { f = stGrab(cv, k); }
     catch { toast("Following can't read the video on this PC. You can still add keyframes by hand.", 6000); return; }
@@ -1813,7 +1875,7 @@ async function stTrack(r, dir = 1) {
     for (let i = 1; i <= n && !stUi.tracking.stop; i++) {
       const t = dir > 0 ? Math.min(tEnd - 0.001, t0 + i * step) : Math.max(tEnd, t0 - i * step);
       stSeek(t);
-      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden")) await stWaitFrame(sl.v);
+      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden") && !(await stWaitFrame(sl.v, signal))) return;
       f = stGrab(cv, k);
       const gx = Math.round(px + vx), gy = Math.round(py + vy);  // where it should be if it keeps moving the same way
       const m = stMatch(f, tpl, tw, th, gx, gy, rad, wt);
@@ -1845,9 +1907,11 @@ async function stTrack(r, dir = 1) {
     toast(stUi.tracking.stop ? "Stopped. The box follows up to where you stopped." : "Done. Scrub through it; drag the box at any moment to fix a spot.");
   } finally {
     bar.remove();
-    stUi.tracking = null;
-    stSeek(t0);
-    stChanged(true);
+    if (stSession === session) {
+      stUi.tracking = null;
+      stSeek(t0);
+      stChanged(true);
+    }
   }
 }
 function stCensorPanel(r) {
@@ -1863,7 +1927,7 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
     panel("Follow something that moves",
       h("p", { class: "muted small" }, "Put the box over a name, face or anything else at the playhead, then press Follow. It tracks it to the end of the box and writes keyframes you can fix by hand."),
       h("div", { class: "st-row" },
@@ -1921,9 +1985,14 @@ function stSyncMusic() {
   for (const m of st.music) {
     live.add(m.id);
     let el = stUi.audio.get(m.id);
-    if (!el || el.dataset.src !== m.src) { el?.pause(); el = new Audio(convertFileSrc(m.src)); el.dataset.src = m.src; el.preload = "auto"; stUi.audio.set(m.id, el); }
     const inside = t >= m.at && t < m.at + m.dur && t < stTotal();
     if (stUi.playing && stUi.rate === 1 && inside) {
+      if (!el || el.dataset.src !== m.src) {
+        stReleaseMedia(el);
+        el = new Audio(convertFileSrc(m.src));
+        el.dataset.src = m.src;
+        stUi.audio.set(m.id, el);
+      }
       const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx";
       let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * stUi.duckG);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
@@ -1932,9 +2001,9 @@ function stSyncMusic() {
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
       // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
       else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
-    } else if (!el.paused) el.pause();
+    } else if (el && !el.paused) el.pause();
   }
-  for (const [id, el] of stUi.audio) if (!live.has(id)) { el.pause(); stUi.audio.delete(id); }
+  for (const [id, el] of stUi.audio) if (!live.has(id)) { stReleaseMedia(el); stUi.audio.delete(id); }
 }
 
 // ---------------- playback ----------------
@@ -1948,7 +2017,7 @@ function stSeek(t) {
 // sliders of an animated item show the value at the playhead, so refresh them when it moves
 function stKfRefresh() {
   const it = stSelItem();
-  if (stUi.playing || !kfAny(it)) return;
+  if (!stSession || stUi.playing || !kfAny(it)) return;
   clearTimeout(stUi.kfT);
   stUi.kfT = setTimeout(() => {
     if (document.activeElement?.closest?.(".st-insp")) return;  // don't yank a field being typed in
@@ -1959,7 +2028,7 @@ function stKfRefresh() {
 }
 function stTick() {
   if (!stUi.playing) return;
-  if (!$("#stStage")) return stStop();
+  if (!stSession) return stStop();
   stUi.t = stUi.t0 + ((performance.now() - stUi.clock0) / 1000) * stUi.rate;
   if (stUi.t >= stTotal()) { stStop(); stSeek(stUi.rate === 1 ? 0 : stTotal()); return; }
   if (stUi.t <= 0 && stUi.rate < 0) { stStop(); stSeek(0); return; }
@@ -2018,7 +2087,7 @@ function stSetTool(t) {
 }
 function stDrawTimeline() {
   const tl = $("#stTl");
-  if (!tl || !st) return;
+  if (!tl || !stSession || !st) return;
   const scroll = tl.scrollLeft, scrollY = tl.scrollTop;
   const pps = stUi.pps, L = stTimes(), total = L.total;
   const end = stTimelineEnd() + 10;
@@ -2178,13 +2247,15 @@ function stRampSpark(c, w) {
   svg.innerHTML = `<polyline points="${pts.join(" ")}" fill="none" stroke="#fcc800" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   return svg;
 }
-async function stThumb(src) {
-  if (stUi.thumbs.has(src)) return;
+function stThumb(src) {
+  const session = stSession;
+  if (!session || stUi.thumbs.has(src)) return;
   stUi.thumbs.set(src, "");
-  try {
+  session.thumbQueue = session.thumbQueue.then(async () => {
+    if (stSession !== session) return;
     const r = await rec("thumb\t" + src);
-    if (r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
-  } catch {}
+    if (stSession === session && r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
+  }).catch(() => {});
 }
 
 // every edit point (for snapping and ↑ ↓)
@@ -2610,7 +2681,7 @@ function stSetupTimelineInput() {
     const row = stRowAt(e.clientY);
     if (d.trans && st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding transitions.");
     if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
-    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(row?.dataset.layer) || null);
+    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(row?.dataset.layer) || null, d.fxCategory);
     const kind = row?.dataset.kind;
     if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
@@ -2666,8 +2737,8 @@ function stSetupTimelineInput() {
         tip.textContent = m.vol + "%";
         Object.assign(tip.style, { left: ev.clientX + 12 + "px", top: ev.clientY - 28 + "px" });
       };
-      window.addEventListener("pointermove", mv);
-      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true });
+      window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const fl = e.target.closest(".st-flag");
@@ -2675,12 +2746,12 @@ function stSetupTimelineInput() {
       e.preventDefault();
       const w = fl.dataset.flag;
       const mv = (ev) => { stUi["mark" + w] = Math.round(stSnap(stTimeAt(ev.clientX)) * 100) / 100; stDrawTimeline(); };
-      window.addEventListener("pointermove", mv);
+      window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
       window.addEventListener("pointerup", () => {
         window.removeEventListener("pointermove", mv);
         if (stUi.markA != null && stUi.markB != null && stUi.markB < stUi.markA) [stUi.markA, stUi.markB] = [stUi.markB, stUi.markA];
         stDrawTimeline(); stRenderInspector();
-      }, { once: true });
+      }, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const mk = e.target.closest(".st-marker");
@@ -2690,9 +2761,9 @@ function stSetupTimelineInput() {
       e.preventDefault();
       stPush();
       stUi.drag = { type: "marker", id: m.id, x0: e.clientX, moved: false, origT: m.t };
-      window.addEventListener("pointermove", stDragMoveFrame);
-      window.addEventListener("pointerup", stDragEnd, { once: true });
-      window.addEventListener("pointercancel", stDragCancel, { once: true });
+      window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const cut = e.target.closest(".st-cut, .st-trans");
@@ -2702,9 +2773,9 @@ function stSetupTimelineInput() {
       stPush();
       stUi.drag = { type: "roll", i, x0: e.clientX, moved: false, isCut: !!cut.dataset.cut, cx: e.clientX, cy: e.clientY,
         a: JSON.parse(JSON.stringify(st.clips[i])), b: JSON.parse(JSON.stringify(st.clips[i + 1])) };
-      window.addEventListener("pointermove", stDragMoveFrame);
-      window.addEventListener("pointerup", stDragEnd, { once: true });
-      window.addEventListener("pointercancel", stDragCancel, { once: true });
+      window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const b = e.target.closest(".st-block");
@@ -2776,9 +2847,9 @@ function stSetupTimelineInput() {
       }
     }
     e.preventDefault();
-    window.addEventListener("pointermove", stDragMoveFrame);
-    window.addEventListener("pointerup", stDragEnd, { once: true });
-      window.addEventListener("pointercancel", stDragCancel, { once: true });
+    window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
   });
   // drag the picture to reframe the main clip
   $("#stStage").addEventListener("pointerdown", (e) => {
@@ -2795,8 +2866,8 @@ function stSetupTimelineInput() {
       if (freeY > 1) kfPut(c, "panY", lt, clamp(p0.panY - (ev.clientY - p0.y) / freeY, 0, 1));
       stPlace(stUi.t);
     };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+    window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
   });
 }
 // source seconds per timeline second for a clip (1 for ramps: close enough for trimming)
@@ -3585,7 +3656,9 @@ function stBuildSpec(fileName, presetKey) {
         thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
         shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
     }),
-    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
+    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), duration: r.dur, rampIn: r.rampIn, rampOut: r.rampOut,
+      blend: r.blend, strength: r.strength, lightFlash: r.lightFlash, panX: r.panX, panY: r.panY,
+      splitAmount: r.splitAmt, splitShadows: r.splitSh, splitHighlights: r.splitHi, ...kfOut(r),
       blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
       grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
       motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
@@ -3602,20 +3675,22 @@ function stBuildSpec(fileName, presetKey) {
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
 }
-// the queue: jobs run one after another in the recorder; it keeps going if you close the dialog
+// The queue keeps running after the export dialog closes.
 const stQueue = [];
 let stQueueRunning = false;
 function stQueueAdd(fileName, presetKey) {
   const p = ST_PRESETS[presetKey];
-  const spec = stBuildSpec(fileName, presetKey);
+  const spec = structuredClone(stBuildSpec(fileName, presetKey));
   const name = spec.out.split("\\").pop();
   if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
   stQueue.push({ id: uid(), name, label: p.label + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
   stDrawQueue();
 }
+async function stExportCommand(cmd) {
+  return JSON.parse(await invoke("studio_export", { cmd }));
+}
 async function stQueueRun() {
   if (stQueueRunning) return;
-  if (!(await ensureRecorder())) return;
   stQueueRunning = true;
   try {
     for (const j of stQueue) {
@@ -3623,22 +3698,22 @@ async function stQueueRun() {
       j.status = "running";
       stDrawQueue();
       let r;
-      try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
-      if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Recorder did not start the export"; stDrawQueue(); continue; }
+      try { r = await stExportCommand("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
+      if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Studio could not start the export"; stDrawQueue(); continue; }
       const t0 = Date.now();
       let statusFailures = 0;
       for (;;) {
         await waitMs(500);
         let status;
         try {
-          status = await rec("export_status");
+          status = await stExportCommand("export_status");
           if (!status || typeof status !== "object") throw new Error("Invalid export status response");
           statusFailures = 0;
         } catch (e) {
           statusFailures++;
           if (statusFailures >= 60) {
             j.status = "failed";
-            j.error = "The recorder stopped responding while checking export progress. Check the recorder and try again.";
+            j.error = "The Studio export worker stopped responding. Retry the export.";
             console.error("Studio export status polling failed:", e);
             break;
           }
@@ -3677,7 +3752,7 @@ function stDrawQueue() {
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
         h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
-      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel") :
+      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => stExportCommand("export_cancel").catch((e) => toast(String(e))) }, "Cancel") :
       h("button", { class: "x", title: "Remove", disabled: stQueueRunning, onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
   }
   const waiting = stQueue.filter((j) => j.status === "waiting").length;
@@ -3798,8 +3873,8 @@ function stRampEditor(c) {
       stDrawTimeline();
       stPlace(stUi.t);
     };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+    window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
   });
   svg.addEventListener("dblclick", (e) => {
     stPush();
@@ -3905,10 +3980,11 @@ function kfTimes(kind, it) {
 }
 // a slider that can be keyframed: the ◆ adds / removes a key at the playhead
 function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
-  const lt = () => stItemLt(kind, it);
+  const lt = () => kind === "fxr" ? clamp(stItemLt(kind, it), 0, it.dur) : stItemLt(kind, it);
   const row = stSlider(label, min, max, step, () => kfAt(it, prop, lt()), (v) => kfPut(it, prop, lt(), v), fmt);
   const here = kfIdx(it, prop, lt()) >= 0, has = kfHas(it, prop);
   row.append(h("button", { class: "st-kf" + (here ? " on" : has ? " has" : ""), title: here ? "Remove the keyframe here" : "Add a keyframe here (animate this)",
+    "aria-label": (here ? "Remove " : "Add ") + label + " keyframe",
     onclick: () => { stPush(); kfToggle(it, prop, lt()); stChanged(true); } }, "◆"));
   return row;
 }
@@ -3933,10 +4009,11 @@ function stSyncOverlays(t, gf) {
   if (!host) return;
   const SW = $("#stStage").clientWidth, SH = $("#stStage").clientHeight;
   const ids = new Set(st.overlays.map((o) => o.id));
-  for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { el.querySelector("video")?.pause(); el.remove(); stUi.ovEls.delete(id); }
+  for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { stReleaseMedia(el.querySelector("video")); el.remove(); stUi.ovEls.delete(id); }
   for (const o of st.overlays) {
     let el = stUi.ovEls.get(o.id);
     if (!el || el.dataset.src !== o.src) {
+      stReleaseMedia(el?.querySelector("video"));
       el?.remove();
       const media = o.kind === "image" ? h("img", { src: convertFileSrc(o.src), draggable: false }) : h("video", { src: convertFileSrc(o.src), preload: "auto", playsinline: true });
       el = h("div", { class: "st-ov", "data-id": o.id }, media, h("div", { class: "st-ovborder" }), h("div", { class: "st-ovhandle" }));
@@ -4054,29 +4131,60 @@ function stOvDrag(e, id) {
     }
     stPlace(stUi.t);
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }
 
 // ---------------- waveforms ----------------
 function stPeaks(src) {
-  const hit = stUi.peaks.get(src);
-  if (hit) return hit.data || null;
-  const job = { data: null, tries: 0 };
-  stUi.peaks.set(src, job);
+  return stAudioAnalysis(stUi.peaks, "peaks", src, 60, 1200, (j) => ({
+    rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))),
+  }), () => {
+    clearTimeout(stUi.waveT);
+    stUi.waveT = setTimeout(stDrawTimeline, 150);
+  });
+}
+
+function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw) {
+  const session = stSession;
+  if (!session) return null;
+  const hit = cache.get(src);
+  if (hit) return hit.data;
+  const job = { data: null };
+  cache.set(src, job);
+  const { signal } = session.controller;
+  let tries = 0, timer = 0;
+  const cancel = () => clearTimeout(timer);
   const ask = async () => {
+    await stAnalysisStopped;
+    if (signal.aborted) return;
     try {
-      const r = await rec("peaks\t" + src);
-      if (r.ok && r.file) {
-        const j = await (await fetch(convertFileSrc(r.file))).json();
-        job.data = { rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))) };
-        clearTimeout(stUi.waveT);
-        stUi.waveT = setTimeout(stDrawTimeline, 150);
+      session.requestedAnalysis = true;
+      const request = rec(kind + "\t" + src);
+      session.analysisRequests.add(request);
+      let reply;
+      try { reply = await request; }
+      finally { session.analysisRequests.delete(request); }
+      if (signal.aborted) return;
+      if (reply.ok && reply.file) {
+        const response = await fetch(convertFileSrc(reply.file), { signal });
+        const data = await response.json();
+        if (signal.aborted) return;
+        job.data = decode(data);
+        redraw();
+      } else if (reply.pending && tries++ < retries) {
+        timer = setTimeout(ask, delay);
         return;
       }
-      if (r.pending && job.tries++ < 60) setTimeout(ask, 1200);
-    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
+    } catch {
+      if (!signal.aborted && tries++ < 5) {
+        timer = setTimeout(ask, 3000);
+        return;
+      }
+    }
+    signal.removeEventListener("abort", cancel);
   };
+  signal.addEventListener("abort", cancel, { once: true });
   ask();
   return null;
 }
@@ -4214,7 +4322,7 @@ function stFilterFor(k, c) {
 // shake / punch-in / kill flash for a clip at output time t and source time src (same formulas as the export)
 function stMotion(c, t, src) {
   const fx = c.fx || ST_FX0;
-  let z = 1, ox = 0, oy = 0, flash = 0;
+  let z = 1, ox = 0, oy = 0, flash = fx.lightFlash || 0;
   if (fx.shake > 0) {
     const A = fx.shake * 0.025;
     ox = A * (Math.sin(t * 13.1) + 0.5 * Math.sin(t * 29.7 + 1.3) + 0.25 * Math.sin(t * 51.3 + 2.1)) / 1.75;
@@ -4291,7 +4399,7 @@ function stColorPanel(c) {
 // effects come in four groups so the list stays short
 const ST_FX_GROUPS = {
   Look: [["Blur", "blur"], ["Sharpen", "sharpen"], ["Glow", "glow"], ["Vignette", "vignette"], ["Color pop", "colorPop"]],
-  Motion: [["Shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
+  Motion: [["Camera shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
   Stylize: [["RGB split", "chroma"], ["Glitch", "glitch"], ["Pixelate", "pixelate"], ["Posterize", "posterize"]],
   Retro: [["Film grain", "grain"], ["VHS / CRT", "vhs"], ["Cinema bars", "letterbox"]],
 };
@@ -4437,8 +4545,8 @@ document.addEventListener("pointerdown", (e) => {
     kfPut(ti, "y", lt0, clamp(p0.ty + (ev.clientY - p0.y) / stage.height, 0, 1));
     stPaint();
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }, true);
 
 // ---------------- AI subtitles ----------------
@@ -4644,8 +4752,8 @@ document.addEventListener("pointerdown", (e) => {
     if (Math.abs(ss.x - 0.5) < 0.012) ss.x = 0.5;
     stPaint();
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }, true);
 
 // ---------------- beat sync ----------------
@@ -4844,24 +4952,51 @@ function stAutoEditDialog() {
 }
 
 // ---------------- effect regions (A -> B) ----------------
-const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, zoom: 1, panX: 0, panY: 0,
+const ST_FXR0 = { blend: "add", strength: 1, lightFlash: 0, kf: null, kfEase: "smooth", rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, zoom: 1, panX: 0, panY: 0,
   exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FXR_PRESETS = [
-  ["Hit shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }],
-  ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }],
-  ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }],
-  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }],
-  ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }],
-  ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }],
-  ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }],
-  ["Flashbang", { exposure: 2, glow: 0.6, rampIn: 0.05, rampOut: 1.2 }],
-  ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }],
-  ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }],
-  ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }],
-  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }],
-  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }],
-  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }],
+  ["Camera shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }, "Motion"],
+  ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }, "Distortion"],
+  ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }, "Motion"],
+  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }, "Motion"],
+  ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }, "Distortion"],
+  ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }, "Color & Light"],
+  ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }, "Motion"],
+  ["Flashbang", { exposure: 2, glow: 0.6, rampIn: 0.05, rampOut: 1.2 }, "Color & Light"],
+  ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }, "Color & Light"],
+  ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }, "Color & Light"],
+  ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }, "Color & Light"],
+  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }, "Color & Light"],
+  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }, "Color & Light"],
+  ["Whip zoom", { zoom: 1.45, panX: 0.65, zoomBlur: 0.42, rampIn: 0.12, rampOut: 0.45 }, "Motion"],
+  ["Handheld drift", { shake: 0.25, zoom: 1.08, rampIn: 0.5, rampOut: 0.5 }, "Motion"],
+  ["Signal tear", { glitch: 0.65, vhs: 0.45, chroma: 0.45, rampIn: 0.04, rampOut: 0.2 }, "Distortion"],
+  ["Soft focus", { blur: 0.38, glow: 0.48, rampIn: 0.3, rampOut: 0.45 }, "Color & Light"],
+  ["Impact flash", { lightFlash: 0.7, rampIn: 0.02, rampOut: 0.35 }, "Color & Light"],
+  ["Teal shadows", { splitAmt: 0.55, splitSh: "#167e92", splitHi: "#f4b179", contrast: 1.12, vignette: 0.28 }, "Color & Light"],
+  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }, "Utility"],
 ];
+
+const ST_MY_FX_KEY = "ezgg.studio.fxPresets";
+function stReadFxPresets() {
+  try {
+    const presets = JSON.parse(localStorage.getItem(ST_MY_FX_KEY) || "[]");
+    if (!Array.isArray(presets)) return [];
+    return presets.filter((entry) => Array.isArray(entry) && typeof entry[0] === "string"
+      && entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]));
+  } catch { return []; }
+}
+function stFxPresets() {
+  return [...ST_FXR_PRESETS, ...stReadFxPresets().map(([name, settings]) => [name, settings, "My presets"])];
+}
+function stUpdateFxPreset(name, region) {
+  const presets = stReadFxPresets().filter(([saved]) => saved !== name);
+  if (region) presets.push([name, Object.fromEntries(Object.keys(ST_FXR0).map((key) => [key, region[key] ?? ST_FXR0[key]]))]);
+  try { localStorage.setItem(ST_MY_FX_KEY, JSON.stringify(presets)); }
+  catch { return toast("Studio couldn't save your presets on this device."); }
+  stRenderBin();
+  stRenderInspector();
+}
 function stSetFlag(which) {
   // a selected effect region: A / B move its start / end to the playhead
   const sel = stUi.sel?.kind === "fxr" ? stSelItem() : null;
@@ -4881,15 +5016,16 @@ function stSetFlag(which) {
 // fromClip: the clip whose panel the button was pressed in. Its zoom / colour / effects move into the region
 // (that's what "only for part of the video" means), and the rest of the clip goes back to normal.
 // an FX block from a preset, dropped at time t (2 s long, or until the end of the video)
-function stDropPreset(name, t, layer) {
+function stDropPreset(name, t, layer, category) {
   if (!st.clips.length) return toast("Add a clip first");
-  const v = name ? ST_FXR_PRESETS.find(([l]) => l === name)?.[1] : null;
+  const v = name ? stFxPresets().find(([l, , group]) => l === name && (!category || group === category))?.[1] : null;
+  if (name && !v) return toast("That preset is no longer available.");
   const total = stTotal(), a = clamp(t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 2);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   const targetLayer = layer || (!busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : 2);
   if (st.trackLocks?.["fxr:" + targetLayer]) return toast("That Effects track is locked. Unlock it before adding effects.");
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...(v || {}) };
+  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...structuredClone(v || {}) };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -4925,7 +5061,7 @@ function stAddFxRegion(preset, fromClip) {
 }
 // the clip as it should look at time t, with any effect regions on top (same maths as the export)
 function stEffClip(c, t) {
-  const rs = (st.fxr || []).filter((r) => t >= r.at && t < r.at + r.dur);
+  const rs = st.fxr.filter((r) => !r.censor && !r.viz && t >= r.at && t < r.at + r.dur);
   if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
   const e = { ...c, color: { ...c.color }, fx: { ...c.fx } };
   let zoom = 1, panX = 0, panY = 0;
@@ -4934,22 +5070,31 @@ function stEffClip(c, t) {
     if (r.rampIn > 0) k = Math.min(k, (t - r.at) / r.rampIn);
     if (r.rampOut > 0) k = Math.min(k, (r.at + r.dur - t) / r.rampOut);
     k = clamp(k, 0, 1); k = k * k * (3 - 2 * k);
-    for (const f of ST_FXKEYS) e.fx[f] = Math.min(1, (e.fx[f] || 0) + (r[f] || 0) * k);
+    const lt = t - r.at;
+    k *= clamp(kfAt(r, "strength", lt, r.strength ?? 1), 0, 1);
+    if (k <= 0) continue;
+    e.fx.lightFlash = Math.max(e.fx.lightFlash || 0, clamp(kfAt(r, "lightFlash", lt, r.lightFlash ?? 0), 0, 1) * k);
+    for (const f of ST_FXKEYS) {
+      const amount = r[f] || 0;
+      if (amount <= 0) continue;
+      const base = e.fx[f] || 0;
+      e.fx[f] = r.blend === "mix" ? base + (amount - base) * k : Math.min(1, base + amount * k);
+    }
     if (r.colorPop > 0) e.fx.popHue = r.popHue || 0;
     e.color.exposure += r.exposure * k;
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;
     e.sat *= 1 + (r.sat - 1) * k;
-    zoom *= 1 + ((r.zoom ?? 1) - 1) * k;
-    panX += (r.panX || 0) * k;
-    panY += (r.panY || 0) * k;
+    zoom *= 1 + (clamp(kfAt(r, "zoom", lt, r.zoom ?? 1), 1, 3) - 1) * k;
+    panX += clamp(kfAt(r, "panX", lt, r.panX ?? 0), -1, 1) * k;
+    panY += clamp(kfAt(r, "panY", lt, r.panY ?? 0), -1, 1) * k;
     if (r.splitAmt > 0) { e.color.splitSh = r.splitSh; e.color.splitHi = r.splitHi; e.color.splitAmt = (e.color.splitAmt || 0) * (1 - k) + r.splitAmt * k; }
   }
   return { c: e, zoom, panX: clamp(panX, -1, 1), panY: clamp(panY, -1, 1) };
 }
 // what this region does, at a glance (each one jumps to its slider)
 function stFxrSummary(r) {
-  const names = { zoom: "Zoom", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
+  const names = { zoom: "Zoom", lightFlash: "White flash", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
     letterbox: "Cinema bars", pixelate: "Pixelate", posterize: "Posterize", motionBlur: "Ghost trail", zoomBlur: "Zoom blur", glitch: "Glitch", vhs: "VHS", colorPop: "Color pop",
     exposure: "Exposure", temp: "Temp", tint: "Tint", hi: "Highlights", sh: "Shadows", vib: "Vibrance", contrast: "Contrast", sat: "Saturation", splitAmt: "Split tone" };
   const on = Object.entries(names).filter(([k]) => (k === "zoom" || k === "contrast" || k === "sat") ? (r[k] ?? 1) !== 1 : !!r[k])
@@ -4960,26 +5105,48 @@ function stFxrSummary(r) {
 function stFxrPanel(r) {
   if (r.viz) return stVizPanel(r);
   if (r.censor) return stCensorPanel(r);
-  const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
+  const S2 = (label, min, max, step, key, fmt = (v) => Math.round(v * 100)) =>
+    ["strength", "lightFlash", "zoom", "panX", "panY"].includes(key)
+      ? stKfSlider("fxr", r, key, label, min, max, step, fmt)
+      : stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt);
+  const presetName = h("input", { type: "text", maxlength: 60, placeholder: "Preset name", "aria-label": "Preset name" });
+  const saved = stReadFxPresets();
   return [
     panel("Effect region (A → B)",
       h("div", { class: "st-kv" }, h("span", {}, "A"), h("b", {}, fmtT(r.at)), h("span", {}, "B"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
       h("div", { class: "st-row" },
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start (A) at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End (B) at playhead")),
       h("p", { class: "muted small" }, "Works on whatever video is under it. Drag the purple block to move it, drag its ends, or use the buttons / I and O keys while it's selected."),
       stFxrSummary(r),
-      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { class: Object.entries(v).every(([k, x]) => r[k] === x) ? "on" : "", onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
+      S2("Strength", 0, 1, 0.01, "strength", (v) => Math.round(v * 100) + "%")),
+    panel("Presets",
+      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([name, settings]) =>
+        h("button", { onclick: () => { stPush(); Object.assign(r, ST_FXR0, settings); stChanged(true); } }, name))),
+      h("div", { class: "st-row" }, presetName,
+        h("button", { class: "btn ghost small", onclick: () => {
+          const name = presetName.value.trim();
+          if (!name) return presetName.focus();
+          if (saved.some(([label]) => label === name) && !window.confirm("Replace your saved preset?")) return;
+          stUpdateFxPreset(name, r);
+        } }, "Save preset")),
+      ...saved.map(([name, settings]) => h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(r, ST_FXR0, structuredClone(settings)); stChanged(true); } }, name),
+        h("button", { class: "btn ghost small", "aria-label": "Delete preset " + name, onclick: () => stUpdateFxPreset(name) }, "Delete")))),
+    panel("Timing and blending",
+      h("p", { class: "muted small" }, "Add builds up overlapping filter amounts. Mix moves each active filter toward this block’s setting."),
+      stSegBtns([["add", "Add"], ["mix", "Mix"]], r.blend, (v) => (r.blend = v)),
       S2("Ease in", 0, 3, 0.05, "rampIn", (v) => v.toFixed(2) + "s"),
       S2("Ease out", 0, 3, 0.05, "rampOut", (v) => v.toFixed(2) + "s")),
+    stKfPanel("fxr", r),
     panel("Zoom & position",
       S2("Zoom", 1, 3, 0.01, "zoom", (v) => v.toFixed(2) + "×"),
       S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
       S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
-    panel("Look", ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
+    panel("Look", S2("White flash", 0, 1, 0.02, "lightFlash"), ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Stylize", ...ST_FX_GROUPS.Stylize.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Retro", ...ST_FX_GROUPS.Retro.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
@@ -5010,7 +5177,7 @@ function stFxrName(r) {
   if (r.censor) return ST_CENSOR_NAMES[r.censor] || "Censor";
   const p = ST_FXR_PRESETS.find(([, v]) => Object.entries(v).every(([k, x]) => r[k] === x));
   if (p) return p[0];
-  const on = [["zoom", r.zoom > 1], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],
+  const on = [["zoom", r.zoom > 1], ["flash", r.lightFlash], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],
     ["colour", r.exposure || r.temp || r.hi || r.sh || r.contrast !== 1 || r.sat !== 1]].filter(([, v]) => v).map(([n]) => n);
   return on.length ? on.join(" + ") : "Effect region";
 }

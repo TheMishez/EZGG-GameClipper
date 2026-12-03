@@ -21,6 +21,7 @@ let devices = { outputs: [], inputs: [] };
 let monitors = [];
 let clips = [];
 let page = "recording";
+let clipsMemoryMode = false;
 let outDir = "";
 
 // ---------------- helpers ----------------
@@ -1152,9 +1153,16 @@ function go(id) {
 
 function renderPage() {
   const view = $("#view");
+  const leftStudio = typeof stSuspend === "function" && stSuspend();
   view.innerHTML = "";
+  if (page === "library" && leftStudio) {
+    clipsMemoryMode = true;
+    invoke("low_memory", { on: true }).catch(() => {});
+  } else if (page !== "library" && clipsMemoryMode) {
+    clipsMemoryMode = false;
+    if (!document.hidden) invoke("low_memory", { on: false }).catch(() => {});
+  }
   stopMeter();
-  if (typeof stStop === "function" && st) stStop();
   if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library" || page === "exports") return renderLibrary();
   if (page === "editor") return renderEditor();
@@ -1172,6 +1180,7 @@ $("#search").addEventListener("input", (e) => {
   const q = e.target.value.trim().toLowerCase();
   if (!q) return renderPage();
   const view = $("#view");
+  if (typeof stSuspend === "function") stSuspend();
   view.innerHTML = "";
   stopMeter();
   const pageEl = h("div", { class: "page" }, h("h1", {}, "Search"), h("p", { class: "sub" }, `Settings matching "${q}"`));
@@ -1604,6 +1613,10 @@ function syncCam(force) {
 for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCam(ev === "seeked"));
 video.addEventListener("timeupdate", () => syncCam(false));
 function openPlayer(c) {
+  if (clipsMemoryMode) {
+    clipsMemoryMode = false;
+    invoke("low_memory", { on: false }).catch(() => {});
+  }
   current = c;
   attachPlayerOverlay(c);
   if (c.webcam?.path) { camPip.src = convertFileSrc(c.webcam.path); camPip.classList.remove("hidden"); camPip.style.visibility = "hidden"; }
@@ -1930,20 +1943,24 @@ async function showWhatsNew(force) {
 // ---------------- light mode while minimized ----------------
 // The recorder doesn't need this window. After 5 s minimized, let go of the heavy parts (video decoders, the GPU
 // preview, the page itself) so a game gets the memory; rebuild the page when the window comes back.
-let lightTimer = 0, wentLight = false;
+let lightTimer = 0, wentLight = false, resumeStudio = false;
 function goLight() {
   if (!document.hidden) return;
   wentLight = true;
-  try { if (typeof stStop === "function" && typeof st !== "undefined" && st) stStop(); } catch {}
   try { if ($("#player") && !$("#player").classList.contains("hidden")) closePlayer(); } catch {}
   document.querySelectorAll("video, audio").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} });
-  try { if (typeof stUi !== "undefined" && stUi.glx) { stUi.glx.gl.getExtension("WEBGL_lose_context")?.loseContext(); stUi.glx = null; } } catch {}
-  try { if (typeof stUi !== "undefined") { stUi.thumbs?.clear?.(); for (const sl of (typeof stSlots === "function" ? stSlots() : [])) sl.trail = null; } } catch {}
   $("#view").innerHTML = "";
   invoke("low_memory", { on: true }).catch(() => {});  // and WebView2's own low-memory mode
 }
 document.addEventListener("visibilitychange", () => {
   clearTimeout(lightTimer);
-  if (document.hidden) lightTimer = setTimeout(goLight, 5000);
-  else if (wentLight) { wentLight = false; invoke("low_memory", { on: false }).catch(() => {}); renderPage(); }
+  if (document.hidden) {
+    resumeStudio = typeof stSuspend === "function" && stSuspend();
+    lightTimer = setTimeout(goLight, 5000);
+  } else {
+    const rebuild = wentLight || resumeStudio || (page === "editor" && !!$("#stStage") && !stSession);
+    if (wentLight && !clipsMemoryMode) invoke("low_memory", { on: false }).catch(() => {});
+    wentLight = resumeStudio = false;
+    if (rebuild) renderPage();
+  }
 });

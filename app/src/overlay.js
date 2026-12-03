@@ -63,7 +63,7 @@ function createInputOverlay(host, getTime) {
   root.append(kb, mouseEl, trail, badge);
   host.append(root);
 
-  let model = null, on = true, raf = 0;
+  let model = null, on = true, raf = 0, finishDrag = null;
   const fit = () => {
     const p = iovPos();
     // exactly in proportion to the picture (like the export), so what you size here is what you get
@@ -76,6 +76,7 @@ function createInputOverlay(host, getTime) {
   root.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
+    finishDrag?.();
     const W = host.clientWidth, H = host.clientHeight, p0 = iovPos(), x0 = e.clientX, y0 = e.clientY;
     const rw = root.offsetWidth / W, rh = root.offsetHeight / H;
     root.classList.add("drag");
@@ -83,9 +84,17 @@ function createInputOverlay(host, getTime) {
       const p = { ...p0, x: clamp(p0.x + (ev.clientX - x0) / W, 0, Math.max(0, 1 - rw)), y: clamp(p0.y - (ev.clientY - y0) / H, 0, Math.max(0, 1 - rh)) };
       S.ui.inputsPos = p; fit();
     };
-    const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); root.classList.remove("drag"); save(iovPos()); };
+    const up = finishDrag = () => {
+      removeEventListener("pointermove", mv);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      root.classList.remove("drag");
+      finishDrag = null;
+      save(iovPos());
+    };
     addEventListener("pointermove", mv);
     addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
   });
   root.addEventListener("wheel", (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -132,6 +141,7 @@ function createInputOverlay(host, getTime) {
     setData(inputs) { model = inputs && (inputs.keys?.length || inputs.mouse?.length) ? inputModel(inputs) : null; root.classList.toggle("hidden", !model || !on); },
     setVisible(v) { on = v; root.classList.toggle("hidden", !model || !on); },
     hasData: () => !!model,
+    dispose() { finishDrag?.(); cancelAnimationFrame(raf); model = null; root.remove(); },
   };
 }
 

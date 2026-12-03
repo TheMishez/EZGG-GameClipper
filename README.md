@@ -70,7 +70,7 @@ A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gam
 
 - **Tracks:** main video, two overlay tracks (picture-in-picture or facecam), two FX tracks, text, subtitles, game, mic, music and sound effects.
 - **Pro edit tools:** split, ripple trim, roll, slip, slide and blade, with snapping and undo / redo.
-- **Transitions:** cross dissolve, dip to black, flash white, zoom punch, whip pans, pushes, slides and wipes, with easing.
+- **Transitions:** cross dissolve, dip to black, flash white, amber light leak, zoom punch, whip pans, pushes, slides and wipes, with easing.
 - **Speed:** constant speed, speed ramps, slow motion for just a section, freeze frames and reverse. Slow-mo keeps its sound.
 - **Color:** exposure, contrast, temperature, highlights, shadows, split toning and ready-made looks.
 - **Effects in four groups:**
@@ -78,6 +78,9 @@ A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gam
   - Motion: shake, motion blur, zoom blur, mirror.
   - Stylize: RGB split, glitch, pixelate, posterize.
   - Retro: film grain, VHS / CRT, cinema bars.
+- **FX blocks:** click a preset in the Effects library to add it at the playhead, or drag it onto either FX track. Overlap blocks to combine looks and use **Strength** for a quick adjustment. Open **Timing and blending** for ramps and Add or Mix. Add accumulates active filter amounts. Mix moves active filters toward the block’s settings in the order the blocks were added.
+- **Keyframes and presets:** use the diamond next to strength, white flash, zoom or position to animate that value. Set values at two playhead positions, then choose Smooth or Steady in **Keyframes**. Save a block’s settings under **Presets** to reuse them from **My presets** on this device.
+- **Area effects:** use the existing rectangular or rounded blur, pixelate and blackout masks with animated position and size. General FX blocks apply to the full shot.
 - **Kill effects:** a white flash and punch-in zoom on every kill. CS2 kills are found automatically; in Valorant, Siege or any other game, press your Mark key.
 - **Text and graphics:** animated titles, kill-feed style text, end cards and a karaoke highlight.
 - **AI subtitles:** run on your PC (whisper.cpp) and show what you said, word by word.
@@ -184,6 +187,14 @@ npm install
 npm run dev        # dev window; starts the recorder automatically
 npm run build      # NSIS installer, bundles ezgg-recorder.exe
 ```
+
+Studio renders exports in a separate Windows worker at below-normal process priority. Close the export dialog to keep editing while the queue runs. Keep the app open until export finishes. Capture and export can still share GPU and memory bandwidth.
+
+Studio releases its preview when you switch to Clips or Quick Edit, or minimize the window. Reopening Studio restores the project and playhead with playback paused. Waveform and spectrum analysis resume on demand. Active exports continue in their worker.
+
+For Windows performance testing, record the same gameplay scene with Clips visible, with Studio playing, after returning to Clips, and after minimizing from Studio. Compare game frame times, recorder drops and app CPU/GPU usage. Repeat while exporting to measure GPU contention separately from idle Studio work.
+
+Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 
 Every push builds on GitHub Actions. Pushes to `main` publish a release with the installer and auto-update.
 

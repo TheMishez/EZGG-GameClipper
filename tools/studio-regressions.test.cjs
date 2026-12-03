@@ -15,7 +15,7 @@ function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
     document: { addEventListener() {} },
     $: (selector) => ({ "#stTl": timeline, "#stZoom": slider })[selector],
     clips: [],
-    fixture: { clips, markers },
+    fixture: { clips, markers, Controller: AbortController },
     S: {},
     exportsDir: () => "Exports/",
     inputsPlacement: () => ({}),
@@ -98,4 +98,203 @@ test("marker navigation uses time order and stops at the ends", () => {
   near(run("stJumpMarker(1); stUi.t"), 5);
   near(run("stJumpMarker(-1); stUi.t"), 3);
   near(run("stJumpMarker(-1); stUi.t"), 1);
+});
+
+test("old FX blocks default to full strength and camera shake affects preview motion", () => {
+  const { run } = loadStudio({ clips: [clip("a", 10)] });
+  run(`st.fxr = [{ at: 1, dur: 3, shake: 0.7 }]; stMigrate(st);
+    stPulseAt = () => ({ z: 1, ox: 0, oy: 0, flash: 0 });`);
+  const motion = run("stMotion(stEffClip(st.clips[0], 2).c, 2, 2)");
+  assert.ok(motion.z > 1);
+  assert.ok(Math.abs(motion.ox) + Math.abs(motion.oy) > 0);
+  near(run("stEffClip(st.clips[0], 4).c.fx.shake"), 0);
+  near(run("stBuildSpec('QA', 'yt1080').fxRegions[0].shake"), 0.7);
+});
+
+test("overlapping FX blend animated strength, zoom and flash using block-local time", () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`st.fxr = [
+    { at: 2, dur: 6, shake: 0.8, zoom: 2, panX: 1, lightFlash: 0.4, rampIn: 0, rampOut: 0,
+      kfEase: "linear", kf: { strength: [[0, 0], [4, 1]], zoom: [[0, 1], [4, 3]] } },
+    { at: 3, dur: 3, shake: 0.8, zoom: 2, panX: -0.5, lightFlash: 0.8, strength: 0.75, rampIn: 0, rampOut: 0 }
+  ]; stMigrate(st);`);
+  const result = run("stEffClip(st.clips[0], 4)");
+  near(result.c.fx.shake, 1);
+  near(result.c.fx.lightFlash, 0.6);
+  near(result.zoom, 1.5 * 1.75);
+  near(result.panX, 0.125);
+  near(run("stEffClip(st.clips[0], 2).zoom"), 1);
+});
+
+test("export preserves FX keyframes, unclipped envelope length, position and split tone", () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`st.fxr = [{ at: 6, dur: 4, strength: 0.7, panX: -0.3, panY: 0.2, splitAmt: 0.4,
+    splitSh: "#167e92", splitHi: "#f4b179", rampOut: 2, kfEase: "linear", kf: { lightFlash: [[0, 0], [2, 0.8]] } }];
+    stMigrate(st);`);
+  const region = run("JSON.stringify(stBuildSpec('QA', 'yt1080').fxRegions[0])");
+  const fx = JSON.parse(region);
+  assert.equal(fx.end, 8);
+  assert.equal(fx.duration, 4);
+  assert.equal(fx.rampOut, 2);
+  assert.equal(fx.strength, 0.7);
+  assert.equal(fx.panX, -0.3);
+  assert.equal(fx.panY, 0.2);
+  assert.equal(fx.splitAmount, 0.4);
+  assert.equal(fx.splitShadows, "#167e92");
+  assert.equal(fx.splitHighlights, "#f4b179");
+  assert.equal(fx.kfEase, "linear");
+  assert.deepEqual(fx.kf.lightFlash, [[0, 0], [2, 0.8]]);
+});
+
+test("saved FX presets round-trip motion keys without copying timing or aliasing other blocks", () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`localStorage = { data: new Map(), getItem(k) { return this.data.get(k); }, setItem(k, v) { this.data.set(k, v); } };
+    stRenderBin = stRenderInspector = stPush = stChanged = () => {};
+    structuredClone = (o) => JSON.parse(JSON.stringify(o));
+    stUpdateFxPreset("Custom", { at: 10, dur: 20, layer: 2, zoom: 2, kf: { zoom: [[0, 1], [1, 2]] } });
+    stDropPreset("Custom", 1, 1, "My presets");
+    stDropPreset("Custom", 4, 2, "My presets");
+    st.fxr[0].kf.zoom[0][1] = 3;`);
+  near(run("st.fxr[0].at"), 1);
+  near(run("st.fxr[0].dur"), 2);
+  near(run("st.fxr[1].layer"), 2);
+  near(run("st.fxr[1].kf.zoom[0][1]"), 1);
+  assert.equal(run("stUpdateFxPreset('Custom'); stReadFxPresets().length"), 0);
+});
+
+test("the amber light leak keeps dip audio and survives export serialization", () => {
+  const { run } = loadStudio({ clips: [clip("a", 8, { type: "dip_amber", dur: 1 }), clip("b", 8)] });
+  assert.equal(run("trName('dip_amber')"), "Amber light leak");
+  const { transition } = run("stBuildSpec('QA', 'yt1080').segments[0]");
+  assert.equal(transition.type, "dip_amber");
+  assert.equal(transition.audio, "dip");
+});
+
+test("FX mix interpolates active filters and leaves unrelated filters alone", () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`Object.assign(st.clips[0].fx, { glow: 0.9, blur: 0.4 });
+    st.fxr = [{ at: 1, dur: 4, blend: "mix", glow: 0.3, strength: 0.5 }]; stMigrate(st);`);
+  const { fx } = run("stEffClip(st.clips[0], 3).c");
+  near(fx.glow, 0.6);
+  near(fx.blur, 0.4);
+  assert.equal(run("stBuildSpec('QA', 'yt1080').fxRegions[0].blend"), "mix");
+});
+
+test("suspending Studio releases preview resources and keeps the project and export queue", async () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`
+    AbortController = fixture.Controller;
+    cancelled = [];
+    cancelAnimationFrame = (id) => cancelled.push(id);
+    clearTimeout = () => {};
+    const released = [];
+    const media = (name) => ({
+      dataset: { src: name }, pause() {}, removeAttribute(attr) { if (attr === "src") released.push(name); }, load() {},
+    });
+    const video = media("video"), audio = media("audio"), canvas = { width: 30, height: 20 };
+    const controller = new AbortController();
+    stSession = { controller, stage: { querySelectorAll: (tag) => tag === "canvas" ? [canvas] : [video] } };
+    stUi.audio.set("music", audio);
+    stUi.ovEls.set("overlay", { querySelector: () => video });
+    stUi.ov = { dispose: () => released.push("overlay") };
+    stUi.glx = { gl: { getExtension: () => ({ loseContext: () => released.push("gpu") }) } };
+    stUi.refreshFrame = 2;
+    stDragFrame = 3;
+    stUi.playing = true;
+    stUi.t = 4;
+    stQueue.push({ status: "running" });
+  `);
+  assert.equal(run("stSuspend()"), true);
+  assert.equal(run("stSuspend()"), false);
+  assert.equal(run("JSON.stringify(released)"), '["video","audio","overlay","gpu"]');
+  assert.equal(run("controller.signal.aborted && cancelled.includes(2) && cancelled.includes(3)"), true);
+  assert.equal(run("stUi.audio.size + stUi.ovEls.size + canvas.width + canvas.height"), 0);
+  assert.equal(run("stUi.playing"), false);
+  assert.equal(run("stUi.t"), 4);
+  assert.equal(run("st.clips[0].id"), "a");
+  assert.equal(run("stQueue[0].status"), "running");
+});
+
+test("analysis drains stale requests and cancels the native queue before restarting", async () => {
+  const { run } = loadStudio();
+  const flush = () => new Promise(setImmediate);
+  run(`
+    AbortController = fixture.Controller;
+    clearTimeout = () => {};
+    cancelAnimationFrame = () => {};
+    const calls = [];
+    const newSession = () => ({
+      controller: new AbortController(), stage: { querySelectorAll: () => [] }, analysisRequests: new Set(),
+    });
+    let reply;
+    rec = (cmd) => { calls.push(cmd); return new Promise((resolve) => { reply = resolve; }); };
+    invoke = (_, { cmd }) => { calls.push(cmd); return Promise.resolve(); };
+    stSession = newSession();
+    stPeaks("old.mp4");
+  `);
+  await flush();
+  run('stSuspend(); stSession = newSession(); stSpectrum("new.mp4");');
+  await flush();
+  assert.equal(run("calls.length"), 1);
+  run("reply({ pending: true });");
+  await flush();
+  assert.deepEqual(JSON.parse(run("JSON.stringify(calls)")), ["peaks\told.mp4", "cancel_analysis", "spectrum\tnew.mp4"]);
+  run("reply({ pending: false });");
+});
+
+test("leaving Studio for Clips tears down preview before clearing the editor", () => {
+  const main = readFileSync(join(__dirname, "../app/src/main.js"), "utf8");
+  const renderPage = main.slice(main.indexOf("function renderPage()"), main.indexOf("// search across every page"));
+  const calls = [];
+  vm.runInNewContext(renderPage + "\nrenderPage();", {
+    page: "library", clipsMemoryMode: false,
+    $: () => ({ set innerHTML(_) { calls.push("clear"); } }),
+    stSuspend: () => { calls.push("suspend"); return true; },
+    invoke: (command, { on }) => { calls.push([command, on]); return Promise.resolve(); },
+    stopMeter() {},
+    renderLibrary: () => calls.push("clips"),
+  });
+  assert.deepEqual(calls, ["suspend", "clear", ["low_memory", true], "clips"]);
+});
+
+test("returning to Editor restores the normal WebView memory target", () => {
+  const main = readFileSync(join(__dirname, "../app/src/main.js"), "utf8");
+  const renderPage = main.slice(main.indexOf("function renderPage()"), main.indexOf("// search across every page"));
+  const calls = [];
+  const context = {
+    page: "editor", clipsMemoryMode: true, document: { hidden: false },
+    $: () => ({ innerHTML: "" }),
+    stSuspend: () => false,
+    invoke: (command, { on }) => { calls.push([command, on]); return Promise.resolve(); },
+    stopMeter() {},
+    renderEditor: () => calls.push("editor"),
+  };
+  vm.runInNewContext(renderPage + "\nrenderPage(); renderPage();", context);
+  assert.deepEqual(calls, [["low_memory", false], "editor", "editor"]);
+  assert.equal(context.clipsMemoryMode, false);
+});
+
+test("minimizing Studio stops immediately and a quick restore rebuilds the editor once", () => {
+  const main = readFileSync(join(__dirname, "../app/src/main.js"), "utf8");
+  const lightMode = main.slice(main.indexOf("let lightTimer ="));
+  const calls = [];
+  let visibilityChange;
+  const document = {
+    hidden: true,
+    addEventListener(event, callback) { if (event === "visibilitychange") visibilityChange = callback; },
+  };
+  vm.runInNewContext(lightMode, {
+    document, page: "editor",
+    $: () => null,
+    stSuspend: () => { calls.push("suspend"); return true; },
+    renderPage: () => calls.push("rebuild"),
+    setTimeout: () => { calls.push("schedule light mode"); return 1; },
+    clearTimeout() {},
+  });
+  visibilityChange();
+  assert.deepEqual(calls, ["suspend", "schedule light mode"]);
+  document.hidden = false;
+  visibilityChange();
+  visibilityChange();
+  assert.deepEqual(calls, ["suspend", "schedule light mode", "rebuild"]);
 });

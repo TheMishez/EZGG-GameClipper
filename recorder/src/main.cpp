@@ -9,6 +9,8 @@
 #include <shellapi.h>
 #include <dbghelp.h>
 #include <sstream>
+#include <iostream>
+#include <string_view>
 #include <cmath>
 #include <filesystem>
 #include <winrt/Windows.Foundation.h>
@@ -528,7 +530,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
     Log("%s %s", ok ? "Saved" : "FAILED to save", Utf8(path).c_str());
     if (ok && !camTracks.empty()) {
       const std::wstring camPath = path.substr(0, path.size() - 4) + L"_cam.mp4";
-      if (ClipWriter::Write(camPath, camTracks, camStart)) {
+      if (ClipWriter::Write(camPath, camTracks, camStart, true)) {
         // where the facecam starts on the clip's timeline (it starts on its own keyframe)
         const size_t at = sidecar.rfind("\n}");
         const std::wstring camName = camPath.substr(camPath.find_last_of(L'\\') + 1);
@@ -1334,7 +1336,35 @@ static void OnTerminate() {
   ExitProcess(3);
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+// Studio launches this mode over private inherited streams. It starts no capture devices,
+// tray, hooks, or recorder control pipe.
+static int RunStudioExportWorker() {
+  winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  if (FAILED(MFStartup(MF_VERSION))) return 1;
+  {
+    Exporter exporter;
+    std::string command;
+    while (std::getline(std::cin, command)) {
+      std::string reply;
+      try {
+        if (command.rfind("export\t", 0) == 0) reply = exporter.Start(command.substr(7));
+        else if (command == "export_status") reply = exporter.Status();
+        else if (command == "export_cancel") {
+          exporter.Cancel();
+          reply = "{\"ok\":true}";
+        } else reply = "{\"ok\":false,\"error\":\"Unknown Studio export command\"}";
+      } catch (...) {
+        reply = "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(DescribeException())) + "\"}";
+      }
+      if (!(std::cout << reply << std::endl)) break;
+    }
+  }
+  MFShutdown();
+  return 0;
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
+  if (std::wstring_view(args) == L"--studio-export-worker") return RunStudioExportWorker();
   std::set_terminate(OnTerminate);
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\EZGGGameClipperRecorder");
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
@@ -1374,6 +1404,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0);
       return "{\"ok\":true}";
     }
+    if (cmd == "cancel_analysis") { CancelAudioAnalysis(); return "{\"ok\":true}"; }
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("spectrum\t", 0) == 0) return SpectrumRequest(Wide(cmd.substr(9)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));
