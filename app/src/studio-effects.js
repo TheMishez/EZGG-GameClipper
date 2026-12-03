@@ -12,7 +12,25 @@ const ST_FXR0 = {
   blend: "add", strength: 1, lightFlash: 0, kf: null, kfEase: "smooth",
   rampIn: 0.2, rampOut: 0.2, popHue: 0, zoom: 1, panX: 0, panY: 0, contrast: 1, sat: 1,
 };
+const ST_OVFX0 = {
+  rot: 0, spin: 0, flipH: false, flipV: false, blur: 0, bright: 1, contrast: 1, sat: 1,
+  glow: 0, glowColor: "#ffffff", shake: 0, shadowOpacity: 0, shadowBlur: 16, shadowX: 8,
+  shadowY: 8, shadowColor: "#000000", anim: "none", animDur: 0.4,
+};
+const ST_OVERLAY_ANIMATED = {
+  blur: [0, 100], bright: [0, 3], contrast: [0, 3], sat: [0, 3], glow: [0, 150], shake: [0, 1],
+};
+const ST_OVERLAY_PARAMETERS = Object.keys(ST_OVFX0);
 const ST_REGION_PARAMETERS = Object.keys(ST_FXR0).filter((key) => key !== "kf" && key !== "kfEase");
+
+function stTakeEffectParameters(item, keys) {
+  const parameters = {};
+  for (const key of keys) {
+    if (Object.hasOwn(item, key)) parameters[key] = item[key];
+    delete item[key];
+  }
+  return parameters;
+}
 
 // The order of fxr is significant. An overlapping Mix block sees the result
 // of the blocks preceding it, regardless of their timeline lane.
@@ -25,17 +43,15 @@ function stWriteProject(project) {
   }
   for (const region of snapshot.fxr ?? []) {
     if (region.censor || region.viz) continue;
-    const parameters = {};
-    for (const key of ST_REGION_PARAMETERS) {
-      if (Object.hasOwn(region, key)) parameters[key] = region[key];
-      delete region[key];
-    }
-    region.effect = { type: "adjustment", parameters };
+    region.effect = { type: "adjustment", parameters: stTakeEffectParameters(region, ST_REGION_PARAMETERS) };
     if (region.kf != null || region.kfEase != null) {
       region.effect.animation = { keys: region.kf, easing: region.kfEase };
     }
     delete region.kf;
     delete region.kfEase;
+  }
+  for (const overlay of snapshot.overlays ?? []) {
+    overlay.effect = { type: "overlay-adjustment", parameters: stTakeEffectParameters(overlay, ST_OVERLAY_PARAMETERS) };
   }
   return snapshot;
 }
@@ -46,10 +62,13 @@ function stReadProjectEffects(project) {
     throw new Error("This Studio project format isn't supported. Open it with a compatible version of EZGG.");
   }
   if (version < 5) return project;
-  const read = (effect, type) => {
+  const read = (effect, type, allowedKeys) => {
     if (effect?.type !== type || !effect.parameters ||
         typeof effect.parameters !== "object" || Array.isArray(effect.parameters)) {
       throw new Error("This project contains unsupported effect settings.");
+    }
+    if (allowedKeys && Object.keys(effect.parameters).some((key) => !allowedKeys.includes(key))) {
+      throw new Error("This project contains unsupported effect parameters.");
     }
     return effect.parameters;
   };
@@ -58,13 +77,13 @@ function stReadProjectEffects(project) {
     clips: (project.clips ?? []).map(({ effect, ...clip }) => ({
       ...clip, fx: { ...read(effect, "clip-adjustment") },
     })),
+    overlays: (project.overlays ?? []).map(({ effect, ...overlay }) => ({
+      ...overlay, ...read(effect, "overlay-adjustment", ST_OVERLAY_PARAMETERS),
+    })),
     fxr: (project.fxr ?? []).map((region) => {
       if (region.censor || region.viz) return region;
       const { effect, ...placement } = region;
-      const parameters = read(effect, "adjustment");
-      if (Object.keys(parameters).some((key) => !ST_REGION_PARAMETERS.includes(key))) {
-        throw new Error("This project contains unsupported effect parameters.");
-      }
+      const parameters = read(effect, "adjustment", ST_REGION_PARAMETERS);
       return { ...placement, ...parameters, kf: effect.animation?.keys, kfEase: effect.animation?.easing };
     }),
   };

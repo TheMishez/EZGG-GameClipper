@@ -437,3 +437,34 @@ test("opening a future project or unsupported effect preserves the active projec
   assert.match(run("messages[0]"), /format isn't supported/);
   assert.match(run("messages[1]"), /unsupported effect settings/);
 });
+
+test("webcam presets and keyframes apply to the overlay in preview and export after reopening", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", kind: "video", layer: 2,
+      at: 2, dur: 4, x: 0.8, y: 0.8, w: 0.25, opacity: 1, kfEase: "linear",
+      kf: { shake: [[0, 0], [2, 0]], blur: [[0, 0], [2, 10]], x: [[0, 0.8], [2, 0.7]] } }];
+    const cam = st.overlays[0];
+    stApplyOverlayPreset(cam, ST_OVERLAY_PRESETS.find(([name]) => name === "Camera shake")[1], 4);
+    stApplyOverlayPreset(cam, ST_OVERLAY_PRESETS.find(([name]) => name === "Monochrome")[1], 3);
+    const stored = JSON.parse(JSON.stringify(stWriteProject(st)));
+    st = stMigrate(stReadProjectEffects(stored));
+  `);
+  assert.equal(run("stored.overlays[0].effect.type"), "overlay-adjustment");
+  assert.equal(run("stored.overlays[0].effect.parameters.sat"), 0);
+  assert.equal(run("stored.overlays[0].webcamOf"), "game");
+  assert.equal(run("st.clips[0].fx.shake"), 0);
+  assert.equal(run("st.clips[0].fx.blur"), 0);
+  const preview = JSON.parse(run("JSON.stringify(stOvFxNow(st.overlays[0], 1, 1080, 480))"));
+  assert.match(preview.filter, /blur\(2\.5px\).*contrast\(1\.2\).*saturate\(0\)/);
+  const [, x, y] = preview.transform.match(/^translate\(([-\d.]+)px, ([-\d.]+)px\)/);
+  near(Number(x), 0.4 * 480 * 0.035 * (Math.sin(31) + 0.5 * Math.sin(53)));
+  near(Number(y), 0.4 * 480 * 0.035 * (Math.sin(27) + 0.5 * Math.sin(47)));
+  const overlay = JSON.parse(run("JSON.stringify(stBuildSpec('QA', 'yt1080').overlays[0])"));
+  assert.equal(overlay.sat, 0);
+  assert.equal(overlay.contrast, 1.2);
+  assert.equal(overlay.kfEase, "linear");
+  assert.deepEqual(overlay.kf.shake, [[0, 0], [2, 0.8]]);
+  assert.deepEqual(overlay.kf.blur, [[0, 0], [2, 10]]);
+  assert.deepEqual(overlay.kf.x, [[0, 0.8], [2, 0.7]]);
+});
