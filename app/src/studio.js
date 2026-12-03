@@ -3689,56 +3689,64 @@ function stQueueAdd(fileName, presetKey) {
 async function stExportCommand(cmd) {
   return JSON.parse(await invoke("studio_export", { cmd }));
 }
+function stCancelExport(job) {
+  if (job.status !== "running" || job.cancelRequest) return;
+  job.cancelRequest = job.startRequest.then(async (started) => {
+    if (!started.ok || job.status !== "running") return;
+    const reply = await stExportCommand("export_cancel");
+    if (!reply.ok) throw new Error(reply.error || "Studio could not cancel the export");
+  }).catch((error) => toast(String(error)));
+  stDrawQueue();
+}
 async function stQueueRun() {
   if (stQueueRunning) return;
   stQueueRunning = true;
+  let finished = 0, last;
   try {
     for (const j of stQueue) {
       if (j.status !== "waiting") continue;
       j.status = "running";
+      j.startRequest = stExportCommand("export\t" + JSON.stringify(j.spec))
+        .catch((error) => ({ ok: false, error: String(error) }));
       stDrawQueue();
-      let r;
-      try { r = await stExportCommand("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
-      if (!r?.ok) { j.status = "failed"; j.error = r?.error || "Studio could not start the export"; stDrawQueue(); continue; }
+      const started = await j.startRequest;
+      if (!started?.ok) {
+        j.status = "failed";
+        j.error = started?.error || "Studio could not start the export";
+      }
       const t0 = Date.now();
-      let statusFailures = 0;
-      for (;;) {
+      while (j.status === "running") {
         await waitMs(500);
         let status;
         try {
           status = await stExportCommand("export_status");
-          if (!status || typeof status !== "object") throw new Error("Invalid export status response");
-          statusFailures = 0;
-        } catch (e) {
-          statusFailures++;
-          if (statusFailures >= 60) {
-            j.status = "failed";
-            j.error = "The Studio export worker stopped responding. Retry the export.";
-            console.error("Studio export status polling failed:", e);
-            break;
-          }
-          continue;
+          if (typeof status?.running !== "boolean") throw new Error("Invalid export status response");
+        } catch (error) {
+          j.status = "failed";
+          j.error = String(error);
+          break;
         }
         j.progress = clamp(Number(status.progress) || 0, 0, 1);
         j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
         if (status.running) { stDrawQueue(); continue; }
         if (status.error) { j.status = status.error === "cancelled" ? "cancelled" : "failed"; j.error = status.error; }
-        else if (status.out) { j.status = "done"; j.out = status.out; j.renderer = status.renderer; j.stats = status.stats; }
-        else { j.status = "failed"; j.error = "The recorder ended the export without returning an output file."; }
+        else if (status.out) { j.status = "done"; j.out = status.out; j.renderer = status.renderer; j.stats = status.stats; finished++; last = j; }
+        else { j.status = "failed"; j.error = "Studio ended the export without returning an output file."; }
         break;
       }
+      // A late cancel must finish before the worker can be replaced by another job.
+      await j.cancelRequest;
+      delete j.cancelRequest;
+      delete j.startRequest;
       stDrawQueue();
     }
   } finally {
     stQueueRunning = false;
     stDrawQueue();
   }
-  const done = stQueue.filter((j) => j.status === "done").length;
-  if (done) {
-    const last = [...stQueue].reverse().find((j) => j.status === "done");
-    exportDoneToast(last?.out, (done > 1 ? `${done} videos exported` : "Export done") + (last?.renderer ? ` · ${last.renderer.split(" ·")[0]}` : ""), last?.stats);
+  if (finished) {
+    exportDoneToast(last.out, (finished > 1 ? `${finished} videos exported` : "Export done") + (last.renderer ? ` · ${last.renderer.split(" · ")[0]}` : ""), last.stats);
   }
-  stDrawQueue();
 }
 function stDrawQueue() {
   const box = $("#stQueue");
@@ -3752,7 +3760,12 @@ function stDrawQueue() {
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
         h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
-      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => stExportCommand("export_cancel").catch((e) => toast(String(e))) }, "Cancel") :
+      j.status === "running" ? h("button", { class: "btn ghost small", disabled: !!j.cancelRequest, onclick: () => stCancelExport(j) }, j.cancelRequest ? "Cancelling…" : "Cancel") :
+      j.status === "failed" ? h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", disabled: stQueueRunning, onclick: () => {
+          j.status = "waiting"; j.progress = 0; j.eta = 0; j.error = ""; stQueueRun();
+        } }, "Retry"),
+        h("button", { class: "x", title: "Remove", disabled: stQueueRunning, onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")) :
       h("button", { class: "x", title: "Remove", disabled: stQueueRunning, onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
   }
   const waiting = stQueue.filter((j) => j.status === "waiting").length;
