@@ -425,7 +425,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 6 }
+      ? { v: 7 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -503,4 +503,35 @@ test("clip zoom follows the requested source time while the preview decoder is s
     slot.map.cw;
   `);
   near(crop, 640);
+});
+
+test("webcam FX blocks stack independently and survive project save and export", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.overlays = [{ id: "facecam", webcamOf: "game", src: "cam.mp4", kind: "video", layer: 2, at: 0, dur: 8 }];
+    st.fxr = [
+      { ...ST_FXR0, at: 1, dur: 4, rampIn: 0, rampOut: 0, blur: 0.2, shake: 0.4 },
+      { ...ST_FXR0, targetOverlay: "facecam", at: 1, dur: 4, rampIn: 0, rampOut: 0, blur: 0.4, vhs: 0.6, zoom: 1.5 },
+      { ...ST_FXR0, targetOverlay: "facecam", at: 1, dur: 4, rampIn: 0, rampOut: 0, blend: "mix", blur: 1,
+        kf: { strength: [[0, 0], [2, 1]], lightFlash: [[0, 0], [2, 1]] }, kfEase: "linear" },
+    ];
+    const webcamProject = JSON.parse(JSON.stringify(stWriteProject(st)));
+    st = stMigrate(stReadProjectEffects(webcamProject));
+    const baseClip = st.clips[0];
+    const gameplay = stEffClip(baseClip, 2);
+    const webcam = stEffClip(baseClip, 2, "facecam");
+  `);
+  assert.equal(run("webcamProject.v"), 6);
+  near(run("gameplay.c.fx.blur"), 0.2);
+  near(run("gameplay.c.fx.vhs"), 0);
+  near(run("webcam.c.fx.blur"), 0.7);
+  near(run("webcam.c.fx.vhs"), 0.6);
+  near(run("webcam.c.fx.shake"), 0);
+  near(run("webcam.c.fx.lightFlash"), 0.25);
+  near(run("webcam.zoom"), 1.5);
+  near(run("stEffClip(baseClip, 5, 'facecam').zoom"), 1);
+  const spec = JSON.parse(run("JSON.stringify(stBuildSpec('QA', 'yt1080'))"));
+  assert.equal(spec.overlays[0].id, "facecam");
+  assert.deepEqual(spec.fxRegions.map((r) => r.targetOverlay), [undefined, "facecam", "facecam"]);
+  assert.deepEqual(spec.fxRegions[2].kf.strength, [[0, 0], [2, 1]]);
 });

@@ -18,6 +18,7 @@
 #include <tuple>
 #include <cmath>
 #include <sstream>
+#include <stdexcept>
 #include <winrt/Windows.Data.Json.h>
 #include "JsonUtil.h"
 #include <winrt/Windows.Foundation.Collections.h>
@@ -151,6 +152,7 @@ struct Title {
 };
 
 struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
+  std::wstring targetOverlay;
   double start = 0, end = 0, duration = 0, rampIn = 0.2, rampOut = 0.2;
   double strength = 1, lightFlash = 0;
   bool mix = false;
@@ -174,7 +176,7 @@ struct OverlayLook {
 };
 
 struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
-  std::wstring src;
+  std::wstring id, src;
   bool image = false;
   double at = 0, from = 0, dur = 0, duration = 0;  // visible length and original fade envelope
   double x = 0.8, y = 0.2, w = 0.3;  // centre (fraction of canvas) and width (fraction of canvas width)
@@ -492,6 +494,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() != JsonValueType::Object) continue;
       auto ov = JsonAsObject(v);
       Overlay x;
+      x.id = Str(ov, L"id");
       x.src = Str(ov, L"src");
       x.image = boolOf(ov, L"image");
       x.at = std::max(0.0, Num(ov, L"at", 0));
@@ -538,6 +541,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() != JsonValueType::Object) continue;
       auto r = JsonAsObject(v);
       FxRegion x;
+      x.targetOverlay = Str(r, L"targetOverlay");
       x.start = Num(r, L"start", 0);
       x.end = Num(r, L"end", 0);
       x.duration = std::max(x.end - x.start, Num(r, L"duration", 0));
@@ -2671,6 +2675,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 
   // ---- V2 / V3 overlays ----
   struct OvState {
+    std::unique_ptr<Painter> fxPainter;
+    std::vector<uint8_t> fxPrevious;
     std::unique_ptr<VSource> v;
     std::unique_ptr<AudioIn> a;
     std::vector<uint8_t> img;
@@ -2695,12 +2701,95 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (!o.ok) Log("Export: can't open overlay %s", Utf8(x.src).c_str());
     return o.ok;
   };
+  auto applyRegions = [&](const std::wstring& target, double t, const Segment& base, Segment& Gm,
+                          double& regionZoom, double& regionPanX, double& regionPanY, double& regionFlash) {
+    bool regioned = false;
+    for (const auto& r : s.fxRegions) {
+      if (r.targetOverlay != target || t < r.start || t >= r.end) continue;
+      const double lt = t - r.start;
+      double k = 1;
+      if (r.rampIn > 0) k = std::min(k, lt / r.rampIn);
+      if (r.rampOut > 0) k = std::min(k, (r.duration - lt) / r.rampOut);
+      k = std::clamp(k, 0.0, 1.0);
+      k *= k * (3 - 2 * k) * std::clamp(r.kf.At("strength", lt, r.strength), 0.0, 1.0);
+      if (k <= 0) continue;
+      regionFlash = std::max(regionFlash, std::clamp(r.kf.At("lightFlash", lt, r.lightFlash), 0.0, 1.0) * k);
+      if (!regioned) { Gm = base; regioned = true; }
+      const auto blend = [&](double& base, double amount) {
+        if (amount <= 0) return;
+        base = r.mix ? base + (amount - base) * k : std::min(1.0, base + amount * k);
+      };
+      blend(Gm.blur, r.blur);
+      blend(Gm.sharpen, r.sharpen);
+      blend(Gm.glow, r.glow);
+      blend(Gm.vignette, r.vignette);
+      blend(Gm.shake, r.shake);
+      blend(Gm.chroma, r.chroma);
+      blend(Gm.grain, r.grain);
+      blend(Gm.letterbox, r.letterbox);
+      blend(Gm.pixelate, r.pixelate);
+      blend(Gm.posterize, r.posterize);
+      blend(Gm.mblur, r.mblur);
+      blend(Gm.glitch, r.glitch);
+      blend(Gm.zblur, r.zblur);
+      blend(Gm.vhs, r.vhs);
+      if (r.pop > 0) { blend(Gm.pop, r.pop); Gm.popHue = r.popHue; }
+      Gm.exposure += r.exposure * k;
+      Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
+      Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
+      Gm.hi = std::clamp(Gm.hi + r.hi * k, -1.0, 1.0);
+      Gm.sh = std::clamp(Gm.sh + r.sh * k, -1.0, 1.0);
+      Gm.vib = std::clamp(Gm.vib + r.vib * k, -1.0, 1.0);
+      Gm.contrast *= 1 + (r.contrast - 1) * k;
+      Gm.sat *= 1 + (r.sat - 1) * k;
+      regionZoom *= 1 + (std::clamp(r.kf.At("zoom", lt, r.zoom), 1.0, 3.0) - 1) * k;
+      regionPanX += std::clamp(r.kf.At("panX", lt, r.panX), -1.0, 1.0) * k;
+      regionPanY += std::clamp(r.kf.At("panY", lt, r.panY), -1.0, 1.0) * k;
+      if (r.splitAmt > 0) {
+        for (int c = 0; c < 3; ++c) { Gm.splitSh[c] = r.splitSh[c]; Gm.splitHi[c] = r.splitHi[c]; }
+        Gm.splitAmt = Gm.splitAmt * (1 - k) + r.splitAmt * k;
+      }
+    }
+    regionPanX = std::clamp(regionPanX, -1.0, 1.0);
+    regionPanY = std::clamp(regionPanY, -1.0, 1.0);
+    return regioned;
+  };
+  const auto shakeOffsets = [](double strength, double t, double& zoom, double& x, double& y) {
+    if (strength <= 0) return;
+    const double a = strength * 0.025;
+    x = a * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;
+    y = a * (std::sin(t * 11.3 + 0.7) + 0.5 * std::sin(t * 23.9 + 2.4) + 0.25 * std::sin(t * 47.1)) / 1.75;
+    zoom *= 1 + 2.2 * a;
+  };
+  const auto baseEffects = [](Painter& p, const Segment& g, std::vector<uint8_t>& previous, const Painter::GradeLut& lut) {
+    p.FxMirror(g.mirror);
+    p.FxMotionBlur(g.mblur, previous);
+    p.ApplyLut(lut);
+    p.FxBlur(g.blur);
+    p.FxSharpen(g.sharpen);
+    p.FxGlow(g.glow);
+    p.FxChroma(g.chroma);
+    p.FxPosterize(g.posterize);
+    p.FxPixelate(g.pixelate);
+  };
+  const auto cpuLooks = [](Painter& p, const Segment& g, double t) {
+    p.FxZoomBlur(g.zblur);
+    p.FxColorPop(g.pop, g.popHue);
+    p.FxGlitch(g.glitch, int64_t(t * 60));
+    p.FxVhs(g.vhs, t);
+  };
+  const auto finishEffects = [](Painter& p, const Segment& g, double flash) {
+    p.FxVignette(g.vignette);
+    p.FxGrain(g.grain);
+    p.FxLetterbox(g.letterbox);
+    if (flash > 0) p.Grade(1, 1, 1, flash, RGB(255, 255, 255));
+  };
   auto drawOverlays = [&](double t) {
     for (size_t k = 0; k < s.overlays.size(); ++k) {
       const auto& x = s.overlays[k];
       auto& o = ovs[k];
       if (t < x.at || t >= x.at + x.dur) {
-        if (o.opened && !o.closed && t >= x.at + x.dur) { o.v.reset(); o.a.reset(); o.img.clear(); o.closed = true; }
+        if (o.opened && !o.closed && t >= x.at + x.dur) { o.v.reset(); o.a.reset(); o.img.clear(); o.fxPainter.reset(); o.fxPrevious.clear(); o.closed = true; }
         continue;
       }
       if (!openOv(k)) continue;
@@ -2741,9 +2830,44 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(o.v->w * 4); }
       else continue;
       if (pitch > 0) {
-        const double dh = dw * o.v->h / o.v->w, sh = std::min(dw, dh);
-        if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
-        else painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
+        int sw = int(o.v->w), shgt = int(o.v->h);
+        const double dh = dw * shgt / sw, sh = std::min(dw, dh);
+        double zoom = 1, panX = 0, panY = 0, flash = 0;
+        Segment effects;
+        const Segment neutral;
+        if (!x.id.empty() && applyRegions(x.id, t, neutral, effects, zoom, panX, panY, flash)) {
+          // Keep one reusable surface at source aspect, bounded by the export size.
+          if (!o.fxPainter) {
+            const double ratio = std::min({1.0, double(ow) / sw, double(oh) / shgt});
+            auto surface = std::make_unique<Painter>();
+            if (!surface->Init(std::max(2, int(sw * ratio)), std::max(2, int(shgt * ratio)), L"", 0)) {
+              if (l2) b2->Unlock2D(); else buf->Unlock();
+              throw std::runtime_error("Could not allocate a webcam effect surface");
+            }
+            o.fxPainter = std::move(surface);
+          }
+          auto& surface = *o.fxPainter;
+          double sx = 0, sy = 0;
+          shakeOffsets(effects.shake, t, zoom, sx, sy);
+          const LONG nw = std::clamp<LONG>(LONG(sw / zoom), 1, sw);
+          const LONG nh = std::clamp<LONG>(LONG(shgt / zoom), 1, shgt);
+          const LONG left = std::clamp<LONG>(LONG((sw - nw) * (1 + panX) / 2 + sx * sw), 0, sw - nw);
+          const LONG top = std::clamp<LONG>(LONG((shgt - nh) * (1 + panY) / 2 + sy * shgt), 0, shgt - nh);
+          surface.Draw(scan0, pitch, {left, top, left + nw, top + nh});
+          if (effects.mblur <= 0) o.fxPrevious.clear();
+          baseEffects(surface, effects, o.fxPrevious, Painter::MakeLut(effects));
+          cpuLooks(surface, effects, t);
+          finishEffects(surface, effects, flash);
+          GdiFlush();
+          scan0 = surface.bits;
+          sw = surface.ow;
+          shgt = surface.oh;
+          pitch = LONG(sw * 4);
+        } else {
+          o.fxPrevious.clear();
+        }
+        if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
+        else painter.Overlay(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
       }
       if (l2) b2->Unlock2D(); else buf->Unlock();
     }
@@ -3010,58 +3134,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         if (nlocked) { if (nl2) nb2->Unlock2D(); else nbuf->Unlock(); }
       }
     }
-    // effect regions (A -> B) on top of the clip's own settings, eased in / out
     Segment Gm;
-    bool regioned = false;
     double regionZoom = 1, regionPanX = 0, regionPanY = 0, regionFlash = 0;
-    for (const auto& r : s.fxRegions) {
-      if (t < r.start || t >= r.end) continue;
-      const double lt = t - r.start;
-      double k = 1;
-      if (r.rampIn > 0) k = std::min(k, lt / r.rampIn);
-      if (r.rampOut > 0) k = std::min(k, (r.duration - lt) / r.rampOut);
-      k = std::clamp(k, 0.0, 1.0);
-      k *= k * (3 - 2 * k) * std::clamp(r.kf.At("strength", lt, r.strength), 0.0, 1.0);
-      if (k <= 0) continue;
-      regionFlash = std::max(regionFlash, std::clamp(r.kf.At("lightFlash", lt, r.lightFlash), 0.0, 1.0) * k);
-      if (!regioned) { Gm = *T.g; regioned = true; }
-      const auto blend = [&](double& base, double amount) {
-        if (amount <= 0) return;
-        base = r.mix ? base + (amount - base) * k : std::min(1.0, base + amount * k);
-      };
-      blend(Gm.blur, r.blur);
-      blend(Gm.sharpen, r.sharpen);
-      blend(Gm.glow, r.glow);
-      blend(Gm.vignette, r.vignette);
-      blend(Gm.shake, r.shake);
-      blend(Gm.chroma, r.chroma);
-      blend(Gm.grain, r.grain);
-      blend(Gm.letterbox, r.letterbox);
-      blend(Gm.pixelate, r.pixelate);
-      blend(Gm.posterize, r.posterize);
-      blend(Gm.mblur, r.mblur);
-      blend(Gm.glitch, r.glitch);
-      blend(Gm.zblur, r.zblur);
-      blend(Gm.vhs, r.vhs);
-      if (r.pop > 0) { blend(Gm.pop, r.pop); Gm.popHue = r.popHue; }
-      Gm.exposure += r.exposure * k;
-      Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
-      Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
-      Gm.hi = std::clamp(Gm.hi + r.hi * k, -1.0, 1.0);
-      Gm.sh = std::clamp(Gm.sh + r.sh * k, -1.0, 1.0);
-      Gm.vib = std::clamp(Gm.vib + r.vib * k, -1.0, 1.0);
-      Gm.contrast *= 1 + (r.contrast - 1) * k;
-      Gm.sat *= 1 + (r.sat - 1) * k;
-      regionZoom *= 1 + (std::clamp(r.kf.At("zoom", lt, r.zoom), 1.0, 3.0) - 1) * k;
-      regionPanX += std::clamp(r.kf.At("panX", lt, r.panX), -1.0, 1.0) * k;
-      regionPanY += std::clamp(r.kf.At("panY", lt, r.panY), -1.0, 1.0) * k;
-      if (r.splitAmt > 0) {
-        for (int c = 0; c < 3; ++c) { Gm.splitSh[c] = r.splitSh[c]; Gm.splitHi[c] = r.splitHi[c]; }
-        Gm.splitAmt = Gm.splitAmt * (1 - k) + r.splitAmt * k;
-      }
-    }
-    regionPanX = std::clamp(regionPanX, -1.0, 1.0);
-    regionPanY = std::clamp(regionPanY, -1.0, 1.0);
+    const bool regioned = applyRegions({}, t, *T.g, Gm, regionZoom, regionPanX, regionPanY, regionFlash);
     // camera shake / kill punch-in: move and tighten the crop for this frame
     RECT crop = T.crop;
     if (!T.g->kf.Empty()) {  // animated zoom / pan: the crop follows the keyframes at this source time
@@ -3073,12 +3148,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
     const Segment& G = regioned ? Gm : *T.g;
     double zx = regionZoom, ox = 0, oy = 0, flash = regionFlash;
-    if (G.shake > 0) {
-      const double A = G.shake * 0.025;
-      ox = A * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;
-      oy = A * (std::sin(t * 11.3 + 0.7) + 0.5 * std::sin(t * 23.9 + 2.4) + 0.25 * std::sin(t * 47.1)) / 1.75;
-      zx *= 1 + 2.2 * A;
-    }
+    shakeOffsets(G.shake, t, zx, ox, oy);
     for (double k : G.kills) {
       const double dk = srcOut - k;
       if (dk < 0 || dk > 0.4) continue;
@@ -3125,16 +3195,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
     }
     if (!cached) { if (locked2d) b2->Unlock2D(); else buf->Unlock(); }
-    painter.FxMirror(G.mirror);
-    painter.FxMotionBlur(G.mblur, T.mbPrev);
-    if (regioned) painter.ApplyLut(Painter::MakeLut(G));
-    else painter.ApplyLut(T.lut);
-    painter.FxBlur(G.blur);
-    painter.FxSharpen(G.sharpen);
-    painter.FxGlow(G.glow);
-    painter.FxChroma(G.chroma);
-    painter.FxPosterize(G.posterize);
-    painter.FxPixelate(G.pixelate);
+    if (regioned) baseEffects(painter, G, T.mbPrev, Painter::MakeLut(G));
+    else baseEffects(painter, G, T.mbPrev, T.lut);
     bool gpuDone = false;
     if (useGpu && (G.zblur > 0 || G.pop > 0 || G.glitch > 0 || G.vhs > 0)) {
       std::vector<GpuFx::Pass> passes;
@@ -3150,23 +3212,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (G.vhs > 0) { GpuFx::Pass q; q.kind = GpuFx::Vhs; q.amt = float(G.vhs); q.t = float(t); passes.push_back(q); }
       GdiFlush();
       gpuDone = gpu.Run(painter.bits, passes);
-      if (!gpuDone) {  // the GPU gave up mid-export: finish on the CPU
-        useGpu = false;
-        Log("export: %s, continuing on the CPU", gpu.error().c_str());
-        std::lock_guard lk(g_rendM);
-        g_renderer = "CPU (GPU stopped: " + gpu.error() + ")";
-      }
-    }
-    if (!gpuDone) {
-      painter.FxZoomBlur(G.zblur);
-      painter.FxColorPop(G.pop, G.popHue);
-      painter.FxGlitch(G.glitch, int64_t(t * 60));
-      painter.FxVhs(G.vhs, t);
-    }
-    painter.FxVignette(G.vignette);
-    painter.FxGrain(G.grain);
-    painter.FxLetterbox(G.letterbox);
-    if (flash > 0) painter.Grade(1, 1, 1, flash, RGB(255, 255, 255));
+      if (!gpuDone) cpuLooks(painter, G, t);
+    finishEffects(painter, G, flash);
     double fa = 0;
     if (G.fadeIn > 0 && lt < G.fadeIn) fa = std::max(fa, 1 - lt / G.fadeIn);
     if (G.fadeOut > 0 && lt > T.dur - G.fadeOut) fa = std::max(fa, (lt - (T.dur - G.fadeOut)) / G.fadeOut);

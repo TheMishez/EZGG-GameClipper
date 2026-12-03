@@ -196,7 +196,9 @@ For Windows performance testing, record the same gameplay scene with Clips visib
 
 Select your webcam on V2 or V3 to open **Webcam effects**. Presets such as Monochrome, Soft focus, Neon edge, Camera shake, and Pop in apply to that overlay. Use the diamond next to shake, brightness, contrast, saturation, blur, or glow to animate the setting during the overlay.
 
-Studio saves projects in format version 5. Clip, overlay, and FX-region adjustments have named types and parameter objects. Region keyframe times are in seconds relative to the start of the region, and overlapping adjustments apply in project order. Existing projects load with their saved settings and use version 5 on the next save. Use a version 5-compatible build to reopen those saves.
+Select a purple FX block and use **Apply to** to target Gameplay, a webcam, or another video overlay. You can also select the webcam and use **Add webcam FX block**. Webcam blocks use the same presets, stack order, keyframes, and Add/Mix settings as gameplay blocks. Their timing is set on the project timeline. Censor boxes and sound visualizers are separate tools.
+
+Studio saves projects with targeted FX blocks in format version 6. Projects without targeted blocks still save in version 5. Existing projects open with their saved settings.
 
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 
