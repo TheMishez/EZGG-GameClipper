@@ -1,5 +1,5 @@
 // Studio's editable effect settings and project file format.
-const ST_PROJECT_VERSION = 5;
+const ST_PROJECT_VERSION = 6;
 const ST_FXKEYS = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize", "motionBlur", "zoomBlur", "glitch", "vhs", "colorPop"];
 const ST_FILTER_DEFAULTS = Object.fromEntries(ST_FXKEYS.map((key) => [key, 0]));
 const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
@@ -36,7 +36,7 @@ function stTakeEffectParameters(item, keys) {
 // of the blocks preceding it, regardless of their timeline lane.
 function stWriteProject(project) {
   const snapshot = JSON.parse(JSON.stringify(project));
-  snapshot.v = ST_PROJECT_VERSION;
+  snapshot.v = snapshot.fxr?.some((region) => region.targetOverlay) ? ST_PROJECT_VERSION : 5;
   for (const clip of snapshot.clips) {
     clip.effect = { type: "clip-adjustment", parameters: clip.fx ?? {} };
     delete clip.fx;
@@ -101,6 +101,7 @@ function stExportFxRegion(region, total, keyframes) {
     popHue: r.popHue ?? 0, exposure: r.exposure, temp: r.temp, tint: r.tint,
     highlights: r.hi, shadows: r.sh, vibrance: r.vib, contrast: r.contrast, saturation: r.sat,
     splitAmount: r.splitAmt, splitShadows: r.splitSh, splitHighlights: r.splitHi,
+    ...(r.targetOverlay ? { targetOverlay: r.targetOverlay } : {}),
     ...keyframes,
   };
 }

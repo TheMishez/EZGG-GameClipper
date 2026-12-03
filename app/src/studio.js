@@ -1078,9 +1078,11 @@ function stLayout() {
 function stFrame(slot, c, srcT, mo) {
   const stage = $("#stStage"), v = slot.v, box = slot.box;
   const W = v.videoWidth || 1920, H = v.videoHeight || 1080, ar = stCanvasAr();
+  const fill = slot.overlay ? "fit" : st.fill;
+  const element = (name) => slot.elements ? slot.elements[name] : $("#st" + name + slot.k);
   let cw = W, ch = H;
-  const band = st.fill === "camtop" ? (st.camBand ?? 0.32) : 0;
-  if (st.fill === "crop" || band) { const a2 = ar / (1 - band); if (W / H > a2) cw = H * a2; else ch = W / a2; }
+  const band = fill === "camtop" ? (st.camBand ?? 0.32) : 0;
+  if (fill === "crop" || band) { const a2 = ar / (1 - band); if (W / H > a2) cw = H * a2; else ch = W / a2; }
   const zm = kfAt(c, "zoom", srcT);
   cw /= zm; ch /= zm;
   let cx = (W - cw) * kfAt(c, "panX", srcT), cy = (H - ch) * kfAt(c, "panY", srcT);
@@ -1089,10 +1091,10 @@ function stFrame(slot, c, srcT, mo) {
     cx = clamp(cx + ((cw - nw) / 2) * (1 + (mo.px || 0)) + mo.ox * cw, 0, W - nw); cy = clamp(cy + ((ch - nh) / 2) * (1 + (mo.py || 0)) + mo.oy * ch, 0, H - nh);
     cw = nw; ch = nh;
   }
-  const SW = stage.clientWidth, SH = stage.clientHeight;
+  const SW = slot.overlay?.width ?? stage.clientWidth, SH = slot.overlay?.height ?? stage.clientHeight;
   let dx = 0, dy = 0, dw = SW, dh = SH;
-  const zc = $("#stSplit" + slot.k);
-  if (st.fill === "split") {
+  const zc = element("Split");
+  if (fill === "split") {
     // whole picture on top, zoom on the crosshair underneath (same as the export)
     const topH = Math.min(SH / 2, (SW * ch) / cw);
     dw = SW; dh = topH;
@@ -1105,9 +1107,9 @@ function stFrame(slot, c, srcT, mo) {
     zc.classList.toggle("hidden", box.classList.contains("hidden"));
     if (v.readyState >= 2) try { zc.getContext("2d").drawImage(v, zl, zt, zw, zh, 0, 0, zc.width, zc.height); } catch {}
   } else {
-    zc.classList.add("hidden");
+    zc?.classList.add("hidden");
     if (band) { dy = SH * band; dh = SH - dy; }  // game below the face cam
-    else if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
+    else if (!slot.overlay && fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
   }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
@@ -1115,13 +1117,13 @@ function stFrame(slot, c, srcT, mo) {
   Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
   // film grain / cinema bars / pixelate (overlays inside the clip box)
   const fxo = c.fx || {};
-  const gr = $("#stGrain" + slot.k);
+  const gr = element("Grain");
   gr.style.opacity = (fxo.grain || 0) * 0.45;
   if (fxo.grain > 0) gr.style.backgroundPosition = `${(Math.random() * 128) | 0}px ${(Math.random() * 128) | 0}px`;
   const lb = (fxo.letterbox || 0) * 12.5;
-  $("#stBarT" + slot.k).style.height = $("#stBarB" + slot.k).style.height = lb + "%";
-  const px = $("#stPix" + slot.k);
-  if (fxo.pixelate > 0 && v.readyState >= 2) {
+  element("BarT").style.height = element("BarB").style.height = lb + "%";
+  const px = element("Pix");
+  if (!slot.overlay && fxo.pixelate > 0 && v.readyState >= 2) {
     const blk = Math.max(2, (fxo.pixelate * SH) / 30), bw = Math.max(1, Math.round(dw / blk)), bh = Math.max(1, Math.round(dh / blk));
     if (px.width !== bw || px.height !== bh) { px.width = bw; px.height = bh; }
     try { px.getContext("2d").drawImage(v, cx, cy, cw, ch, 0, 0, bw, bh); } catch {}
@@ -1129,7 +1131,7 @@ function stFrame(slot, c, srcT, mo) {
     px.classList.remove("hidden");
   } else px.classList.add("hidden");
   stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh);
-  const vig = $("#stVig" + slot.k), va = c.fx?.vignette || 0;
+  const vig = element("Vig"), va = c.fx?.vignette || 0;
   vig.style.background = va > 0 ? `radial-gradient(ellipse at center, transparent ${Math.round(45 - va * 10)}%, rgba(0,0,0,${(va * 0.9).toFixed(2)}) 105%)` : "none";
 }
 // ---- WebGL versions of colour pop / glitch / VHS for the preview (same maths as the export shaders) ----
@@ -1248,10 +1250,10 @@ function stGlitchPlan(amt, t, W, H) {
 }
 // effects the browser can't do with CSS: drawn on a small canvas over the video (same looks as the export)
 function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
-  const f = c.fx || {}, v = slot.v, cv = $("#stFxc" + slot.k);
+  const f = c.fx || {}, v = slot.v, cv = slot.elements?.Fxc ?? $("#stFxc" + slot.k);
   if (stUi.fast && stUi.playing) { cv.classList.add("hidden"); slot.trail = null; return; }
   const mir = f.mirror && f.mirror !== "none" ? f.mirror : "";
-  const on = mir || f.motionBlur > 0 || f.zoomBlur > 0 || f.glitch > 0 || f.vhs > 0 || f.colorPop > 0;
+  const on = mir || f.motionBlur > 0 || f.zoomBlur > 0 || f.glitch > 0 || f.vhs > 0 || f.colorPop > 0 || (slot.overlay && f.pixelate > 0);
   if (!on || stUi.bypass) { cv.classList.add("hidden"); slot.trail = null; return; }
   if (v.readyState < 2 || v.seeking) {  // mid-seek: keep the last picture, redraw once the frame is there
     if (!slot.fxWait) { slot.fxWait = true; v.addEventListener("seeked", () => { slot.fxWait = false; if (!stUi.playing) stPlace(stUi.t); }, { once: true }); }
@@ -1274,6 +1276,16 @@ function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
   tc.restore();
   ctx.globalAlpha = 1;
   ctx.drawImage(slot.trail, 0, 0);
+  if (slot.overlay && f.pixelate > 0) {
+    const pixel = slot.elements.Pix;
+    const block = Math.max(2, f.pixelate * H / 30);
+    pixel.width = Math.max(1, Math.round(W / block));
+    pixel.height = Math.max(1, Math.round(H / block));
+    pixel.getContext("2d").drawImage(cv, 0, 0, pixel.width, pixel.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(pixel, 0, 0, W, H);
+    ctx.imageSmoothingEnabled = true;
+  }
   // 2) zoom blur: the picture stacked on itself, a little bigger each time
   if (f.zoomBlur > 0) {
     const st2 = f.zoomBlur * 0.035;
@@ -2162,7 +2174,7 @@ function stDrawTimeline() {
   // FX 2 / FX 1: effect regions (A -> B). Both layers add up; FX 2 sits on top of FX 1.
   for (const layer of [2, 1]) {
     const row = track("fxr", `FX ${layer}  Effects`, st.fxr.filter((r) => (r.layer || 1) === layer).map((r) => {
-      const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + stFxrName(r))));
+      const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + (r.targetOverlay ? (st.overlays.find((o) => o.id === r.targetOverlay)?.name || "Overlay") + " · " : "") + stFxrName(r))));
       b.append(h("i", { class: "st-fadein", style: `width:${r.rampIn * pps}px` }), h("i", { class: "st-fadeout", style: `width:${r.rampOut * pps}px` }));
       return b;
     }), null, "fx" + layer, "fxr:" + layer);
@@ -3409,7 +3421,7 @@ function stMakeTemplate(parts) {
   if (outroLen) t.outro = structuredClone(st.clips[n - 1]);
   if (parts.titles) t.titles = st.titles.map(pin);
   if (parts.overlays) t.overlays = st.overlays.filter((o) => !o.webcamOf).map(pin);
-  if (parts.fx) t.fxr = st.fxr.filter((r) => !r.censor).map(pin);  // blur boxes belong to one video
+  if (parts.fx) t.fxr = st.fxr.filter((r) => !r.censor && !r.targetOverlay).map(pin);  // clip-specific regions stay with the project
   if (parts.music) t.music = st.music.map(pin);
   if (parts.subs) t.subStyle = structuredClone(st.subStyle);
   if (parts.look) { const c = st.clips[introLen ? 1 : 0]; t.look = structuredClone(Object.fromEntries(ST_LOOK_KEYS.map((k) => [k, c[k]]))); }
@@ -3661,7 +3673,7 @@ function stBuildSpec(fileName, presetKey) {
     }),
     fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total)
       .map((r) => stExportFxRegion(r, total, kfOut(r))),
-    overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
+    overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ id: o.id, src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
@@ -4018,6 +4030,40 @@ function stKfPanel(kind, it) {
 }
 
 // ---------------- overlays in the preview ----------------
+function stWebcamRegionFrame(el, video, overlay, t, width, height) {
+  let slot = el.fxSlot;
+  if (!slot) {
+    const k = uid();
+    const elements = {
+      Fxc: h("canvas", { class: "st-fxc hidden" }), Pix: h("canvas", { class: "st-pix hidden" }),
+      Grain: h("div", { class: "st-grain" }), Vig: h("div", { class: "st-vig" }),
+      BarT: h("div", { class: "st-bar t" }), BarB: h("div", { class: "st-bar b" }),
+    };
+    const flash = h("div", { class: "st-fade" });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "0");
+    svg.setAttribute("height", "0");
+    svg.style.position = "absolute";
+    const filter = document.createElementNS(svg.namespaceURI, "filter");
+    filter.id = "stF" + k;
+    filter.setAttribute("color-interpolation-filters", "sRGB");
+    svg.append(filter);
+    const box = h("div", { class: "st-clipbox" }, video, ...Object.values(elements), flash, svg);
+    el.prepend(box);
+    slot = el.fxSlot = { k, v: video, box, elements, flash, overlay: {} };
+  }
+  const base = stClipDefaults({ in: 0, zoom: 1, panX: 0.5, panY: 0.5, bright: 1, contrast: 1, sat: 1 });
+  const effect = stEffClip(base, t, overlay.id);
+  const motion = stMotion(effect.c, t, 0, true);
+  motion.z *= effect.zoom;
+  motion.px = effect.panX;
+  motion.py = effect.panY;
+  slot.overlay.width = width;
+  slot.overlay.height = height;
+  stFrame(slot, effect.c, 0, motion);
+  slot.flash.style.cssText = `background:#fff;opacity:${motion.flash}`;
+}
+
 function stSyncOverlays(t, gf) {
   const host = $("#stOvs");
   if (!host) return;
@@ -4040,7 +4086,7 @@ function stSyncOverlays(t, gf) {
     el.classList.toggle("hidden", !on);
     el.classList.toggle("sel", stUi.sel?.kind === "ov" && stUi.sel.id === o.id);
     const v = el.querySelector("video");
-    if (!on) { if (v && !v.paused) v.pause(); continue; }
+    if (!on) { if (v && !v.paused) v.pause(); if (el.fxSlot) el.fxSlot.trail = null; continue; }
     let fade = 1;
     if (o.fadeIn > 0 && lt < o.fadeIn) fade = Math.min(fade, lt / o.fadeIn);
     if (o.fadeOut > 0 && o.dur - lt < o.fadeOut) fade = Math.min(fade, (o.dur - lt) / o.fadeOut);
@@ -4050,6 +4096,16 @@ function stSyncOverlays(t, gf) {
       opacity: clamp(kfAt(o, "opacity", lt) * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
     Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
     if (v) {
+      if (st.fxr.some((r) => r.targetOverlay === o.id && t >= r.at && t < r.at + r.dur)) {
+        stWebcamRegionFrame(el, v, o, t, w, hh);
+      } else if (el.fxSlot) {
+        const { box, elements } = el.fxSlot;
+        el.prepend(v);
+        v.removeAttribute("style");
+        box.remove();
+        for (const cv of [elements.Fxc, elements.Pix]) cv.width = cv.height = 0;
+        el.fxSlot = null;
+      }
       const want = o.from + lt, fwd = stUi.playing && stUi.rate > 0;
       // Keep picture-in-picture video aligned without repeatedly restarting an in-flight seek.
       if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
@@ -4118,7 +4174,9 @@ function stOvFxPanels(o) {
           stApplyOverlayPreset(o, settings, stUi.t);
           stChanged(true);
         } }, label))),
-      stKfSlider("ov", o, "shake", "Shake", 0, 1, 0.01, percent)),
+      stKfSlider("ov", o, "shake", "Shake", 0, 1, 0.01, percent),
+      o.kind !== "image" ? h("button", { class: "btn ghost small", onclick: () => stAddFxRegion(null, null, o) },
+        o.webcamOf ? "Add webcam FX block" : "Add overlay FX block") : null),
     panel("Rotate & flip",
       stKfSlider("ov", o, "rot", "Rotation", -180, 180, 1, (v) => Math.round(v) + "°"),
       h("div", { class: "st-row" },
@@ -4359,7 +4417,7 @@ function stFilterFor(k, c) {
   return `url(#stF${k})`;
 }
 // shake / punch-in / kill flash for a clip at output time t and source time src (same formulas as the export)
-function stMotion(c, t, src) {
+function stMotion(c, t, src, overlay = false) {
   const fx = c.fx || ST_FX0;
   let z = 1, ox = 0, oy = 0, flash = fx.lightFlash || 0;
   if (fx.shake > 0) {
@@ -4368,6 +4426,7 @@ function stMotion(c, t, src) {
     oy = A * (Math.sin(t * 11.3 + 0.7) + 0.5 * Math.sin(t * 23.9 + 2.4) + 0.25 * Math.sin(t * 47.1)) / 1.75;
     z *= 1 + 2.2 * A;
   }
+  if (overlay) return { z, ox, oy, flash };
   for (const k of stKills(c)) {
     const dk = src - k;
     if (dk < 0 || dk > 0.4) continue;
@@ -5067,11 +5126,17 @@ function stDropPreset(name, t, layer, category) {
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
 }
-function stAddFxRegion(preset, fromClip) {
+function stAddFxRegion(preset, fromClip, overlay) {
   let a = stUi.markA, b = stUi.markB;
   if (a == null || b == null || b - a < 0.1) {
-    if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
+    if (overlay) { a = clamp(stUi.t, overlay.at, Math.max(overlay.at, overlay.at + overlay.dur - 0.1)); b = Math.min(a + 3, overlay.at + overlay.dur); }
+    else if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
     else return toast("Set A and B first: move the playhead to the start and press ⚑ Set A (or I), then to the end and press ⚑ Set B (or O).", 5000);
+  }
+  if (overlay) {
+    a = Math.max(a, overlay.at);
+    b = Math.min(b, overlay.at + overlay.dur);
+    if (b - a <= 0.02) return toast("Place the FX block within the overlay on the timeline.");
   }
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   const layer = !busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
@@ -5088,7 +5153,7 @@ function stAddFxRegion(preset, fromClip) {
     if (fx.colorPop) fx.popHue = f.popHue;
     Object.assign(moved, fx);
   }
-  const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved };
+  const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved, ...(overlay ? { targetOverlay: overlay.id } : {}) };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
   stUi.sel = { kind: "fxr", id: r.id };
@@ -5101,8 +5166,8 @@ function stRegionValue(region, key, localTime) {
   const [min, max] = ST_REGION_ANIMATED[key];
   return clamp(kfAt(region, key, localTime, region[key] ?? ST_FXR0[key]), min, max);
 }
-function stEffClip(c, t) {
-  const rs = st.fxr.filter((r) => !r.censor && !r.viz && t >= r.at && t < r.at + r.dur);
+function stEffClip(c, t, targetOverlay = "") {
+  const rs = st.fxr.filter((r) => !r.censor && !r.viz && (r.targetOverlay || "") === targetOverlay && t >= r.at && t < r.at + r.dur);
   if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
   const e = { ...c, color: { ...c.color }, fx: { ...c.fx } };
   let zoom = 1, panX = 0, panY = 0;
@@ -5154,6 +5219,15 @@ function stFxrPanel(r) {
   const saved = stReadFxPresets();
   return [
     panel("Effect region (A → B)",
+      h("label", { class: "st-row" }, "Apply to",
+        h("select", { "aria-label": "Effect target", onchange: (e) => {
+          stPush(); r.targetOverlay = e.target.value || undefined; stChanged(true);
+        } },
+        h("option", { value: "", selected: !r.targetOverlay }, "Gameplay"),
+        ...st.overlays.filter((o) => o.kind !== "image").map((o) =>
+          h("option", { value: o.id, selected: r.targetOverlay === o.id }, o.name || (o.webcamOf ? "Webcam" : "Video overlay"))),
+        r.targetOverlay && !st.overlays.some((o) => o.id === r.targetOverlay)
+          ? h("option", { value: r.targetOverlay, selected: true }, "Missing video overlay") : null)),
       h("div", { class: "st-kv" }, h("span", {}, "A"), h("b", {}, fmtT(r.at)), h("span", {}, "B"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
         ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
@@ -5187,7 +5261,7 @@ function stFxrPanel(r) {
       S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
       S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
-    panel("Look", S2("White flash", 0, 1, 0.02, "lightFlash"), ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
+    panel("Look", S2("White flash", 0, 1, 0.02, "lightFlash"), ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), r.targetOverlay ? null : stCensorBtns(null, r)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Stylize", ...ST_FX_GROUPS.Stylize.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Retro", ...ST_FX_GROUPS.Retro.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
