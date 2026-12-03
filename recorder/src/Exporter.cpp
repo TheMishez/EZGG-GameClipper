@@ -3,6 +3,7 @@
 #include "Denoise.h"
 #include "Exporter.h"
 #include "Mp4Timing.h"
+#include "StudioTiming.h"
 
 #include <propvarutil.h>
 #include <algorithm>
@@ -65,25 +66,7 @@ std::string DescribeException() {
 
 namespace {
 
-// keyframes: per property, [time, value] pairs (time = seconds from the item's start, clips: source seconds)
-struct Kf {
-  std::map<std::string, std::vector<std::pair<double, double>>> k;
-  bool linear = false;
-  bool Empty() const { return k.empty(); }
-  bool Has(const char* p) const { auto it = k.find(p); return it != k.end() && !it->second.empty(); }
-  double At(const char* p, double t, double def) const {
-    auto it = k.find(p);
-    if (it == k.end() || it->second.empty()) return def;
-    const auto& v = it->second;
-    if (t <= v.front().first) return v.front().second;
-    if (t >= v.back().first) return v.back().second;
-    size_t i = 1;
-    while (v[i].first < t) ++i;
-    double q = (t - v[i - 1].first) / std::max(1e-6, v[i].first - v[i - 1].first);
-    if (!linear) q = q < 0.5 ? 4 * q * q * q : 1 - std::pow(-2 * q + 2, 3) / 2;  // same ease as the Studio
-    return v[i - 1].second + (v[i].second - v[i - 1].second) * q;
-  }
-};
+using studio::Kf;
 
 Kf ParseKf(const winrt::Windows::Data::Json::JsonObject& o) {
   using namespace winrt::Windows::Data::Json;
@@ -193,7 +176,7 @@ struct OverlayLook {
 struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   std::wstring src;
   bool image = false;
-  double at = 0, from = 0, dur = 0;
+  double at = 0, from = 0, dur = 0, duration = 0;  // visible length and original fade envelope
   double x = 0.8, y = 0.2, w = 0.3;  // centre (fraction of canvas) and width (fraction of canvas width)
   double opacity = 1, radius = 0, borderW = 0;  // radius / border as fraction of the overlay's short side
   COLORREF border = RGB(255, 255, 255);
@@ -208,6 +191,12 @@ struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   std::string anim = "none";  // entrance: none | pop | slide | spin
   double animDur = 0.4;
   Kf kf;  // overlay-local seconds
+  double FadeAt(double lt) const {
+    return studio::OverlayFade(lt, duration, fadeIn, fadeOut);
+  }
+  double OpacityAt(double lt) const {
+    return studio::OverlayOpacity(kf, lt, opacity, FadeAt(lt));
+  }
   OverlayLook LookAt(double lt) const {
     return { std::clamp(kf.At("blur", lt, blur), 0.0, 100.0),
              std::clamp(kf.At("bright", lt, bright), 0.0, 3.0),
@@ -508,6 +497,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.at = std::max(0.0, Num(ov, L"at", 0));
       x.from = std::max(0.0, Num(ov, L"from", 0));
       x.dur = Num(ov, L"dur", 0);
+      x.duration = std::max(x.dur, Num(ov, L"duration", x.dur));
       x.x = std::clamp(Num(ov, L"x", 0.5), -1.0, 2.0);
       x.y = std::clamp(Num(ov, L"y", 0.5), -1.0, 2.0);
       x.w = std::clamp(Num(ov, L"w", 0.3), 0.02, 2.0);
@@ -2705,12 +2695,6 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (!o.ok) Log("Export: can't open overlay %s", Utf8(x.src).c_str());
     return o.ok;
   };
-  auto ovFade = [&](const Overlay& x, double lt) {
-    double g = 1;
-    if (x.fadeIn > 0 && lt < x.fadeIn) g = std::min(g, lt / x.fadeIn);
-    if (x.fadeOut > 0 && x.dur - lt < x.fadeOut) g = std::min(g, std::max(0.0, (x.dur - lt) / x.fadeOut));
-    return std::clamp(g, 0.0, 1.0);
-  };
   auto drawOverlays = [&](double t) {
     for (size_t k = 0; k < s.overlays.size(); ++k) {
       const auto& x = s.overlays[k];
@@ -2721,8 +2705,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       if (!openOv(k)) continue;
       const double lt = t - x.at;
-      double op = x.opacity * ovFade(x, lt);
-      op *= x.kf.At("opacity", lt, x.opacity) / std::max(1e-6, x.opacity);
+      double op = x.OpacityAt(lt);
       double dw = x.kf.At("w", lt, x.w) * ow, cxp = x.kf.At("x", lt, x.x) * ow, cyp = x.kf.At("y", lt, x.y) * oh;
       const auto look = x.LookAt(lt);
       if (look.shake > 0) {
@@ -2906,7 +2889,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (lt < 0 || lt >= x.dur) continue;
           float l, r2;
           in->At(x.from + lt, l, r2);
-          const double g = x.vol * ovFade(x, lt) * s.gameVol;
+          const double g = x.vol * x.FadeAt(lt) * s.gameVol;
           out[i * 2] += float(l * g);
           out[i * 2 + 1] += float(r2 * g);
         }
@@ -3083,9 +3066,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     RECT crop = T.crop;
     if (!T.g->kf.Empty()) {  // animated zoom / pan: the crop follows the keyframes at this source time
       Segment kg;
-      kg.zoom = std::clamp(T.g->kf.At("zoom", src, T.g->zoom), 1.0, 4.0);
-      kg.panX = std::clamp(T.g->kf.At("panX", src, T.g->panX < 0 ? s.cropX : T.g->panX), 0.0, 1.0);
-      kg.panY = std::clamp(T.g->kf.At("panY", src, T.g->panY), 0.0, 1.0);
+      kg.zoom = std::clamp(T.g->kf.At("zoom", srcOut, T.g->zoom), 1.0, 4.0);
+      kg.panX = std::clamp(T.g->kf.At("panX", srcOut, T.g->panX < 0 ? s.cropX : T.g->panX), 0.0, 1.0);
+      kg.panY = std::clamp(T.g->kf.At("panY", srcOut, T.g->panY), 0.0, 1.0);
       crop = cropFor(T.v->w, T.v->h, &kg);
     }
     const Segment& G = regioned ? Gm : *T.g;
@@ -3097,7 +3080,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       zx *= 1 + 2.2 * A;
     }
     for (double k : G.kills) {
-      const double dk = src - k;
+      const double dk = srcOut - k;
       if (dk < 0 || dk > 0.4) continue;
       if (G.punch) { const double p = 1 - dk / 0.4; zx *= 1 + 0.12 * p * p; }
       if (G.flash && dk < 0.25) flash = std::max(flash, 0.65 * std::pow(1 - dk / 0.25, 2));

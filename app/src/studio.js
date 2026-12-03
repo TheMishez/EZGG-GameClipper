@@ -1075,13 +1075,13 @@ function stLayout() {
   stPlace(stUi.t);
 }
 // position a slot's <video> so the visible part matches what the export renders
-function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
+function stFrame(slot, c, srcT, mo) {
   const stage = $("#stStage"), v = slot.v, box = slot.box;
   const W = v.videoWidth || 1920, H = v.videoHeight || 1080, ar = stCanvasAr();
   let cw = W, ch = H;
   const band = st.fill === "camtop" ? (st.camBand ?? 0.32) : 0;
   if (st.fill === "crop" || band) { const a2 = ar / (1 - band); if (W / H > a2) cw = H * a2; else ch = W / a2; }
-  const srcT = v.currentTime || c.in, zm = kfAt(c, "zoom", srcT);
+  const zm = kfAt(c, "zoom", srcT);
   cw /= zm; ch /= zm;
   let cx = (W - cw) * kfAt(c, "panX", srcT), cy = (H - ch) * kfAt(c, "panY", srcT);
   if (mo.z > 1.0001 || mo.ox || mo.oy) {  // shake / punch-in / region zoom, like the export
@@ -1432,7 +1432,7 @@ function stPlace(t) {
     const mo = stMotion(eff.c, t, src);
     mo.z *= eff.zoom;
     mo.px = eff.panX; mo.py = eff.panY;
-    stFrame(slot, eff.c, mo);
+    stFrame(slot, eff.c, src, mo);
     $("#stFl" + slot.k).style.cssText = `background:#fff;opacity:${mo.flash}`;
     slot.fade.style.background = c.fadeColor === "white" ? "#fff" : "#000";
     slot.fade.style.opacity = stClipFade(c, lt, L.dur[i]);
@@ -3661,7 +3661,7 @@ function stBuildSpec(fileName, presetKey) {
     }),
     fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total)
       .map((r) => stExportFxRegion(r, total, kfOut(r))),
-    overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
+    overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),

@@ -468,3 +468,39 @@ test("webcam presets and keyframes apply to the overlay in preview and export af
   assert.deepEqual(overlay.kf.blur, [[0, 0], [2, 10]]);
   assert.deepEqual(overlay.kf.x, [[0, 0.8], [2, 0.7]]);
 });
+
+test("clipped webcam exports retain the authored fade and opacity keyframes", () => {
+  const { run } = loadStudio({ clips: [clip("game", 7)] });
+  run(`
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", kind: "video", layer: 2,
+      at: 1, dur: 8, fadeOut: 4, opacity: 0, kf: { opacity: [[0, 0], [4, 1]] } }];
+  `);
+  near(run("kfAt(st.overlays[0], 'opacity', 1)"), 0.0625);
+  const overlay = JSON.parse(run("JSON.stringify(stBuildSpec('QA', 'yt1080').overlays[0])"));
+  assert.equal(overlay.dur, 6);
+  assert.equal(overlay.duration, 8);
+  assert.equal(overlay.fadeOut, 4);
+  assert.equal(overlay.opacity, 0);
+  assert.deepEqual(overlay.kf.opacity, [[0, 0], [4, 1]]);
+});
+
+test("clip zoom follows the requested source time while the preview decoder is seeking", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  const crop = run(`
+    const el = () => ({ style: {}, classList: { add() {} } });
+    const nodes = {
+      "#stStage": { clientWidth: 1920, clientHeight: 1080 },
+      "#stSplit0": el(), "#stGrain0": el(), "#stBarT0": el(), "#stBarB0": el(),
+      "#stPix0": el(), "#stVig0": el(),
+    };
+    $ = (key) => nodes[key];
+    stFilterFor = () => "none";
+    stFxCanvas = () => {};
+    const slot = { k: 0, v: { ...el(), videoWidth: 1920, videoHeight: 1080, currentTime: 0 }, box: el() };
+    const sourceClip = stClipDefaults(st.clips[0]);
+    sourceClip.kf = { zoom: [[0, 1], [4, 2]] };
+    stFrame(slot, sourceClip, 4, { z: 1.5, ox: 0, oy: 0 });
+    slot.map.cw;
+  `);
+  near(crop, 640);
+});
