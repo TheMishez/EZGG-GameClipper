@@ -3212,7 +3212,14 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (G.vhs > 0) { GpuFx::Pass q; q.kind = GpuFx::Vhs; q.amt = float(G.vhs); q.t = float(t); passes.push_back(q); }
       GdiFlush();
       gpuDone = gpu.Run(painter.bits, passes);
-      if (!gpuDone) cpuLooks(painter, G, t);
+      if (!gpuDone) {
+        useGpu = false;
+        Log("export: %s, continuing on the CPU", gpu.error().c_str());
+        std::lock_guard lk(g_rendM);
+        g_renderer = "CPU (GPU stopped: " + gpu.error() + ")";
+      }
+    }
+    if (!gpuDone) cpuLooks(painter, G, t);
     finishEffects(painter, G, flash);
     double fa = 0;
     if (G.fadeIn > 0 && lt < G.fadeIn) fa = std::max(fa, 1 - lt / G.fadeIn);
