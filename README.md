@@ -194,6 +194,8 @@ Studio releases its preview when you switch to Clips or Quick Edit, or minimize 
 
 For Windows performance testing, record the same gameplay scene with Clips visible, with Studio playing, after returning to Clips, and after minimizing from Studio. Compare game frame times, recorder drops and app CPU/GPU usage. Repeat while exporting to measure GPU contention separately from idle Studio work.
 
+Studio saves projects in format version 5. Clip effects and FX regions have named types and parameter objects. Region keyframe times are in seconds relative to the start of the region, and overlapping adjustments apply in project order. Existing projects load with their saved settings and use version 5 on the next save. Use a version 5-compatible build to reopen those saves.
+
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 
 Every push builds on GitHub Actions. Pushes to `main` publish a release with the installer and auto-update.

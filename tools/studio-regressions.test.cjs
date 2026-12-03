@@ -4,6 +4,7 @@ const { join } = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+const studioEffects = readFileSync(join(__dirname, "../app/src/studio-effects.js"), "utf8");
 const studio = readFileSync(join(__dirname, "../app/src/studio.js"), "utf8");
 
 function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
@@ -22,6 +23,7 @@ function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
     get: () => undefined,
     onDraw: () => { drawCount++; },
   });
+  vm.runInContext(studioEffects, context, { filename: "studio-effects.js" });
   vm.runInContext(studio, context, { filename: "studio.js" });
   const run = (code) => vm.runInContext(code, context);
   run("st = stMigrate(Object.assign(newStudio(), fixture)); stDrawTimeline = onDraw;");
@@ -355,4 +357,83 @@ test("cancelling during startup waits for the worker before sending cancel", asy
   await run("cancel({ ok: true }); runQueue;");
   assert.equal(run("stQueue[0].status"), "cancelled");
   assert.equal(run("stQueue[1].status"), "failed");
+});
+
+test("legacy Studio effects survive a version 5 save and reopen with identical preview and export settings", async () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  await run(`
+    st = stMigrate({
+      ...newStudio(), v: 4, name: "Legacy",
+      clips: [{ ...st.clips[0], fx: { shake: 0.5, blur: 0.35, glitch: 0.2, mirror: "h", flash: true, marksAsKills: false } }],
+      fxr: [
+        { id: "first", layer: 2, at: 1, dur: 4, shake: 0.4, blur: 0.2, exposure: -0.4, splitAmt: 0.5,
+          splitSh: "#163043", splitHi: "#f5c089", kfEase: "linear", kf: { strength: [[0, 0], [2, 1]] } },
+        { id: "second", layer: 1, at: 1, dur: 4, blend: "mix", blur: 0.1, glitch: 0.7, zoom: 1.2 },
+        { id: "mask", at: 1, dur: 2, censor: "blur", box: { x: 0, y: 0.1, w: 0.2, h: 0.3 }, camt: 0.5, round: true },
+        { id: "visualizer", at: 8, dur: 1, viz: { bars: 20 }, box: { x: 0, y: 0, w: 0.5, h: 0.4 } },
+      ],
+    });
+    const preview = () => JSON.stringify(stEffClip(st.clips[0], 3));
+    const exported = () => JSON.stringify(stBuildSpec("test", "yt1080"));
+    const beforePreview = preview(), beforeExport = exported();
+    let saved;
+    invoke = async (command, args) => {
+      if (command === "studio_save") { saved = args.project; return; }
+      if (command === "studio_load") return JSON.parse(JSON.stringify(saved));
+      throw new Error(command);
+    };
+    go = () => {};
+    (async () => {
+      await stSave();
+      st = null;
+      await stOpenProject("Legacy");
+    })();
+  `);
+  const saved = JSON.parse(run("JSON.stringify(saved)"));
+  assert.equal(saved.v, 5);
+  assert.equal(saved.clips[0].effect.type, "clip-adjustment");
+  assert.equal(saved.clips[0].effect.parameters.marksAsKills, false);
+  assert.equal(saved.clips[0].fx, undefined);
+  assert.deepEqual(saved.fxr.map((region) => region.id), ["first", "second", "mask", "visualizer"]);
+  assert.equal(saved.fxr[0].effect.type, "adjustment");
+  assert.deepEqual(saved.fxr[0].effect.animation, { keys: { strength: [[0, 0], [2, 1]] }, easing: "linear" });
+  assert.equal(saved.fxr[1].effect.parameters.blend, "mix");
+  assert.equal(saved.fxr[2].censor, "blur");
+  assert.equal(saved.fxr[3].viz.bars, 20);
+  assert.deepEqual(JSON.parse(run("preview()")), JSON.parse(run("beforePreview")));
+  assert.deepEqual(JSON.parse(run("exported()")), JSON.parse(run("beforeExport")));
+  assert.deepEqual(JSON.parse(run("JSON.stringify(stWriteProject(st))")), saved);
+});
+
+test("projects without a version keep legacy effect settings and fill missing defaults", () => {
+  const { run } = loadStudio({ clips: [clip("a", 8)] });
+  run(`
+    const old = { clips: [{ ...st.clips[0], fx: { shake: 0.5, glow: 0 } }], fxr: [{ at: 0, dur: 2, rampIn: 0 }] };
+    st = stMigrate(Object.assign(newStudio(), stReadProjectEffects(old)));
+  `);
+  near(run("st.clips[0].fx.shake"), 0.5);
+  near(run("st.clips[0].fx.glow"), 0);
+  near(run("st.fxr[0].strength"), 1);
+  near(run("st.fxr[0].rampIn"), 0);
+});
+
+test("opening a future project or unsupported effect preserves the active project", async () => {
+  const { run } = loadStudio();
+  await run(`
+    const active = st;
+    const messages = [];
+    toast = (message) => messages.push(message);
+    go = () => { throw new Error("Opened an unsupported project"); };
+    invoke = async (_, { name }) => name === "Future"
+      ? { v: 6 }
+      : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
+    (async () => {
+      await stOpenProject("Future");
+      await stOpenProject("Unknown");
+    })();
+  `);
+  assert.equal(run("st === active"), true);
+  assert.equal(run("messages.length"), 2);
+  assert.match(run("messages[0]"), /format isn't supported/);
+  assert.match(run("messages[1]"), /unsupported effect settings/);
 });
