@@ -397,13 +397,23 @@ fn output_dir() -> String {
 }
 
 #[tauri::command]
-fn list_clips(dir: String) -> Vec<Value> {
+async fn list_clips(dir: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_clip_folder(Path::new(&dir)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not read the clips folder: {e}"))
+}
+
+fn scan_clip_folder(base: &Path) -> io::Result<Vec<Value>> {
     let mut out: Vec<Value> = Vec::new();
     // recorded clips live in the folder; exports in its "Exports" subfolder (older exports sit next to the clips)
-    let base = PathBuf::from(&dir);
-    for (folder, in_exports) in [(base.clone(), false), (base.join("Exports"), true)] {
-      if let Ok(rd) = fs::read_dir(&folder) {
-        for e in rd.flatten() {
+    for (folder, in_exports) in [(base.to_path_buf(), false), (base.join("Exports"), true)] {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for e in entries.flatten() {
             let p = e.path();
             if p.extension()
                 .and_then(|x| x.to_str())
@@ -417,7 +427,8 @@ fn list_clips(dir: String) -> Vec<Value> {
                 continue;
             }
             let meta = match e.metadata() {
-                Ok(m) => m,
+                Ok(m) if m.is_file() => m,
+                Ok(_) => continue,
                 Err(_) => continue,
             };
             let modified = meta
@@ -427,8 +438,6 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let side_path = p.with_extension("json");
-            // anything the recorder saved has a .json next to it; exports don't
-            let exported = in_exports || !side_path.exists();
             let side: Value = fs::read_to_string(&side_path)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
@@ -438,6 +447,7 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
+            let exported = in_exports || (!side_path.is_file() && !capture_filename(&stem));
             let thumb = app_dir()
                 .join("thumbs")
                 .join(format!("{}_{}.jpg", stem, meta.len()));
@@ -459,10 +469,63 @@ fn list_clips(dir: String) -> Vec<Value> {
                 "exported": exported
             }));
         }
-      }
     }
     out.sort_by(|a, b| b["modified"].as_u64().cmp(&a["modified"].as_u64()));
-    out
+    Ok(out)
+}
+
+// Recover clips whose sidecars were lost or never written. Limit the fallback
+// to recorder naming patterns so older Editor exports still go to Exports.
+fn capture_filename(stem: &str) -> bool {
+    let Some((prefix, rest)) = stem.split_once('_') else { return false };
+    if prefix != "EZClip" && prefix != "EZRec" {
+        return false;
+    }
+    let Some(timestamp) = rest.get(..19) else { return false };
+    if !timestamp.bytes().enumerate().all(|(i, byte)| match i {
+        4 | 7 | 13 | 16 => byte == b'-',
+        10 => byte == b'_',
+        _ => byte.is_ascii_digit(),
+    }) {
+        return false;
+    }
+    let suffix = &rest[19..];
+    if suffix.ends_with("_edit") {
+        return false;
+    }
+    suffix.is_empty() || ["_CS2_", "_Stream_", "_Highlight_", "_Twitch_", "_trim_"]
+        .iter()
+        .any(|tag| suffix.starts_with(*tag))
+}
+
+#[cfg(test)]
+mod clip_library_tests {
+    use super::*;
+
+    #[test]
+    fn scan_recovers_recordings_without_metadata_and_keeps_exports_separate() {
+        let folder = std::env::temp_dir().join(format!("ezgg-library-{}", std::process::id()));
+        fs::create_dir_all(folder.join("Exports")).unwrap();
+        let files = [
+            ("EZClip_2026-12-03_12-47-13_CS2_cbble_2K.mp4", false),
+            ("EZRec_2026-12-03_13-00-00.mp4", false),
+            ("EZClip_2026-12-03_12-47-13_CS2_cbble_2K_edit.mp4", true),
+            ("Exports/EZClip_2026-12-03_12-47-13.mp4", true),
+        ];
+        for (name, _) in files {
+            fs::write(folder.join(name), []).unwrap();
+        }
+        fs::write(folder.join("EZRec_2026-12-03_13-00-00_cam.mp4"), []).unwrap();
+        let clips = scan_clip_folder(&folder).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(clips.len(), files.len());
+        for (name, exported) in files {
+            let file = folder.join(name);
+            assert!(clips.iter().any(|c| {
+                c["path"].as_str().map(Path::new) == Some(file.as_path()) && c["exported"].as_bool() == Some(exported)
+            }), "unexpected classification for {name}");
+        }
+    }
 }
 
 /// <clip>_cam.mp4: the webcam recorded alongside <clip>.mp4

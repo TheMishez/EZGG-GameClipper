@@ -98,3 +98,40 @@ test("thumbnails drain one at a time only while the library is focused", async (
   await secondDecode;
   assert.equal(second.src, "second.jpg");
 });
+
+test("Refresh rescans the active folder and prunes stale selections", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../app/src/main.js"), "utf8");
+  const from = source.indexOf("let clipLoadId =");
+  const to = source.indexOf("function renderLibrary()", from);
+  const calls = [];
+  const button = { isConnected: true };
+  const messages = [];
+  let fail = false;
+  const context = vm.createContext({
+    page: "library", outDir: "old", clips: [{ path: "removed" }], libSel: new Set(["removed", "kept"]),
+    invoke(name, args) {
+      calls.push([name, args?.dir]);
+      if (name === "output_dir") return "active";
+      if (fail) throw new Error("Folder unavailable");
+      return [{ path: "kept" }, { path: "new" }];
+    },
+    renderGrid() { calls.push(["grid"]); },
+    libStorageBar() { calls.push(["storage"]); },
+    toast(message) { messages.push(message); },
+  });
+  vm.runInContext(source.slice(from, to), context);
+
+  const refresh = context.refreshLibrary({ currentTarget: button });
+  assert.equal(button.disabled, true);
+  await refresh;
+  assert.deepEqual(calls, [["output_dir", undefined], ["storage"], ["list_clips", "active"], ["grid"]]);
+  assert.equal(context.outDir, "active");
+  assert.deepEqual([...context.clips].map((c) => c.path), ["kept", "new"]);
+  assert.deepEqual([...context.libSel], ["kept"]);
+  assert.equal(button.disabled, false);
+
+  fail = true;
+  await context.refreshLibrary({ currentTarget: button });
+  assert.match(messages.at(-1), /Folder unavailable/);
+  assert.deepEqual([...context.clips].map((c) => c.path), ["kept", "new"]);
+});
