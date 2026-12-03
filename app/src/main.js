@@ -1445,19 +1445,26 @@ const thumbQueue = [];
 let thumbBusy = false;
 function queueThumb(c, img) {
   thumbQueue.push([c, img]);
-  if (!thumbBusy) nextThumb();
 }
 async function nextThumb() {
-  const job = thumbQueue.shift();
-  if (!job) { thumbBusy = false; return; }
+  if (thumbBusy || document.hidden || !document.hasFocus()) return;
+  let job;
+  while ((job = thumbQueue.shift()) && !job[1].isConnected) {}
+  if (!job) return;
   thumbBusy = true;
   const [c, img] = job;
   try {
     const r = await rec("thumb\t" + c.path);
     if (r.ok) { c.thumb = r.thumb; img.src = convertFileSrc(r.thumb); img.classList.remove("ph"); }
-  } catch {}
-  nextThumb();
+  } catch {
+    // Keep the default image if the clip can't be decoded.
+  } finally {
+    thumbBusy = false;
+    nextThumb();
+  }
 }
+window.addEventListener("focus", nextThumb);
+document.addEventListener("visibilitychange", nextThumb);
 function renderGrid() {
   const grid = $("#grid");
   if (!grid) return;
@@ -1531,6 +1538,7 @@ function renderGrid() {
     grid.append(more);
     new IntersectionObserver((en, ob) => { if (en[0].isIntersecting) { ob.disconnect(); more.click(); } }).observe(more);
   }
+  nextThumb();
 }
 
 // ---------------- sharing ----------------
