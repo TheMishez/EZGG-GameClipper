@@ -956,7 +956,7 @@ function cornerPicker() {
 
 function storageStats() {
   const el = h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Space"), h("span", {}, "Checking…")));
-  rec("storage").then((s) => { el.querySelector("span").textContent = `${fmtSize(s.usedBytes)} in ${s.clips} clips · ${fmtSize(s.freeBytes)} free on this drive`; })
+  rec("storage").then((s) => { el.querySelector("span").textContent = `${fmtSize(s.usedBytes)} in ${s.clips} videos in clips folder · ${fmtSize(s.freeBytes)} free on this drive`; })
     .catch(() => (el.querySelector("span").textContent = "Start the recorder to see space used."));
   return el;
 }
@@ -1266,7 +1266,7 @@ async function pollStatus() {
     rb.classList.toggle("on", !!status.manualRecording);
     rb.textContent = status.manualRecording ? `■ Stop ${fmtTime(status.manualSec || 0)}` : `● Record${status.recordHotkey ? " (" + status.recordHotkey + ")" : ""}`;
     $("#statusText").title = `Encoder: ${status.encoder || "?"} · ${status.width}×${status.height}@${status.fps} · dropped frames: ${status.dropped}`;
-    if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library") loadClips(); }
+    if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library" || page === "exports") loadClips().catch(() => {}); }
     if (status.matchesSaved !== pollStatus.lastM) {
       if (pollStatus.lastM !== undefined && page === "matches") renderPage();
       pollStatus.lastM = status.matchesSaved;
@@ -1305,10 +1305,33 @@ $(".nav-item.matches").onclick = () => go("matches");
 
 // ---------------- library ----------------
 let filterText = "", filterKind = "";
-async function loadClips() {
-  if (!outDir) outDir = await invoke("output_dir");
-  clips = await invoke("list_clips", { dir: outDir });
+let clipLoadId = 0;
+async function loadClips(resolveFolder = false) {
+  const request = ++clipLoadId;
+  const dir = resolveFolder || !outDir ? await invoke("output_dir") : outDir;
+  const updated = await invoke("list_clips", { dir });
+  if (request !== clipLoadId) return;
+  outDir = dir;
+  clips = updated;
+  if (libSel) {
+    const paths = new Set(clips.map((clip) => clip.path));
+    for (const path of libSel) if (!paths.has(path)) libSel.delete(path);
+  }
   if (page === "library" || page === "exports") renderGrid();
+}
+async function refreshLibrary(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  try {
+    await Promise.all([loadClips(true), libStorageBar()]);
+    if (button.isConnected) toast("Library refreshed");
+  } catch (error) {
+    toast("Couldn't refresh the library. " + error, 5000);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Refresh";
+  }
 }
 function renderLibrary() {
   const view = $("#view");
@@ -1323,7 +1346,7 @@ function renderLibrary() {
       h("span", { class: "muted spacer", id: "clipCount" }),
       h("button", { class: "btn ghost small", id: "libSelBtn", onclick: () => libSelectMode(!libSel) }, "Select"),
       h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: page === "exports" ? exportsDir().replace(/\\$/, "") : outDir }) }, "Open folder"),
-      h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
+      h("button", { class: "btn ghost small", onclick: refreshLibrary }, "Refresh")),
     h("div", { class: "libsel hidden", id: "libSelBar" },
       h("b", { id: "libSelCount" }, "0 selected"),
       h("button", { class: "btn ghost small", onclick: () => { libShown().forEach((c) => libSel.add(c.path)); renderGrid(); } }, "Select all"),
@@ -1340,7 +1363,7 @@ function renderLibrary() {
           h("p", {}, "Videos you export from the Editor or Studio show up here."))
       : h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No clips yet"),
           h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
-  loadClips();
+  loadClips().catch((error) => toast("Couldn't load the library. " + error, 5000));
   libStorageBar();
 }
 // ---- library: sorting, multi-select, storage bar ----
@@ -1435,7 +1458,7 @@ async function libStorageBar() {
   el.append(
     h("div", { class: "libstore-text" },
       h("b", {}, fmtSize(s.usedBytes)), h("span", { class: "muted" }, limit ? ` of your ${S.storage.limitGB} GB limit` : " used"),
-      h("span", { class: "muted" }, ` · ${s.clips} clips · ${fmtSize(s.freeBytes)} free on this drive`),
+      h("span", { class: "muted" }, ` · ${s.clips} videos in clips folder · ${fmtSize(s.freeBytes)} free on this drive`),
       h("span", { class: "spacer" }),
       h("button", { class: "linkbtn small", onclick: () => go("storage") }, "Storage settings")),
     h("div", { class: "libstore-bar" }, h("i", { class: pct > 90 ? "full" : pct > 75 ? "warn" : "", style: `width:${pct.toFixed(1)}%` })));
