@@ -352,6 +352,21 @@ async fn recorder(cmd: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+// Use the real window handle so a closed or crashed player cannot leave auto-clipping paused.
+#[tauri::command]
+async fn clip_player_open(window: tauri::WebviewWindow, open: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let hwnd = if open { window.hwnd().map_err(|e| e.to_string())?.0 as usize } else { 0 };
+        tauri::async_runtime::spawn_blocking(move || pipe_cmd(&format!("clip_player\t{hwnd}")))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(windows))]
+    let _ = (window, open);
+    Ok(())
+}
+
 #[tauri::command]
 fn start_recorder(app: tauri::AppHandle) -> Result<(), String> {
     spawn_recorder(&app)
@@ -1249,6 +1264,7 @@ fn main() {
             get_settings,
             save_settings,
             recorder,
+            clip_player_open,
             studio_export,
             start_recorder,
             output_dir,
