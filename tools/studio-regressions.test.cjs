@@ -298,3 +298,61 @@ test("minimizing Studio stops immediately and a quick restore rebuilds the edito
   visibilityChange();
   assert.deepEqual(calls, ["suspend", "schedule light mode", "rebuild"]);
 });
+
+test("an unresponsive export fails promptly and the next queued job still runs", async () => {
+  const { run } = loadStudio();
+  await run(`
+    setTimeout = (resume) => resume();
+    stDrawQueue = exportDoneToast = () => {};
+    const commands = [];
+    let current;
+    stExportCommand = async (command) => {
+      commands.push(command);
+      if (command.startsWith("export\\t")) {
+        current = JSON.parse(command.slice(7)).out;
+        return { ok: true };
+      }
+      if (current === "first.mp4") throw "The Studio export worker stopped responding.";
+      return { running: false, error: "", out: current };
+    };
+    stQueue.push(
+      { status: "waiting", spec: { out: "first.mp4" } },
+      { status: "waiting", spec: { out: "second.mp4" } },
+    );
+    stQueueRun();
+  `);
+  assert.equal(run("stQueue[0].status"), "failed");
+  assert.match(run("stQueue[0].error"), /stopped responding/);
+  assert.equal(run("stQueue[1].out"), "second.mp4");
+  assert.equal(run("commands.length"), 4);
+  assert.equal(run("stQueueRunning"), false);
+});
+
+test("cancelling during startup waits for the worker before sending cancel", async () => {
+  const { run } = loadStudio();
+  run(`
+    setTimeout = (resume) => resume();
+    stDrawQueue = exportDoneToast = toast = () => {};
+    const commands = [];
+    let start, cancel;
+    stExportCommand = async (command) => {
+      commands.push(command);
+      if (commands.length === 1) return new Promise((resolve) => { start = resolve; });
+      if (command === "export_cancel") return new Promise((resolve) => { cancel = resolve; });
+      if (command === "export_status") return { running: false, error: "cancelled" };
+      return { ok: false };
+    };
+    stQueue.push({ status: "waiting", spec: {} }, { status: "waiting", spec: {} });
+    const runQueue = stQueueRun();
+    stCancelExport(stQueue[0]);
+    stCancelExport(stQueue[0]);
+  `);
+  assert.equal(run("commands.length"), 1);
+  run("start({ ok: true });");
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(commands)")), ["export\t{}", "export_cancel", "export_status"]);
+  assert.equal(run("stQueue[1].status"), "waiting");
+  await run("cancel({ ok: true }); runQueue;");
+  assert.equal(run("stQueue[0].status"), "cancelled");
+  assert.equal(run("stQueue[1].status"), "failed");
+});

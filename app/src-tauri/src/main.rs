@@ -5,11 +5,11 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::io::{self, Read, Write};
+use std::process::Command;
 use std::sync::Mutex;
-use std::path::PathBuf;
-use std::time::{Duration, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::Manager;
 
 const PIPE: &str = r"\\.\pipe\ezgg-clipper";
@@ -239,31 +239,46 @@ fn set_autostart(app: &tauri::AppHandle, enable: bool) {
 #[cfg(not(windows))]
 fn set_autostart(_: &tauri::AppHandle, _: bool) {}
 
-struct StudioExportWorker {
-    child: Child,
-    replies: BufReader<ChildStdout>,
+mod studio_worker;
+use studio_worker::{StagedExport, StudioExportWorker};
+
+struct StudioExportSession {
+    worker: StudioExportWorker,
+    output: StagedExport,
+    cancel_deadline: Option<Instant>,
 }
 
-static STUDIO_EXPORT_WORKER: Mutex<Option<StudioExportWorker>> = Mutex::new(None);
+static STUDIO_EXPORT_WORKER: Mutex<Option<StudioExportSession>> = Mutex::new(None);
 
-fn studio_export_command(app: &tauri::AppHandle, cmd: &str) -> Result<String, String> {
-    if cmd.contains('\n') || cmd.contains('\r') {
+fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<String, String> {
+    let starting = cmd.starts_with("export\t");
+    let status_request = cmd == "export_status";
+    let cancel_request = cmd == "export_cancel";
+    if cmd.contains('\n') || cmd.contains('\r') ||
+        !(starting || status_request || cancel_request) {
         return Err("Invalid Studio export command".into());
     }
     let mut slot = STUDIO_EXPORT_WORKER.lock().map_err(|e| e.to_string())?;
-    if let Some(worker) = slot.as_mut() {
-        if worker.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+    if let Some(session) = slot.as_mut() {
+        if session.worker.exited().map_err(|e| e.to_string())? {
             *slot = None;
         }
     }
     if slot.is_none() {
-        if !cmd.starts_with("export\t") {
-            return Ok(json!({"running": false, "error": "Studio export worker exited"}).to_string());
+        if !starting {
+            return Err("The Studio export worker exited. Retry the export.".into());
         }
         let exe = find_recorder(app).ok_or("Build ezgg-recorder.exe before exporting")?;
+        let mut spec: Value = serde_json::from_str(&cmd["export\t".len()..])
+            .map_err(|_| "Invalid Studio export settings")?;
+        let destination = spec["out"].as_str().filter(|s| !s.is_empty())
+            .ok_or("Missing Studio export destination")?;
+        let output = StagedExport::new(Path::new(destination))
+            .map_err(|error| format!("Studio could not prepare the export destination: {error}"))?;
+        spec["out"] = json!(output.temporary_file());
+        cmd = format!("export\t{spec}");
         let mut process = Command::new(exe);
-        process.arg("--studio-export-worker")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        process.arg("--studio-export-worker");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -271,46 +286,61 @@ fn studio_export_command(app: &tauri::AppHandle, cmd: &str) -> Result<String, St
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             process.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
         }
-        let mut child = process.spawn().map_err(|e| e.to_string())?;
-        let replies = BufReader::new(child.stdout.take().expect("piped stdout"));
-        *slot = Some(StudioExportWorker { child, replies });
+        let worker = StudioExportWorker::spawn(process)
+            .map_err(|error| format!("Studio could not start the export worker: {error}"))?;
+        *slot = Some(StudioExportSession { worker, output, cancel_deadline: None });
+    } else if starting {
+        return Err("A Studio export worker is already running.".into());
     }
 
-    let worker = slot.as_mut().expect("worker started");
-    let mut reply = String::new();
-    let result = (|| -> std::io::Result<usize> {
-        let input = worker.child.stdin.as_mut().expect("piped stdin");
-        writeln!(input, "{cmd}")?;
-        input.flush()?;
-        worker.replies.read_line(&mut reply)
-    })();
-    match result {
-        Ok(n) if n > 0 => {
-            if let Ok(status) = serde_json::from_str::<Value>(&reply) {
-                let finished = cmd == "export_status" && status["running"].as_bool() == Some(false);
-                let rejected = cmd.starts_with("export\t") && status["ok"].as_bool() == Some(false);
-                if finished || rejected {
-                    // Closing the request stream lets the worker release its codec and GPU state.
-                    // Child::wait closes its stdin before waiting for the worker to exit.
-                    let _ = worker.child.wait();
-                    *slot = None;
-                }
-            }
-            Ok(reply)
-        },
-        _ => {
-            // A broken protocol cannot recover. Reap the child before allowing another export.
-            let _ = worker.child.kill();
-            let _ = worker.child.wait();
-            *slot = None;
-            Err("Lost the connection to the Studio export worker".into())
+    let session = slot.as_mut().expect("worker started");
+    // This limits a command reply, independent of the total render time.
+    let timeout = Duration::from_secs(if starting { 30 } else { 5 });
+    let reply = session.worker.request(cmd, timeout).and_then(|reply| {
+        let value: Value = serde_json::from_str(&reply).map_err(io::Error::other)?;
+        let field = if status_request { "running" } else { "ok" };
+        let state = value[field].as_bool()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid export response"))?;
+        if status_request && !state && value["error"].as_str().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing export result"));
         }
+        Ok((value, state))
+    });
+    let (reply, grace) = match reply {
+        Ok((value, true)) if cancel_request => {
+            // Some codec calls can remain stuck even while the control loop still replies.
+            session.cancel_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+            return Ok(value.to_string());
+        }
+        Ok((_, true)) if status_request &&
+            session.cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) => (
+                Ok(json!({"running": false, "error": "cancelled"})), Duration::ZERO,
+            ),
+        Ok((value, false)) if starting || status_request => (Ok(value), Duration::from_secs(2)),
+        Ok((value, _)) => return Ok(value.to_string()),
+        Err(error) => (Err(error), Duration::ZERO),
+    };
+    session.worker.stop(grace)
+        .map_err(|error| format!("Could not stop the Studio export worker: {error}"))?;
+    let session = slot.take().expect("worker stopped");
+    let mut value = reply.map_err(|error| {
+        if error.kind() == io::ErrorKind::TimedOut {
+            "The Studio export worker stopped responding and was closed. Retry the export."
+        } else {
+            "The Studio export worker disconnected or returned an invalid reply. Retry the export."
+        }
+    })?;
+    if status_request && value["error"].as_str() == Some("") {
+        let destination = session.output.publish()
+            .map_err(|error| format!("Studio could not save the completed export: {error}"))?;
+        value["out"] = json!(destination);
     }
+    Ok(value.to_string())
 }
 
 #[tauri::command]
 async fn studio_export(app: tauri::AppHandle, cmd: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || studio_export_command(&app, &cmd))
+    tauri::async_runtime::spawn_blocking(move || studio_export_command(&app, cmd))
         .await
         .map_err(|e| e.to_string())?
 }
