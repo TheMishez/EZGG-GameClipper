@@ -3673,7 +3673,7 @@ function stBuildSpec(fileName, presetKey) {
     }),
     fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total)
       .map((r) => stExportFxRegion(r, total, kfOut(r))),
-    overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ id: o.id, src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
+    overlays: st.overlays.filter((o) => o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
@@ -4118,24 +4118,48 @@ function stSyncOverlays(t, gf) {
   }
 }
 // ---- image / picture-in-picture effects ----
-const ST_OVERLAY_PRESETS = [
-  ["Monochrome", { sat: 0, contrast: 1.2 }],
-  ["Soft focus", { blur: 5, bright: 1.08, contrast: 0.92 }],
-  ["Neon edge", { glow: 38, glowColor: "#4cc3ff" }],
-  ["Camera shake", { shake: 0.8 }],
-  ["Pop in", { anim: "pop", animDur: 0.4 }],
-];
+const ST_OVERLAY_PRESETS = {
+  monochrome: ["Monochrome", { sat: 0, contrast: 1.2 }],
+  softFocus: ["Soft focus", { blur: 5, bright: 1.08, contrast: 0.92 }],
+  neonEdge: ["Neon edge", { glow: 38, glowColor: "#4cc3ff" }],
+  cameraShake: ["Camera shake", { shake: 0.8 }],
+  popIn: ["Pop in", { anim: "pop", animDur: 0.4 }],
+};
 
-function stApplyOverlayPreset(overlay, settings, time) {
-  const localTime = clamp(time - overlay.at, 0, overlay.dur);
-  for (const [key, value] of Object.entries(settings)) {
-    if (Object.hasOwn(ST_OVERLAY_ANIMATED, key)) kfPut(overlay, key, localTime, value);
-    else overlay[key] = value;
+function stActiveOverlayPresets(overlay) {
+  if (Array.isArray(overlay.activePresets)) return overlay.activePresets;
+  // Older builds wrote preset values directly. An exact static match can be
+  // toggled off using defaults because the earlier values were never saved.
+  return Object.entries(ST_OVERLAY_PRESETS)
+    .filter(([, [, settings]]) => Object.entries(settings).every(([key, value]) => overlay[key] === value && !kfHas(overlay, key)))
+    .map(([id]) => id);
+}
+
+function stToggleOverlayPreset(overlay, id) {
+  const active = stActiveOverlayPresets(overlay);
+  if (!Array.isArray(overlay.activePresets)) {
+    for (const preset of active) {
+      for (const key of Object.keys(ST_OVERLAY_PRESETS[preset][1])) overlay[key] = ST_OVFX0[key];
+    }
   }
+  overlay.activePresets = active.includes(id) ? active.filter((preset) => preset !== id) : [...active, id];
+}
+
+function stOverlayWithPresets(overlay) {
+  if (!Array.isArray(overlay.activePresets) || !overlay.activePresets.length) return overlay;
+  const effective = { ...overlay, kf: { ...overlay.kf } };
+  for (const id of overlay.activePresets) {
+    if (!Object.hasOwn(ST_OVERLAY_PRESETS, id)) continue;
+    const [, settings] = ST_OVERLAY_PRESETS[id];
+    Object.assign(effective, settings);
+    for (const key of Object.keys(settings)) delete effective.kf[key];
+  }
+  return effective;
 }
 
 // the CSS that matches what the export draws at time lt into the overlay
-function stOvFxNow(o, lt, SH, width) {
+function stOvFxNow(overlay, lt, SH, width) {
+  const o = stOverlayWithPresets(overlay);
   const e = { ...ST_OVFX0, ...o }, S = SH / 1080;
   for (const [key, [min, max]] of Object.entries(ST_OVERLAY_ANIMATED)) {
     e[key] = clamp(kfAt(o, key, lt, e[key]), min, max);
@@ -4165,15 +4189,18 @@ function stOvFxPanels(o) {
   const swatches = (key, cols) => h("div", { class: "st-row" }, ...cols.map((c) =>
     h("button", { class: "st-swatch" + (o[key] === c ? " on" : ""), style: `background:${c}`, onclick: () => { stPush(); o[key] = c; stChanged(true); } })),
     h("input", { type: "color", value: o[key], onchange: (e) => { stPush(); o[key] = e.target.value; stChanged(true); } }));
+  const active = stActiveOverlayPresets(o);
   const percent = (v) => Math.round(v * 100) + "%";
   return [
     panel(o.webcamOf ? "Webcam effects" : "Overlay effects",
-      h("div", { class: "st-looks" }, ST_OVERLAY_PRESETS.map(([label, settings]) =>
-        h("button", { type: "button", onclick: () => {
+      h("div", { class: "st-looks" }, Object.entries(ST_OVERLAY_PRESETS).map(([id, [label]]) => {
+        const on = active.includes(id);
+        return h("button", { type: "button", class: on ? "on" : "", "aria-pressed": String(on), onclick: () => {
           stPush();
-          stApplyOverlayPreset(o, settings, stUi.t);
+          stToggleOverlayPreset(o, id);
           stChanged(true);
-        } }, label))),
+        } }, label);
+      })),
       stKfSlider("ov", o, "shake", "Shake", 0, 1, 0.01, percent),
       o.kind !== "image" ? h("button", { class: "btn ghost small", onclick: () => stAddFxRegion(null, null, o) },
         o.webcamOf ? "Add webcam FX block" : "Add overlay FX block") : null),
