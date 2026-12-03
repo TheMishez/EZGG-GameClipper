@@ -1612,7 +1612,19 @@ function syncCam(force) {
 }
 for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCam(ev === "seeked"));
 video.addEventListener("timeupdate", () => syncCam(false));
-function openPlayer(c) {
+let playerGuard = Promise.resolve();
+let playerGeneration = 0;
+let playerOpening = false;
+function setClipPlayerOpen(open) {
+  playerGuard = playerGuard.then(() => invoke("clip_player_open", { open })).catch(() => {});
+  return playerGuard;
+}
+async function openPlayer(c) {
+  const generation = ++playerGeneration;
+  playerOpening = true;
+  await setClipPlayerOpen(true);
+  if (generation !== playerGeneration) return;
+  playerOpening = false;
   if (clipsMemoryMode) {
     clipsMemoryMode = false;
     invoke("low_memory", { on: false }).catch(() => {});
@@ -1641,6 +1653,8 @@ function openPlayer(c) {
   video.play().catch(() => {});
 }
 function closePlayer() {
+  ++playerGeneration;
+  playerOpening = false;
   video.pause();
   video.removeAttribute("src");
   video.load(); // release the file so it can be renamed/deleted
@@ -1650,6 +1664,7 @@ function closePlayer() {
   camPip.classList.add("hidden");
   $("#player").classList.add("hidden");
   current = null;
+  setClipPlayerOpen(false);
 }
 function drawTrim() {
   const d = video.duration || 1;
@@ -1721,7 +1736,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     const list = libShown(), i = list.findIndex((x) => x.path === current?.path);
     const n = list[i + (k === "PageDown" || k === "ArrowRight" ? 1 : -1)];
-    if (n) { closePlayer(); openPlayer(n); } else toast(k === "PageDown" || k === "ArrowRight" ? "That's the last clip" : "That's the first clip", 1200);
+    if (n) { openPlayer(n); } else toast(k === "PageDown" || k === "ArrowRight" ? "That's the last clip" : "That's the first clip", 1200);
     return;
   }
   else return;
@@ -1947,7 +1962,7 @@ let lightTimer = 0, wentLight = false, resumeStudio = false;
 function goLight() {
   if (!document.hidden) return;
   wentLight = true;
-  try { if ($("#player") && !$("#player").classList.contains("hidden")) closePlayer(); } catch {}
+  try { if (playerOpening || ($("#player") && !$("#player").classList.contains("hidden"))) closePlayer(); } catch {}
   document.querySelectorAll("video, audio").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} });
   $("#view").innerHTML = "";
   invoke("low_memory", { on: true }).catch(() => {});  // and WebView2's own low-memory mode

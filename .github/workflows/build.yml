@@ -79,7 +79,7 @@ jobs:
           }
 
       - name: Run Studio regression and export worker tests
-        run: node --test tools/studio-regressions.test.cjs tools/studio-export-worker.test.cjs
+        run: node --test tools/studio-regressions.test.cjs tools/studio-export-worker.test.cjs tools/clip-player.test.cjs
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -12,6 +12,7 @@
 #include <iostream>
 #include <string_view>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <winrt/Windows.Foundation.h>
 
@@ -81,6 +82,7 @@ class Recorder {
   std::string CamPreviewJson(const std::wstring& deviceId);  // Settings: what the camera sees right now
   std::string Trim(const std::string& args);
   VodJobParams VodParams(const std::string& vodOrUrl);
+  void SetClipPlayer(HWND window);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
   bool IsRecording() const { return running_; }
   std::wstring Game() const { return game_.exe; }
@@ -166,6 +168,10 @@ class Recorder {
 
   // CS2 auto-clip state
   std::mutex killMtx_;
+  HWND clipPlayer_ = nullptr;  // guarded by killMtx_
+  bool ClipPlayerVisible() const {
+    return clipPlayer_ && IsWindowVisible(clipPlayer_) && !IsIconic(clipPlayer_);
+  }
   bool pending_ = false;
   int64_t firstKill_ = 0, saveAt_ = 0;
   int kills_ = 0, others_ = 0;
@@ -568,6 +574,13 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
   }).detach();
 }
 
+void Recorder::SetClipPlayer(HWND window) {
+  std::lock_guard lk(killMtx_);
+  // Cancel any queued post-roll before the library can start playing.
+  if (window) pending_ = false;
+  clipPlayer_ = window;
+}
+
 void Recorder::OnEvent(const std::string& type, int count, const std::wstring& map) {
   const int64_t now = QpcNow();
   if (streamOn_)
@@ -585,6 +598,7 @@ void Recorder::OnEvent(const std::string& type, int count, const std::wstring& m
                       (type == "defuse" && c.evDefuses) || (type == "roundwin" && c.evRoundWins);
   if (!wanted) return;
   std::lock_guard lk(killMtx_);
+  if (ClipPlayerVisible()) return;
   if (!pending_) {
     pending_ = true;
     firstKill_ = now;
@@ -1201,6 +1215,7 @@ void Recorder::Tick() {
   {
     std::lock_guard lk(killMtx_);
     if (!pending_ || QpcNow() < saveAt_) return;
+    if (ClipPlayerVisible()) { pending_ = false; return; }
     pending_ = false;
     // "multi-kills only": a lone kill with nothing else going on isn't clip-worthy
     if (s_.cs2.evMultiOnly && !s_.cs2.evKills && kills_ < 2 && others_ == 0) return;
@@ -1393,6 +1408,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
   PipeServer pipe;
   pipe.Start([&](const std::string& cmd) -> std::string {
     if (cmd == "status") return rec.Status();
+    if (cmd.rfind("clip_player\t", 0) == 0) {
+      const char* start = cmd.c_str() + sizeof("clip_player\t") - 1;
+      char* end = nullptr;
+      const auto handle = std::strtoull(start, &end, 10);
+      if (end == start || *end || handle > UINTPTR_MAX)
+        return "{\"ok\":false,\"error\":\"invalid player window\"}";
+      rec.SetClipPlayer(reinterpret_cast<HWND>(static_cast<uintptr_t>(handle)));
+      return "{\"ok\":true}";
+    }
     if (cmd == "devices") return ListAudioDevicesJson();
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
