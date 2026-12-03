@@ -120,7 +120,7 @@ const cStart = (i) => stTimes().start[i] || 0;
 const fmtT = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`; };
 
 function newStudio() {
-  return { v: 2, name: "My video", canvas: "16:9", fill: "crop", clips: [], titles: [], music: [], preset: "yt1080", custom: { short: 1080, fps: 60, mbps: 16 }, burnInputs: false,
+  return { name: "My video", canvas: "16:9", fill: "crop", clips: [], titles: [], music: [], preset: "yt1080", custom: { short: 1080, fps: 60, mbps: 16 }, burnInputs: false,
     fadeStart: 0, fadeEnd: 0, fadeMusic: true, trackLocks: {} };
 }
 const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, mic: { vol: 100, mute: false, solo: false }, music: { vol: 100, mute: false, solo: false }, sfx: { vol: 100, mute: false, solo: false } });
@@ -136,7 +136,6 @@ function stMigrate(p) {
   for (const m of p.music) m.track ??= "music";
   for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; c.slowAudio ??= "tape"; stClipDefaults(c); }
   for (const t of p.titles) { t.font ??= "Segoe UI"; t.bold ??= true; t.animIn ??= "none"; t.animOut ??= "none"; t.outline ??= "#000000"; t.outlineW ??= 1; t.boxColor ??= "#000000"; t.boxAlpha ??= 0.6; t.x ??= 0.5; t.y ??= 0.5; }
-  p.v = 4;
   return p;
 }
 // effective bus level 0..2 (solo / mute aware)
@@ -239,7 +238,7 @@ async function stSave() {
   // Capture an immutable snapshot now: edits made while a save is in flight must
   // be saved by the next queued write, not mutate the request already in progress.
   const name = st.name;
-  const project = JSON.parse(JSON.stringify(st));
+  const project = stWriteProject(st);
   const previousName = stUi.file;
   const revision = stUi.revision;
   const save = async () => {
@@ -3501,7 +3500,11 @@ async function stOpenProject(name) {
   if (!st || stUi.file !== name) {
     const pj = await invoke("studio_load", { name });
     if (!pj) return toast("Couldn't open that project");
-    st = stMigrate(Object.assign(newStudio(), pj));
+    try {
+      st = stMigrate(Object.assign(newStudio(), stReadProjectEffects(pj)));
+    } catch (error) {
+      return toast(error.message || "Couldn't open that project");
+    }
     st.name = name;
     stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.multi = []; stUi.drag = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   }
@@ -3656,17 +3659,11 @@ function stBuildSpec(fileName, presetKey) {
         thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
         shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
     }),
-    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), duration: r.dur, rampIn: r.rampIn, rampOut: r.rampOut,
-      blend: r.blend, strength: r.strength, lightFlash: r.lightFlash, panX: r.panX, panY: r.panY,
-      splitAmount: r.splitAmt, splitShadows: r.splitSh, splitHighlights: r.splitHi, ...kfOut(r),
-      blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
-      grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
-      motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
-      exposure: r.exposure, temp: r.temp, tint: r.tint, highlights: r.hi, shadows: r.sh, vibrance: r.vib, contrast: r.contrast, saturation: r.sat })),
+    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total)
+      .map((r) => stExportFxRegion(r, total, kfOut(r))),
     overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
-      ...(() => { const e = { ...ST_OVFX0, ...o }; return { rot: e.rot, spin: e.spin, flipH: e.flipH, flipV: e.flipV, blur: e.blur, bright: e.bright, contrast: e.contrast, sat: e.sat,
-        glow: e.glow, glowColor: e.glowColor, shadowOpacity: e.shadowOpacity, shadowBlur: e.shadowBlur, shadowX: e.shadowX, shadowY: e.shadowY, shadowColor: e.shadowColor, anim: e.anim, animDur: e.animDur }; })() })),
+      ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
@@ -3993,7 +3990,11 @@ function kfTimes(kind, it) {
 }
 // a slider that can be keyframed: the ◆ adds / removes a key at the playhead
 function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
-  const lt = () => kind === "fxr" ? clamp(stItemLt(kind, it), 0, it.dur) : stItemLt(kind, it);
+  const boundTime = kind === "fxr" || (kind === "ov" && Object.hasOwn(ST_OVERLAY_ANIMATED, prop));
+  const lt = () => {
+    const localTime = stItemLt(kind, it);
+    return boundTime ? clamp(localTime, 0, it.dur) : localTime;
+  };
   const row = stSlider(label, min, max, step, () => kfAt(it, prop, lt()), (v) => kfPut(it, prop, lt(), v), fmt);
   const here = kfIdx(it, prop, lt()) >= 0, has = kfHas(it, prop);
   row.append(h("button", { class: "st-kf" + (here ? " on" : has ? " has" : ""), title: here ? "Remove the keyframe here" : "Add a keyframe here (animate this)",
@@ -4044,7 +4045,7 @@ function stSyncOverlays(t, gf) {
     if (o.fadeIn > 0 && lt < o.fadeIn) fade = Math.min(fade, lt / o.fadeIn);
     if (o.fadeOut > 0 && o.dur - lt < o.fadeOut) fade = Math.min(fade, (o.dur - lt) / o.fadeOut);
     const ox = kfAt(o, "x", lt), oy = kfAt(o, "y", lt), w = kfAt(o, "w", lt) * SW, hh = w * o.aspect, short = Math.min(w, hh);
-    const fx = stOvFxNow({ ...o, rot: kfAt(o, "rot", lt, o.rot || 0) }, lt, SH);
+    const fx = stOvFxNow(o, lt, SH, w);
     Object.assign(el.style, { left: ox * SW - w / 2 + "px", top: oy * SH - hh / 2 + "px", width: w + "px", height: hh + "px", zIndex: o.layer,
       opacity: clamp(kfAt(o, "opacity", lt) * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
     Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
@@ -4061,19 +4062,39 @@ function stSyncOverlays(t, gf) {
   }
 }
 // ---- image / picture-in-picture effects ----
-const ST_OVFX0 = { rot: 0, spin: 0, flipH: false, flipV: false, blur: 0, bright: 1, contrast: 1, sat: 1, glow: 0, glowColor: "#ffffff",
-  shadowOpacity: 0, shadowBlur: 16, shadowX: 8, shadowY: 8, shadowColor: "#000000", anim: "none", animDur: 0.4 };
+const ST_OVERLAY_PRESETS = [
+  ["Monochrome", { sat: 0, contrast: 1.2 }],
+  ["Soft focus", { blur: 5, bright: 1.08, contrast: 0.92 }],
+  ["Neon edge", { glow: 38, glowColor: "#4cc3ff" }],
+  ["Camera shake", { shake: 0.8 }],
+  ["Pop in", { anim: "pop", animDur: 0.4 }],
+];
+
+function stApplyOverlayPreset(overlay, settings, time) {
+  const localTime = clamp(time - overlay.at, 0, overlay.dur);
+  for (const [key, value] of Object.entries(settings)) {
+    if (Object.hasOwn(ST_OVERLAY_ANIMATED, key)) kfPut(overlay, key, localTime, value);
+    else overlay[key] = value;
+  }
+}
+
 // the CSS that matches what the export draws at time lt into the overlay
-function stOvFxNow(o, lt, SH) {
+function stOvFxNow(o, lt, SH, width) {
   const e = { ...ST_OVFX0, ...o }, S = SH / 1080;
-  let rot = e.rot + e.spin * lt, scale = 1, dy = 0, op = 1;
+  for (const [key, [min, max]] of Object.entries(ST_OVERLAY_ANIMATED)) {
+    e[key] = clamp(kfAt(o, key, lt, e[key]), min, max);
+  }
+  let rot = kfAt(o, "rot", lt, e.rot) + e.spin * lt, scale = 1, dy = 0, op = 1;
   if (e.anim !== "none" && lt < e.animDur) {
     const k = clamp(lt / e.animDur, 0, 1), out3 = 1 - Math.pow(1 - k, 3);
     if (e.anim === "pop") { const c1 = 1.70158, c3 = c1 + 1; scale = 0.5 + 0.5 * (1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2)); op = k; }
     else if (e.anim === "slide") { dy = (1 - out3) * 0.15 * SH; op = k; }
     else { rot -= (1 - out3) * 180; scale = Math.max(0.01, out3); }
   }
-  const transform = `translateY(${dy}px) rotate(${rot}deg) scale(${(e.flipH ? -1 : 1) * scale}, ${(e.flipV ? -1 : 1) * scale})`;
+  const travel = e.shake * width * 0.035;
+  const dx = travel * (Math.sin(31 * lt) + 0.5 * Math.sin(53 * lt));
+  dy += travel * (Math.sin(27 * lt) + 0.5 * Math.sin(47 * lt));
+  const transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(${(e.flipH ? -1 : 1) * scale}, ${(e.flipV ? -1 : 1) * scale})`;
   const f = [];
   if (e.blur > 0) f.push(`blur(${(e.blur * S) / 2}px)`);
   if (e.bright !== 1) f.push(`brightness(${e.bright})`);
@@ -4088,7 +4109,16 @@ function stOvFxPanels(o) {
   const swatches = (key, cols) => h("div", { class: "st-row" }, ...cols.map((c) =>
     h("button", { class: "st-swatch" + (o[key] === c ? " on" : ""), style: `background:${c}`, onclick: () => { stPush(); o[key] = c; stChanged(true); } })),
     h("input", { type: "color", value: o[key], onchange: (e) => { stPush(); o[key] = e.target.value; stChanged(true); } }));
+  const percent = (v) => Math.round(v * 100) + "%";
   return [
+    panel(o.webcamOf ? "Webcam effects" : "Overlay effects",
+      h("div", { class: "st-looks" }, ST_OVERLAY_PRESETS.map(([label, settings]) =>
+        h("button", { type: "button", onclick: () => {
+          stPush();
+          stApplyOverlayPreset(o, settings, stUi.t);
+          stChanged(true);
+        } }, label))),
+      stKfSlider("ov", o, "shake", "Shake", 0, 1, 0.01, percent)),
     panel("Rotate & flip",
       stKfSlider("ov", o, "rot", "Rotation", -180, 180, 1, (v) => Math.round(v) + "°"),
       h("div", { class: "st-row" },
@@ -4098,12 +4128,12 @@ function stOvFxPanels(o) {
         h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(o, { rot: 0, spin: 0, flipH: false, flipV: false }); stChanged(true); } }, "Reset")),
       stSlider("Spin", -360, 360, 5, () => o.spin, (v) => (o.spin = v), (v) => (v ? Math.round(v) + "°/s" : "off"))),
     panel("Adjust",
-      stSlider("Brightness", 0, 2, 0.01, () => o.bright, (v) => (o.bright = v), (v) => Math.round(v * 100) + "%"),
-      stSlider("Contrast", 0, 2, 0.01, () => o.contrast, (v) => (o.contrast = v), (v) => Math.round(v * 100) + "%"),
-      stSlider("Saturation", 0, 2, 0.01, () => o.sat, (v) => (o.sat = v), (v) => (v === 0 ? "black & white" : Math.round(v * 100) + "%")),
-      stSlider("Blur", 0, 60, 0.5, () => o.blur, (v) => (o.blur = v), (v) => (v ? v + " px" : "off"))),
+      stKfSlider("ov", o, "bright", "Brightness", 0, 2, 0.01, percent),
+      stKfSlider("ov", o, "contrast", "Contrast", 0, 2, 0.01, percent),
+      stKfSlider("ov", o, "sat", "Saturation", 0, 2, 0.01, (v) => (v === 0 ? "black & white" : percent(v))),
+      stKfSlider("ov", o, "blur", "Blur", 0, 60, 0.5, (v) => (v ? v + " px" : "off"))),
     panel("Glow",
-      stSlider("Size", 0, 100, 1, () => o.glow, (v) => (o.glow = v), (v) => (v ? v + " px" : "off")),
+      stKfSlider("ov", o, "glow", "Size", 0, 100, 1, (v) => (v ? v + " px" : "off")),
       swatches("glowColor", ["#ffffff", "#fcc800", "#e0234e", "#4cc3ff", "#3ddc84", "#b06cff"])),
     panel("Drop shadow",
       stSlider("Strength", 0, 1, 0.01, () => o.shadowOpacity, (v) => (o.shadowOpacity = v), (v) => (v ? Math.round(v * 100) + "%" : "off")),
@@ -4252,10 +4282,6 @@ const ST_LOOKS = [
   ["noir", "Noir", { sat: 0, contrast: 1.35, sh: -0.2 }],
   ["night", "Night", { temp: -0.6, exposure: -0.35, sat: 0.7, splitSh: "#102050", splitHi: "#9fb8ff", splitAmt: 0.5 }],
 ];
-const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
-const ST_FXKEYS = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize", "motionBlur", "zoomBlur", "glitch", "vhs", "colorPop"];
-const ST_FX0 = { blur: 0, sharpen: 0, vignette: 0, shake: 0, glow: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0,
-  motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, mirror: "none", flash: false, punch: false };
 function stClipDefaults(c) {
   // fill in missing settings IN PLACE: the inspector holds references to these objects
   c.color ??= {};
@@ -4965,8 +4991,6 @@ function stAutoEditDialog() {
 }
 
 // ---------------- effect regions (A -> B) ----------------
-const ST_FXR0 = { blend: "add", strength: 1, lightFlash: 0, kf: null, kfEase: "smooth", rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, zoom: 1, panX: 0, panY: 0,
-  exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FXR_PRESETS = [
   ["Camera shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }, "Motion"],
   ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }, "Distortion"],
@@ -5073,6 +5097,10 @@ function stAddFxRegion(preset, fromClip) {
     `Effect region ${fmtT(a)} → ${fmtT(b)} added. Pick a preset or move the sliders on the right.`, 4500);
 }
 // the clip as it should look at time t, with any effect regions on top (same maths as the export)
+function stRegionValue(region, key, localTime) {
+  const [min, max] = ST_REGION_ANIMATED[key];
+  return clamp(kfAt(region, key, localTime, region[key] ?? ST_FXR0[key]), min, max);
+}
 function stEffClip(c, t) {
   const rs = st.fxr.filter((r) => !r.censor && !r.viz && t >= r.at && t < r.at + r.dur);
   if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
@@ -5084,9 +5112,9 @@ function stEffClip(c, t) {
     if (r.rampOut > 0) k = Math.min(k, (r.at + r.dur - t) / r.rampOut);
     k = clamp(k, 0, 1); k = k * k * (3 - 2 * k);
     const lt = t - r.at;
-    k *= clamp(kfAt(r, "strength", lt, r.strength ?? 1), 0, 1);
+    k *= stRegionValue(r, "strength", lt);
     if (k <= 0) continue;
-    e.fx.lightFlash = Math.max(e.fx.lightFlash || 0, clamp(kfAt(r, "lightFlash", lt, r.lightFlash ?? 0), 0, 1) * k);
+    e.fx.lightFlash = Math.max(e.fx.lightFlash || 0, stRegionValue(r, "lightFlash", lt) * k);
     for (const f of ST_FXKEYS) {
       const amount = r[f] || 0;
       if (amount <= 0) continue;
@@ -5098,9 +5126,9 @@ function stEffClip(c, t) {
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;
     e.sat *= 1 + (r.sat - 1) * k;
-    zoom *= 1 + (clamp(kfAt(r, "zoom", lt, r.zoom ?? 1), 1, 3) - 1) * k;
-    panX += clamp(kfAt(r, "panX", lt, r.panX ?? 0), -1, 1) * k;
-    panY += clamp(kfAt(r, "panY", lt, r.panY ?? 0), -1, 1) * k;
+    zoom *= 1 + (stRegionValue(r, "zoom", lt) - 1) * k;
+    panX += stRegionValue(r, "panX", lt) * k;
+    panY += stRegionValue(r, "panY", lt) * k;
     if (r.splitAmt > 0) { e.color.splitSh = r.splitSh; e.color.splitHi = r.splitHi; e.color.splitAmt = (e.color.splitAmt || 0) * (1 - k) + r.splitAmt * k; }
   }
   return { c: e, zoom, panX: clamp(panX, -1, 1), panY: clamp(panY, -1, 1) };
@@ -5119,7 +5147,7 @@ function stFxrPanel(r) {
   if (r.viz) return stVizPanel(r);
   if (r.censor) return stCensorPanel(r);
   const S2 = (label, min, max, step, key, fmt = (v) => Math.round(v * 100)) =>
-    ["strength", "lightFlash", "zoom", "panX", "panY"].includes(key)
+    Object.hasOwn(ST_REGION_ANIMATED, key)
       ? stKfSlider("fxr", r, key, label, min, max, step, fmt)
       : stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt);
   const presetName = h("input", { type: "text", maxlength: 60, placeholder: "Preset name", "aria-label": "Preset name" });

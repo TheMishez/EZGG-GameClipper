@@ -194,6 +194,10 @@ Studio releases its preview when you switch to Clips or Quick Edit, or minimize 
 
 For Windows performance testing, record the same gameplay scene with Clips visible, with Studio playing, after returning to Clips, and after minimizing from Studio. Compare game frame times, recorder drops and app CPU/GPU usage. Repeat while exporting to measure GPU contention separately from idle Studio work.
 
+Select your webcam on V2 or V3 to open **Webcam effects**. Presets such as Monochrome, Soft focus, Neon edge, Camera shake, and Pop in apply to that overlay. Use the diamond next to shake, brightness, contrast, saturation, blur, or glow to animate the setting during the overlay.
+
+Studio saves projects in format version 5. Clip, overlay, and FX-region adjustments have named types and parameter objects. Region keyframe times are in seconds relative to the start of the region, and overlapping adjustments apply in project order. Existing projects load with their saved settings and use version 5 on the next save. Use a version 5-compatible build to reopen those saves.
+
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 
 Every push builds on GitHub Actions. Pushes to `main` publish a release with the installer and auto-update.

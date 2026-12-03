@@ -185,6 +185,11 @@ struct AudioItem {  // music / sound effects, placed on the output timeline
   bool sfx = false;  // SFX bus (never ducked) instead of the music bus
 };
 
+struct OverlayLook {
+  double blur, bright, contrast, sat, glow, shake;
+  bool Active() const { return blur > 0 || bright != 1 || contrast != 1 || sat != 1 || glow > 0; }
+};
+
 struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   std::wstring src;
   bool image = false;
@@ -198,14 +203,21 @@ struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   // effects (all off by default): rotation in degrees (+ spin per second), flips, colour, blur, glow, drop shadow
   double rot = 0, spin = 0, blur = 0, bright = 1, contrast = 1, sat = 1;
   bool flipH = false, flipV = false;
-  double glow = 0, shadowOpacity = 0, shadowBlur = 0, shadowX = 0, shadowY = 0;  // px at 1080p
+  double glow = 0, shake = 0, shadowOpacity = 0, shadowBlur = 0, shadowX = 0, shadowY = 0;  // px at 1080p
   COLORREF glowColor = RGB(255, 255, 255), shadowColor = RGB(0, 0, 0);
   std::string anim = "none";  // entrance: none | pop | slide | spin
   double animDur = 0.4;
-  Kf kf;  // x / y / w / rot / opacity
-  bool Fancy() const {
-    return rot != 0 || spin != 0 || blur > 0 || bright != 1 || contrast != 1 || sat != 1 || flipH || flipV || glow > 0 ||
-           shadowOpacity > 0 || anim != "none";
+  Kf kf;  // overlay-local seconds
+  OverlayLook LookAt(double lt) const {
+    return { std::clamp(kf.At("blur", lt, blur), 0.0, 100.0),
+             std::clamp(kf.At("bright", lt, bright), 0.0, 3.0),
+             std::clamp(kf.At("contrast", lt, contrast), 0.0, 3.0),
+             std::clamp(kf.At("sat", lt, sat), 0.0, 3.0),
+             std::clamp(kf.At("glow", lt, glow), 0.0, 150.0),
+             std::clamp(kf.At("shake", lt, shake), 0.0, 1.0) };
+  }
+  bool Fancy(const OverlayLook& look) const {
+    return rot != 0 || spin != 0 || look.Active() || flipH || flipV || shadowOpacity > 0 || anim != "none";
   }
 };
 
@@ -516,6 +528,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.contrast = std::clamp(Num(ov, L"contrast", 1), 0.0, 3.0);
       x.sat = std::clamp(Num(ov, L"sat", 1), 0.0, 3.0);
       x.glow = std::clamp(Num(ov, L"glow", 0), 0.0, 150.0);
+      x.shake = std::clamp(Num(ov, L"shake", 0), 0.0, 1.0);
       if (Str(ov, L"glowColor").size() == 7) x.glowColor = hexColor(Str(ov, L"glowColor"));
       x.shadowOpacity = std::clamp(Num(ov, L"shadowOpacity", 0), 0.0, 1.0);
       x.shadowBlur = std::clamp(Num(ov, L"shadowBlur", 0), 0.0, 150.0);
@@ -1160,11 +1173,11 @@ struct Painter {
   // RGBA layer first (rotated bounding box + room for the effects), then lays it on the frame.
   std::vector<float> fxL, fxT, fxA, fxB;
   void OverlayFx(const uint8_t* src, LONG pitch, int sw, int sh, bool srcAlpha, double cx, double cy, double dw, double dh,
-                 double opacity, double radius, double bw, COLORREF border, const ::Overlay& x, double rotDeg) {
+                 double opacity, double radius, double bw, COLORREF border, const ::Overlay& x, const OverlayLook& look, double rotDeg) {
     if (sw < 2 || sh < 2 || dw < 2 || dh < 2 || opacity <= 0) return;
     GdiFlush();
     const double S = oh / 1080.0, ang = rotDeg * 3.14159265358979 / 180, ca = std::cos(ang), sa = std::sin(ang);
-    const double blurR = x.blur * S / 2, glowR = x.glow * S / 2, shR = x.shadowBlur * S / 2;
+    const double blurR = look.blur * S / 2, glowR = look.glow * S / 2, shR = x.shadowBlur * S / 2;
     const double margin = 3 * (blurR + std::max(glowR, x.shadowOpacity > 0 ? shR : 0.0)) + 2;
     const double ex = (std::fabs(dw * ca) + std::fabs(dh * sa)) / 2 + margin, ey = (std::fabs(dw * sa) + std::fabs(dh * ca)) / 2 + margin;
     // layer area (may stick out of the frame: the shadow offset is applied when painting)
@@ -1176,11 +1189,11 @@ struct Painter {
     const double r = std::min(radius, std::min(dw, dh) / 2);
     const float br = GetBValue(border), bgc = GetGValue(border), brr = GetRValue(border);
     // colour adjust like CSS brightness() contrast() saturate()
-    const double s_ = x.sat;
+    const double s_ = look.sat;
     const double M[3][3] = {{0.2126 + 0.7874 * s_, 0.7152 - 0.7152 * s_, 0.0722 - 0.0722 * s_},
                             {0.2126 - 0.2126 * s_, 0.7152 + 0.2848 * s_, 0.0722 - 0.0722 * s_},
                             {0.2126 - 0.2126 * s_, 0.7152 - 0.7152 * s_, 0.0722 + 0.9278 * s_}};
-    const bool colour = x.bright != 1 || x.contrast != 1 || x.sat != 1;
+    const bool colour = look.bright != 1 || look.contrast != 1 || look.sat != 1;
     ParRows(lh, [&](int y0, int y1) {
       for (int yy = y0; yy < y1; ++yy) {
         for (int xx = 0; xx < lw; ++xx) {
@@ -1209,8 +1222,8 @@ struct Painter {
             for (int k = 0; k < 4; ++k) c[k] = (p00[k] * (1 - fu) + p10[k] * fu) * (1 - fv) + (p01[k] * (1 - fu) + p11[k] * fu) * fv;
             if (!srcAlpha) c[3] = 255;
             if (colour) {
-              double rgb[3] = {c[2] / 255 * x.bright, c[1] / 255 * x.bright, c[0] / 255 * x.bright};
-              for (double& q : rgb) q = (q - 0.5) * x.contrast + 0.5;
+              double rgb[3] = {c[2] / 255 * look.bright, c[1] / 255 * look.bright, c[0] / 255 * look.bright};
+              for (double& q : rgb) q = (q - 0.5) * look.contrast + 0.5;
               double o3[3];
               for (int i = 0; i < 3; ++i) o3[i] = M[i][0] * rgb[0] + M[i][1] * rgb[1] + M[i][2] * rgb[2];
               c[2] = std::clamp(o3[0], 0.0, 1.0) * 255; c[1] = std::clamp(o3[1], 0.0, 1.0) * 255; c[0] = std::clamp(o3[2], 0.0, 1.0) * 255;
@@ -1274,7 +1287,7 @@ struct Painter {
       });
     };
     std::vector<float> glowM;
-    if (x.glow > 0) {  // glow from the picture's shape, a bit stronger than a plain blur so it reads as light
+    if (look.glow > 0) {  // glow from the picture's shape, a bit stronger than a plain blur so it reads as light
       glowM.resize(n);
       for (size_t i = 0; i < n; ++i) glowM[i] = fxL[i * 4 + 3];
       boxBlur(glowM, 1, glowR);
@@ -2711,6 +2724,12 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       double op = x.opacity * ovFade(x, lt);
       op *= x.kf.At("opacity", lt, x.opacity) / std::max(1e-6, x.opacity);
       double dw = x.kf.At("w", lt, x.w) * ow, cxp = x.kf.At("x", lt, x.x) * ow, cyp = x.kf.At("y", lt, x.y) * oh;
+      const auto look = x.LookAt(lt);
+      if (look.shake > 0) {
+        const double travel = look.shake * dw * 0.035;
+        cxp += travel * (std::sin(31 * lt) + 0.5 * std::sin(53 * lt));
+        cyp += travel * (std::sin(27 * lt) + 0.5 * std::sin(47 * lt));
+      }
       double rotNow = x.kf.At("rot", lt, x.rot) + x.spin * lt, scale = 1;
       // entrance animation (same curves as the Studio preview)
       if (x.anim != "none" && lt < x.animDur) {
@@ -2722,7 +2741,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       dw *= scale;
       if (x.image) {
         const double dh = dw * o.ih / o.iw, sh = std::min(dw, dh);
-        if (x.Fancy() || rotNow != 0) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
         else painter.Overlay(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
         continue;
       }
@@ -2740,7 +2759,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       else continue;
       if (pitch > 0) {
         const double dh = dw * o.v->h / o.v->w, sh = std::min(dw, dh);
-        if (x.Fancy() || rotNow != 0) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
         else painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
       }
       if (l2) b2->Unlock2D(); else buf->Unlock();
