@@ -755,3 +755,40 @@ test("the monitored stereo mix respects the limiter ceiling and reports input cl
   assert.equal(run("stBuildSpec('QA', 'yt1080').limiterDb"), -2.5);
   assert.equal(run("stWriteProject(st).v"), 11);
 });
+
+test("mic ducking shares a time-based gain curve with range exports and ignores game peaks", () => {
+  const { run } = loadStudio({ clips: [{ ...clip("voice", 3), vol: 100 }] });
+  run(`
+    stSession = {};
+    st.duck = true;
+    st.music.push({ id: "song", src: "song.wav", at: 0, from: 0, dur: 3, vol: 100, track: "music" });
+    stUi.peaks.set("voice.mp4", { done: true, data: { rate: 50, streams: [
+      new Uint8Array(150).fill(255),
+      new Uint8Array(150).fill(255, 50, 65),
+    ] } });
+  `);
+  near(run("stMicDuckGain(stMicDuckCurve(), 0.9)"), 1);
+  assert.ok(run("stMicDuckGain(stMicDuckCurve(), 1.04)") > 0.3);
+  assert.ok(run("stMicDuckGain(stMicDuckCurve(), 1.2)") < 0.31);
+  assert.ok(run("stMicDuckGain(stMicDuckCurve(), 1.6)") < 1);
+  near(run("stMicDuckGain(stMicDuckCurve(), 2)"), 1);
+  const exported = run('stBuildSpec("duck", "yt1080", { start: 1.2, end: 2 })');
+  assert.equal(exported.duck, false);
+  near(exported.micDuckStep, 0.02);
+  near(exported.micDuckGains[60] / 255, run("stMicDuckGain(stMicDuckCurve(), 1.2)"));
+  run("st.mix.mic.mute = true; stUi.revision++;");
+  assert.equal(run("stMicDuckCurve()"), null);
+});
+
+test("older projects retain game and voice ducking and no-mic media plays at full level", () => {
+  const { run } = loadStudio({ clips: [{ ...clip("game", 2), vol: 100 }] });
+  assert.equal(run('stMigrate(Object.assign(newStudio(), { duck: true })).duckSource'), "mix");
+  run(`
+    stSession = {};
+    st.duck = true;
+    st.music.push({ track: "music" });
+    stUi.peaks.set("game.mp4", { done: true, data: { rate: 50, streams: [new Uint8Array(100).fill(255)] } });
+  `);
+  near(run("stMicDuckGain(stMicDuckCurve(), 1)"), 1);
+  assert.equal(run("Object.keys(stMicDuckExport()).length"), 0);
+});

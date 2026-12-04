@@ -133,7 +133,9 @@ function stMigrate(p) {
     for (const [key, value] of Object.entries(ST_FXR0)) r[key] ??= value;
   }
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
+  p.duckSource ??= p.duck ? "mix" : "mic";
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
+  p.duckThreshold ??= -30; p.duckAttack ??= 80; p.duckRelease ??= 450;
   for (const m of p.music) m.track ??= "music";
   for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; c.slowAudio ??= "tape"; stClipDefaults(c); }
   for (const t of p.titles) { t.font ??= "Segoe UI"; t.bold ??= true; t.animIn ??= "none"; t.animOut ??= "none"; t.outline ??= "#000000"; t.outlineW ??= 1; t.boxColor ??= "#000000"; t.boxAlpha ??= 0.6; t.x ??= 0.5; t.y ??= 0.5; }
@@ -324,6 +326,7 @@ function stSuspend() {
   stUi.vizCache?.clear();
   stUi.spec?.clear();
   stUi.peaks.clear();
+  stUi.micDuck = null;
   stUi.thumbs.clear();
   if (session.requestedAnalysis) {
     // New sessions wait until requests from the old session have drained and been cancelled.
@@ -2173,9 +2176,14 @@ function stPaint() {
 }
 function stSyncMusic() {
   const t = stUi.t, gf = st.fadeMusic === false ? 0 : stGlobalFade(t), gfa = stGlobalFade(t);
-  // ducking preview from the game track's waveform (the export uses the real signal)
-  const target = st.duck && stGameLevel(t) > 0.02 ? st.duckLevel / 100 : 1;
-  stUi.duckG += (target - stUi.duckG) * (target < stUi.duckG ? 0.35 : 0.06);
+  let duckGain = 1;
+  if (st.duck && st.duckSource === "mic") {
+    duckGain = stMicDuckGain(stMicDuckCurve(), t);
+  } else if (st.duck) {
+    const target = stGameLevel(t) > 0.02 ? st.duckLevel / 100 : 1;
+    stUi.duckG += (target - stUi.duckG) * (target < stUi.duckG ? 0.35 : 0.06);
+    duckGain = stUi.duckG;
+  }
   const live = new Set();
   for (const m of st.music) {
     live.add(m.id);
@@ -2194,7 +2202,7 @@ function stSyncMusic() {
         stUi.audio.set(m.id, el);
       }
       const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx";
-      let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * stUi.duckG);
+      let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * duckGain);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
       stPreviewVolume(el, g, sfx ? 2 : 1);
@@ -2471,6 +2479,23 @@ function stDrawTimeline() {
       const w = m.dur * pps;
       const b = block("music", m, m.at, m.dur, h("div", { class: "st-bbody" }, h("span", {}, (tk === "sfx" ? "🔊 " : "♪ ") + m.name), h("small", {}, m.vol + "%")));
       b.prepend(stWave(m.src, 0, w, 34, (x) => m.from + x / pps, color));
+      if (tk === "music" && st.duck && st.duckSource === "mic") {
+        const duck = stMicDuckCurve();
+        if (duck?.gains) {
+          const line = document.createElement("canvas");
+          line.className = "st-duck-line";
+          line.setAttribute("aria-hidden", "true");
+          line.width = Math.max(1, Math.min(4096, Math.ceil(w)));
+          line.height = 24;
+          const ctx = line.getContext("2d");
+          ctx.fillStyle = "#fcc800";
+          for (let x = 0; x < line.width; x++) {
+            const reduction = 1 - stMicDuckGain(duck, m.at + x * m.dur / line.width);
+            if (reduction > 0.01) ctx.fillRect(x, 0, 1, Math.ceil(reduction * line.height));
+          }
+          b.append(line);
+        }
+      }
       if (tk !== "sfx" && pps * 60 / 200 > 5) {  // beat ticks (bars brighter), when they're far enough apart to read
         const bt = stBeats(m);
         if (bt) b.append(h("div", { class: "st-beats" }, ...bt.beats.map((t, i) => t >= m.at && t <= m.at + m.dur
@@ -3905,7 +3930,8 @@ function stBuildSpec(fileName, presetKey, range = null) {
       transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease, audio: stTrAudioMode(c.tr) } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
-    duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
+    duck: !!st.duck && st.duckSource === "mix", duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
+    ...stMicDuckExport(),
     ...(st.masterLimiter ? { limiterDb: st.limiterDb ?? -1 } : {}),
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
@@ -3937,11 +3963,15 @@ const stQueue = [];
 let stQueueRunning = false;
 function stQueueAdd(fileName, presetKey, range = null) {
   const p = ST_PRESETS[presetKey];
+  const duck = stMicDuckCurve();
+  if (duck?.pending) return toast("Mic analysis is still running. Try again when it finishes.");
+  if (duck?.failed) return toast("Mic analysis failed. Reopen Studio to retry, or turn off ducking to export.");
   const spec = structuredClone(stBuildSpec(fileName, presetKey, range));
   const name = spec.out.split("\\").pop();
   if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
   stQueue.push({ id: uid(), name, label: p.label + (range ? ` · ${fmtT(range.start)} → ${fmtT(range.end)}` : "") + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
   stDrawQueue();
+  return true;
 }
 async function stExportCommand(cmd) {
   return JSON.parse(await invoke("studio_export", { cmd }));
@@ -4090,8 +4120,7 @@ function stExportDialog(rangeOnly = false) {
         h("button", { class: "btn", onclick: async () => {
           const spec = stBuildSpec(nameIn.value, st.preset, range);
           if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${spec.out.split("\\").pop()} already exists. Replace it?`))) return;
-          stQueueAdd(nameIn.value, st.preset, range);
-          stQueueRun();
+          if (stQueueAdd(nameIn.value, st.preset, range) === true) stQueueRun();
         } }, "Export now")));
   };
   draw();
@@ -4280,7 +4309,7 @@ function stMixerPanel() {
     return h("div", { class: "st-mixrow" },
       h("span", { title: note }, label),
       h("input", { type: "range", min: 0, max: 200, step: 5, value: b.vol, onpointerdown: stPush,
-        oninput: (e) => { b.vol = Number(e.target.value); out.textContent = b.vol + "%"; stUi.revision++; stPlace(stUi.t); stScheduleSave(); } }), out,
+        oninput: (e) => { b.vol = Number(e.target.value); out.textContent = b.vol + "%"; stUi.revision++; if (key === "mic" && st.duck) stDrawTimeline(); stPlace(stUi.t); stScheduleSave(); } }), out,
       h("button", { class: "st-ms" + (b.mute ? " m" : ""), title: "Mute", onclick: () => { stPush(); b.mute = !b.mute; stChanged(true); } }, "M"),
       h("button", { class: "st-ms" + (b.solo ? " s" : ""), title: "Solo", onclick: () => { stPush(); b.solo = !b.solo; stChanged(true); } }, "S"));
   };
@@ -4314,8 +4343,20 @@ function stMixerPanel() {
     row("music", "Music", "A3"),
     row("sfx", "SFX", "A4: sound effects"),
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.duck, onchange: (e) => { stPush(); st.duck = e.target.checked; stChanged(true); } }),
-      h("span", {}, "Lower the music under game sound & voice", h("small", {}, "Ducking: music dips automatically when something happens, then comes back."))),
-    st.duck ? stSlider("Music dips to", 5, 80, 5, () => st.duckLevel, (v) => (st.duckLevel = v), (v) => v + "%") : null,
+      h("span", {}, st.duck && st.duckSource === "mix" ? "Duck under game & voice" : "Duck under mic",
+        h("small", {}, "Mic mode uses the separate A2 track. Dips appear on A3 Music."))),
+    st.duck ? stSlider("Amount", 0, 100, 1, () => 100 - st.duckLevel, (v) => (st.duckLevel = 100 - v), (v) => v + "%") : null,
+    st.duck ? h("details", { class: "st-micclean", open: !!stUi.duckAdvanced, ontoggle: (e) => { stUi.duckAdvanced = e.currentTarget.open; } },
+      h("summary", {}, "Advanced ducking"),
+      h("label", { class: "st-row" }, "Trigger",
+        h("select", { onchange: (e) => { stPush(); st.duckSource = e.target.value; stChanged(true); } },
+          h("option", { value: "mic", selected: st.duckSource === "mic" }, "Separate mic"),
+          h("option", { value: "mix", selected: st.duckSource === "mix" }, "Game & voice"))),
+      ...(st.duckSource === "mic" ? [
+        stSlider("Threshold", -60, -10, 1, () => st.duckThreshold, (v) => (st.duckThreshold = v), (v) => v + " dBFS"),
+        stSlider("Fade down", 20, 500, 10, () => st.duckAttack, (v) => (st.duckAttack = v), (v) => v + " ms"),
+        stSlider("Fade up", 80, 2000, 10, () => st.duckRelease, (v) => (st.duckRelease = v), (v) => v + " ms"),
+      ] : [])) : null,
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.cutFade > 0, onchange: (e) => { stPush(); st.cutFade = e.target.checked ? 0.04 : 0; stChanged(true); } }),
       h("span", {}, "Soften audio at cuts", h("small", {}, "A tiny fade at every hard cut so the sound doesn't click or pop."))),
     h("p", { class: "muted small" }, "The preview plays the game track at your Game level; the Mic track is only separate in the export."));
@@ -4647,17 +4688,18 @@ function stPeaks(src) {
   return stAudioAnalysis(stUi.peaks, "peaks", src, 60, 1200, (j) => ({
     rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))),
   }), () => {
+    stUi.micDuck = null;
     clearTimeout(stUi.waveT);
     stUi.waveT = setTimeout(stDrawTimeline, 150);
-  });
+  }, true);
 }
 
-function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw) {
+function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw, redrawOnFailure = false) {
   const session = stSession;
   if (!session) return null;
   const hit = cache.get(src);
   if (hit) return hit.data;
-  const job = { data: null };
+  const job = { data: null, done: false };
   cache.set(src, job);
   const { signal } = session.controller;
   let tries = 0, timer = 0;
@@ -4678,7 +4720,6 @@ function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw) {
         const data = await response.json();
         if (signal.aborted) return;
         job.data = decode(data);
-        redraw();
       } else if (reply.pending && tries++ < retries) {
         timer = setTimeout(ask, delay);
         return;
@@ -4689,11 +4730,77 @@ function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw) {
         return;
       }
     }
+    job.done = true;
+    if (!signal.aborted && (job.data || redrawOnFailure)) redraw();
     signal.removeEventListener("abort", cancel);
   };
   signal.addEventListener("abort", cancel, { once: true });
   ask();
   return null;
+}
+// Generate one timeline gain curve from the separate mic's cached peaks. Preview
+// and export interpolate the same samples, including when starting at a range.
+function stMicDuckCurve() {
+  if (!st.duck || st.duckSource !== "mic" || st.duckLevel >= 100 ||
+      !st.music.some((m) => m.track !== "sfx") || !stBus("mic") || !stBus("music")) return null;
+  const cached = stUi.micDuck;
+  if (cached?.project === st && cached.revision === stUi.revision) return cached.curve;
+  const layout = stTimes(), mic = stBus("mic");
+  const tracks = [];
+  let pending = false, failed = false;
+  st.clips.forEach((clip, i) => {
+    if (clip.mute || !clip.vol || clip.freeze > 0) return;
+    const data = stPeaks(clip.src);
+    if (!data) {
+      if (stUi.peaks.get(clip.src)?.done) failed = true;
+      else pending = true;
+      return;
+    }
+    if (data.streams[1]?.length && data.rate > 0) tracks.push({ clip, i, data, map: cMap(clip) });
+  });
+  const curve = { pending, failed };
+  stUi.micDuck = { project: st, revision: stUi.revision, curve };
+  if (!tracks.length) return curve;
+
+  // Bound work and payload for very long projects.
+  const step = Math.max(0.02, layout.total / 90000);
+  const levels = new Uint8Array(Math.ceil(layout.total / step) + 1);
+  const threshold = 10 ** (st.duckThreshold / 20);
+  for (const { clip, i, data, map } of tracks) {
+    const peaks = data.streams[1], start = layout.start[i], dur = layout.dur[i];
+    const first = Math.ceil(start / step), end = Math.min(levels.length, Math.ceil((start + dur) / step));
+    for (let k = first; k < end; k++) {
+      const local = k * step - start, source = map.src(local);
+      if (clip.slowAudio === "mute" && Math.abs(map.v(source) - 1) > 0.02) continue;
+      const index = clamp(Math.floor(stClipFrameTime(clip, source) * data.rate + 1e-7), 0, peaks.length - 1);
+      const peak = (peaks[index] / 255) ** 2 * stClipGain(layout, i, local) * mic;
+      if (peak >= threshold) levels[k] = 1;
+    }
+  }
+
+  const floor = st.duckLevel / 100;
+  const down = step * 1000 * (1 - floor) / st.duckAttack;
+  const up = step * 1000 * (1 - floor) / st.duckRelease;
+  let gain = 1, holdUntil = -1;
+  for (let k = 0; k < levels.length; k++) {
+    if (levels[k]) holdUntil = k * step + 0.12;
+    levels[k] = Math.round(gain * 255);
+    gain = k * step <= holdUntil ? Math.max(floor, gain - down) : Math.min(1, gain + up);
+  }
+  curve.gains = levels;
+  curve.step = step;
+  return curve;
+}
+function stMicDuckGain(curve, t) {
+  if (!curve?.gains) return 1;
+  const f = clamp(t / curve.step, 0, curve.gains.length - 1);
+  const i = Math.floor(f);
+  const a = curve.gains[i], b = curve.gains[Math.min(i + 1, curve.gains.length - 1)];
+  return (a + (b - a) * (f - i)) / 255;
+}
+function stMicDuckExport() {
+  const curve = stMicDuckCurve();
+  return curve?.gains ? { micDuckStep: curve.step, micDuckGains: Array.from(curve.gains) } : {};
 }
 // loudness of the game + mic tracks around time t (0..1), from the waveform
 function stGameLevel(t) {

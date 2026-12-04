@@ -241,6 +241,8 @@ struct Spec {
   bool fadeMusic = true;
   std::vector<Overlay> overlays;
   double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
+  double micDuckStep = 0;
+  std::vector<uint8_t> micDuckGains;
   bool duck = false;
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
@@ -677,6 +679,18 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   { const std::wstring r = Str(o, L"render"); s.render = r == L"cpu" ? "cpu" : r == L"gpu" ? "gpu" : "auto"; }
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
+  s.micDuckStep = Num(o, L"micDuckStep", 0);
+  if (std::isfinite(s.micDuckStep) && s.micDuckStep >= 0.02 &&
+      o.HasKey(L"micDuckGains") && o.GetNamedValue(L"micDuckGains").ValueType() == JsonValueType::Array) {
+    const auto gains = o.GetNamedArray(L"micDuckGains");
+    if (gains.Size() <= 90002) {
+      s.micDuckGains.reserve(gains.Size());
+      for (const auto gain : gains) {
+        const double value = gain.ValueType() == JsonValueType::Number ? gain.GetNumber() : 255;
+        s.micDuckGains.push_back(uint8_t(std::clamp(value, 0.0, 255.0)));
+      }
+    }
+  }
   s.duck = boolOf(o, L"duck");
   if (o.HasKey(L"limiterDb")) s.limiterCeiling = std::pow(10.0, std::clamp(Num(o, L"limiterDb", -1), -12.0, -0.1) / 20);
   s.duckLevel = std::clamp(Num(o, L"duckLevel", 30), 0.0, 100.0) / 100;
@@ -3095,7 +3109,13 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       for (size_t i = 0; i < n; ++i) {
         const float gf = float(1 - globalFade(w0 + double(i) / kRate)), gm = s.fadeMusic ? gf : 1.f;
-        if (s.duck) {
+        if (!s.micDuckGains.empty()) {
+          const size_t last = s.micDuckGains.size() - 1;
+          const double f = std::clamp((w0 + double(i) / kRate) / s.micDuckStep, 0.0, double(last));
+          const size_t j = size_t(f);
+          const double a = s.micDuckGains[j], b = s.micDuckGains[std::min(j + 1, last)];
+          duckGain = float((a + (b - a) * (f - j)) / 255);
+        } else if (s.duck) {
           const float lvl = std::max(std::fabs(out[i * 2]), std::fabs(out[i * 2 + 1])) / 32768.f;
           duckEnv = lvl > duckEnv ? duckEnv + (lvl - duckEnv) * duckAtk : duckEnv * duckRel;
           const float target = duckEnv > 0.02f ? float(s.duckLevel) : 1.f;
