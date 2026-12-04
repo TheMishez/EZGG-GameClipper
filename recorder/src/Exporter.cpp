@@ -2751,25 +2751,24 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (k <= 0) continue;
       regionFlash = std::max(regionFlash, std::clamp(r.kf.At("lightFlash", lt, r.lightFlash), 0.0, 1.0) * k);
       if (!regioned) { Gm = base; regioned = true; }
-      const auto blend = [&](double& base, double amount) {
-        if (amount <= 0) return;
-        base = r.mix ? base + (amount - base) * k : std::min(1.0, base + amount * k);
+      const auto blend = [&](double& base, const char* key, double fallback) {
+        return studio::BlendRegionFilter(base, r.kf, key, lt, fallback, k, r.mix);
       };
-      blend(Gm.blur, r.blur);
-      blend(Gm.sharpen, r.sharpen);
-      blend(Gm.glow, r.glow);
-      blend(Gm.vignette, r.vignette);
-      blend(Gm.shake, r.shake);
-      blend(Gm.chroma, r.chroma);
-      blend(Gm.grain, r.grain);
-      blend(Gm.letterbox, r.letterbox);
-      blend(Gm.pixelate, r.pixelate);
-      blend(Gm.posterize, r.posterize);
-      blend(Gm.mblur, r.mblur);
-      blend(Gm.glitch, r.glitch);
-      blend(Gm.zblur, r.zblur);
-      blend(Gm.vhs, r.vhs);
-      if (r.pop > 0) { blend(Gm.pop, r.pop); Gm.popHue = r.popHue; }
+      blend(Gm.blur, "blur", r.blur);
+      blend(Gm.sharpen, "sharpen", r.sharpen);
+      blend(Gm.glow, "glow", r.glow);
+      blend(Gm.vignette, "vignette", r.vignette);
+      blend(Gm.shake, "shake", r.shake);
+      blend(Gm.chroma, "chroma", r.chroma);
+      blend(Gm.grain, "grain", r.grain);
+      blend(Gm.letterbox, "letterbox", r.letterbox);
+      blend(Gm.pixelate, "pixelate", r.pixelate);
+      blend(Gm.posterize, "posterize", r.posterize);
+      blend(Gm.mblur, "motionBlur", r.mblur);
+      blend(Gm.glitch, "glitch", r.glitch);
+      blend(Gm.zblur, "zoomBlur", r.zblur);
+      blend(Gm.vhs, "vhs", r.vhs);
+      if (blend(Gm.pop, "colorPop", r.pop) > 0) Gm.popHue = r.popHue;
       Gm.exposure += r.exposure * k;
       Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
       Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);

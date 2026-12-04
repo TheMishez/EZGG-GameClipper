@@ -426,7 +426,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 10 }
+      ? { v: 11 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -691,4 +691,35 @@ test("range export retains original timeline offsets and looping wraps at the ra
   assert.equal(run("full.rangeStart"), undefined);
   near(run("stUi.t"), 3.25);
   assert.equal(run("stUi.clock0"), 2250);
+});
+
+test("vertical crop follows a source point and reverse corrections use the displayed source time", () => {
+  const { run } = loadStudio({ clips: [{ ...clip("game", 10), reverse: true }] });
+  near(run("stReframePan(0.5, 0.5, 1920, 1080, 1)[0]"), 0.5);
+  near(run("stReframePan(0.8, 0.5, 1920, 1080, 1)[0]"), (0.8 * 1920 - 303.75) / (1920 - 607.5));
+  near(run("stReframePan(0.01, 0.99, 1920, 1080, 1)[0]"), 0);
+  near(run("stUi.t = 2; stItemLt('clip', st.clips[0])"), 8);
+  near(run("kfTimes('clip', { ...st.clips[0], kf: { panX: [[8, 0.4]] } })[0]"), 2);
+});
+
+test("per-effect keys independently animate a stack and export without collapsing its channels", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.fxr = [
+      { ...ST_FXR0, at: 0, dur: 4, rampIn: 0, rampOut: 0, glitch: 0.8 },
+      { ...ST_FXR0, at: 0, dur: 4, rampIn: 0, rampOut: 0, blend: "mix",
+        strength: 0.5, kfEase: "linear", kf: { glitch: [[0, 1], [2, 0]], glow: [[0, 0], [2, 0.8]] } },
+    ];
+    const animated = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(animated));
+    const middle = stEffClip(st.clips[0], 1).c.fx;
+    const end = stEffClip(st.clips[0], 2).c.fx;
+    const spec = stBuildSpec("QA", "yt1080");
+  `);
+  assert.equal(run("animated.v"), 10);
+  near(run("middle.glitch"), 0.65);
+  near(run("middle.glow"), 0.2);
+  near(run("end.glitch"), 0.4);
+  near(run("end.glow"), 0.4);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(spec.fxRegions[1].kf.glitch)")), [[0, 1], [2, 0]]);
 });
