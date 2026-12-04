@@ -426,7 +426,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 11 }
+      ? { v: 12 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -722,4 +722,36 @@ test("per-effect keys independently animate a stack and export without collapsin
   near(run("end.glitch"), 0.4);
   near(run("end.glow"), 0.4);
   assert.deepEqual(JSON.parse(run("JSON.stringify(spec.fxRegions[1].kf.glitch)")), [[0, 1], [2, 0]]);
+});
+
+test("the monitored stereo mix respects the limiter ceiling and reports input clipping", () => {
+  const file = readFileSync(join(__dirname, "../app/src/studio-audio-worklet.js"), "utf8");
+  let processor;
+  const messages = [];
+  vm.runInNewContext(file, {
+    sampleRate: 48000,
+    AudioWorkletProcessor: class { port = { postMessage: (peaks) => messages.push([...peaks]) }; },
+    registerProcessor: (_, implementation) => { processor = implementation; },
+  });
+  const monitor = new processor();
+  const length = 4096;
+  const inputs = [
+    [new Float32Array(length).fill(0.8), new Float32Array(length).fill(0.4)],
+    [new Float32Array(length).fill(0.7)],
+    [],
+  ];
+  const [left, right] = [new Float32Array(length), new Float32Array(length)];
+  monitor.process(inputs, [[left, right]], { ceiling: [0.75] });
+  near(left[0], 0.75);
+  assert.ok(Math.abs(right[0] - 0.55) < 1e-6);
+  assert.ok(messages[0][3] > 1);
+  near(messages[0][4], 0.75);
+
+  monitor.process(inputs, [[left, right]], { ceiling: [0] });
+  near(left[0], 1.5);
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  assert.equal(run("stBuildSpec('QA', 'yt1080').limiterDb"), undefined);
+  run("st.masterLimiter = true; st.limiterDb = -2.5;");
+  assert.equal(run("stBuildSpec('QA', 'yt1080').limiterDb"), -2.5);
+  assert.equal(run("stWriteProject(st).v"), 11);
 });

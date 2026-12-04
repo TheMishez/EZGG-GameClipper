@@ -1,8 +1,15 @@
 #include "StudioTiming.h"
+#include "StudioLimiter.h"
 
 #include <iostream>
 
 int main() {
+  studio::Limiter limiter(0.8, 48000);
+  if (std::abs(limiter.Gain(1.6) - 0.5) > 1e-9 || limiter.Gain(0.3) <= 0.5 ||
+      studio::Limiter(0, 48000).Gain(1.6) != 1) {
+    std::cerr << "Master limiter did not enforce its ceiling and release smoothly\n";
+    return 1;
+  }
   const auto full = studio::ResolveExportWindow(20, false, 6, 25);
   const auto range = studio::ResolveExportWindow(20, true, 6, 25);
   if (full.Duration() != 20 || full.TimelineAt(0) != 0 ||

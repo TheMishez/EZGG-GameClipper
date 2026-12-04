@@ -4,6 +4,7 @@
 #include "Exporter.h"
 #include "Mp4Timing.h"
 #include "StudioTiming.h"
+#include "StudioLimiter.h"
 
 #include <propvarutil.h>
 #include <algorithm>
@@ -223,6 +224,7 @@ struct Spec {
   std::string textPos = "bottom";
   double textSize = 7;  // % of output height
   double gameVol = 1, micVol = 1;
+  double limiterCeiling = 0;  // linear gain, zero disables it
   double micClean = 0;  // mic noise removal strength (0 off)
   int size = 0, maxFps = 0;
   double targetMB = 0;
@@ -676,6 +678,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
   s.duck = boolOf(o, L"duck");
+  if (o.HasKey(L"limiterDb")) s.limiterCeiling = std::pow(10.0, std::clamp(Num(o, L"limiterDb", -1), -12.0, -0.1) / 20);
   s.duckLevel = std::clamp(Num(o, L"duckLevel", 30), 0.0, 100.0) / 100;
   s.cutFade = std::clamp(Num(o, L"cutFade", 0), 0.0, 1.0);
   s.fadeStart = std::clamp(Num(o, L"fadeStart", 0), 0.0, 10.0);
@@ -695,7 +698,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 }
 
 bool CanCopy(const Spec& s) {
-  if (s.selectedRange) return false;
+  if (s.selectedRange || s.limiterCeiling > 0) return false;
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
@@ -2992,6 +2995,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   // ---- audio: rendered in 0.1 s chunks just ahead of the video ----
   const int64_t totalSamples = int64_t(renderDur * kRate);
   int64_t audioDone = 0;
+  studio::Limiter limiter(s.limiterCeiling * 32768.0, kRate);
   auto renderAudio = [&](int64_t upTo) {
     if (!haveAudio) return;
     upTo = std::min(upTo, totalSamples);
@@ -3101,7 +3105,11 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf;
       }
       std::vector<int16_t> pcm(out.size());
-      for (size_t i = 0; i < out.size(); ++i) pcm[i] = int16_t(std::clamp(out[i], -32768.f, 32767.f));
+      for (size_t i = 0; i < out.size(); i += 2) {
+        const double gain = limiter.Gain(std::max(std::fabs(out[i]), std::fabs(out[i + 1])));
+        pcm[i] = int16_t(std::clamp(out[i] * gain, -32768.0, 32767.0));
+        pcm[i + 1] = int16_t(std::clamp(out[i + 1] * gain, -32768.0, 32767.0));
+      }
       writeAudio(pcm, int64_t(audioTime * 1e7));
       audioDone += int64_t(n);
     }
