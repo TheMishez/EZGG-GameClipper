@@ -1,10 +1,11 @@
 // Studio's editable effect settings and project file format.
-const ST_PROJECT_VERSION = 9;
+const ST_PROJECT_VERSION = 11;
 const ST_FXKEYS = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize", "motionBlur", "zoomBlur", "glitch", "vhs", "colorPop"];
 const ST_FILTER_DEFAULTS = Object.fromEntries(ST_FXKEYS.map((key) => [key, 0]));
 const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FX0 = { ...ST_FILTER_DEFAULTS, popHue: 0, mirror: "none", flash: false, punch: false };
 const ST_REGION_ANIMATED = {
+  ...Object.fromEntries(ST_FXKEYS.map((key) => [key, [0, 1]])),
   strength: [0, 1], lightFlash: [0, 1], zoom: [1, 3], panX: [-1, 1], panY: [-1, 1],
 };
 const ST_FXR0 = {
@@ -36,7 +37,9 @@ function stTakeEffectParameters(item, keys) {
 // of the blocks preceding it, regardless of their timeline lane.
 function stWriteProject(project) {
   const snapshot = JSON.parse(JSON.stringify(project));
-  if (snapshot.fxr?.some((region) => region.bypassed)) snapshot.v = 9;
+  if (snapshot.masterLimiter) snapshot.v = 11;
+  else if (snapshot.fxr?.some((region) => !region.censor && !region.viz && ST_FXKEYS.some((key) => region.kf?.[key]?.length))) snapshot.v = 10;
+  else if (snapshot.fxr?.some((region) => region.bypassed)) snapshot.v = 9;
   else if (snapshot.fxr?.some((region) => region.censor && region.targetOverlay)) snapshot.v = 8;
   else if (snapshot.overlays?.some((overlay) => overlay.activePresets?.length)) snapshot.v = 7;
   else snapshot.v = snapshot.fxr?.some((region) => region.targetOverlay) ? 6 : 5;

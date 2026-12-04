@@ -1,13 +1,29 @@
 #include "StudioTiming.h"
+#include "StudioLimiter.h"
 
 #include <iostream>
 
 int main() {
+  studio::Limiter limiter(0.8, 48000);
+  if (std::abs(limiter.Gain(1.6) - 0.5) > 1e-9 || limiter.Gain(0.3) <= 0.5 ||
+      studio::Limiter(0, 48000).Gain(1.6) != 1) {
+    std::cerr << "Master limiter did not enforce its ceiling and release smoothly\n";
+    return 1;
+  }
   const auto full = studio::ResolveExportWindow(20, false, 6, 25);
   const auto range = studio::ResolveExportWindow(20, true, 6, 25);
   if (full.Duration() != 20 || full.TimelineAt(0) != 0 ||
       range.Duration() != 14 || range.TimelineAt(0) != 6 || range.TimelineAt(2) != 8) {
     std::cerr << "Selected export window did not preserve the project clock\n";
+    return 1;
+  }
+  studio::Kf region;
+  region.linear = true;
+  region.k["glitch"] = {{0, 1}, {2, 0}};
+  double glitch = 0.8;
+  studio::BlendRegionFilter(glitch, region, "glitch", 2, 0, 0.5, true);
+  if (std::abs(glitch - 0.4) > 1e-9) {
+    std::cerr << "Mix did not animate a filter down to zero\n";
     return 1;
   }
   studio::Kf webcam;

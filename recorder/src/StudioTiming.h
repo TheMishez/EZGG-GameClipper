@@ -30,6 +30,15 @@ struct Kf {
   }
 };
 
+inline double BlendRegionFilter(double& base, const Kf& keys, const char* property,
+                                double time, double fallback, double strength, bool mix) {
+  const double amount = std::clamp(keys.At(property, time, fallback), 0.0, 1.0);
+  if (amount > 0 || (mix && keys.Has(property))) {
+    base = mix ? base + (amount - base) * strength : std::min(1.0, base + amount * strength);
+  }
+  return amount;
+}
+
 struct ExportWindow {
   double start, end;
   double Duration() const { return end - start; }

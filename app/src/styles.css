@@ -1004,3 +1004,12 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-fx-target { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 
 .st-review-range { position: absolute; inset-block: 0; border-inline: 1px solid var(--accent); background: rgba(var(--accent-rgb), .2); pointer-events: none; }
+
+.st-reframe-source { display: block; aspect-ratio: auto; width: auto; height: auto; max-width: 100%; max-height: 48vh; margin: 0 auto; background: #000; cursor: crosshair; }
+
+.st-audio-meters { display: grid; gap: 5px; }
+.st-audio-meter { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 5px; font-size: 11px; }
+.st-audio-meter > span { display: grid; grid-template-columns: minmax(22px, 1fr) 64px; align-items: center; gap: 5px; }
+.st-audio-meter meter { width: 100%; }
+.st-audio-meter output { text-align: right; font-variant-numeric: tabular-nums; }
+.st-audio-meter .over output { color: #ff6969; }

@@ -96,6 +96,7 @@ function cMap(c) {
   stUi.maps.set(c.id, { key, m });
   return m;
 }
+const stClipFrameTime = (clip, sourceTime) => clip.reverse ? clip.in + clip.out - sourceTime : sourceTime;
 const cOut = (c) => cMap(c).dur;
 // where every clip sits on the timeline; transitions overlap the clip before with the clip after
 function stTimes() {
@@ -277,6 +278,13 @@ let stAnalysisStopped = Promise.resolve();
 
 function stReleaseMedia(media) {
   if (!media) return;
+  const routes = stSession?.audioMonitor?.routes;
+  const route = routes?.get(media);
+  if (route) {
+    route.source.disconnect();
+    route.gain.disconnect();
+    routes.delete(media);
+  }
   media.pause();
   delete media.dataset.src;
   media.removeAttribute("src");
@@ -288,6 +296,11 @@ function stSuspend() {
   if (!session) return false;
   if (stUi.drag) stDragCancel();
   stSession = null;
+  const monitor = session.audioMonitor;
+  if (monitor) {
+    monitor.context.close().catch(() => {});
+    monitor.routes.clear();
+  }
   session.controller.abort();
   stStop();
   cancelAnimationFrame(stUi.refreshFrame);
@@ -1010,6 +1023,10 @@ function stRenderInspectorInner() {
         stKfSlider("clip", c, "panY", "Up/down", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
         stKfPanel("clip", c),
         h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
+      panel("Vertical reframe",
+        h("div", { class: "st-row" },
+          h("button", { class: "btn ghost small", onclick: () => stCenterReframe(c) }, "Center crosshair"),
+          c.freeze > 0 ? null : h("button", { class: "btn ghost small", onclick: () => stFollowReframe(c) }, "Follow a subject"))),
       stColorPanel(c),
       ...stFxPanel(c));
     stClipTabs(box);
@@ -1438,7 +1455,7 @@ function stPlace(t) {
     const c = st.clips[i], lt = clamp(t - L.start[i], 0, L.dur[i]);
     const m = cMap(c), src0 = m.src(lt), speed = m.v(src0);
     const still = c.freeze > 0 || !!c.reverse;  // the browser can't play backwards: step it by seeking
-    const src = c.reverse ? c.in + c.out - src0 : src0;
+    const src = stClipFrameTime(c, src0);
     slot.box.classList.remove("hidden");
     stLoadSlot(slot, c, src, still && Math.abs(slot.v.currentTime - src) > 0.03 && !slot.v.seeking);
     const eff = stEffClip(stClipDefaults(c), t);
@@ -1454,7 +1471,7 @@ function stPlace(t) {
     const sa = c.slowAudio || "tape";
     slot.v.preservesPitch = sa === "stretch";
     slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1 || still;
-    slot.v.volume = clamp(stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0, 1);
+    stPreviewVolume(slot.v, stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0);
     if (fwd && !still && slot.v.paused && slot.v.readyState >= 2) slot.v.play().catch(() => {});
     if ((!fwd || still) && !slot.v.paused) slot.v.pause();
     slot.box.style.zIndex = i === b ? 2 : 1;
@@ -1835,6 +1852,9 @@ function stGrab(cv, k) {
     g.drawImage(sl.v, m.cx, m.cy, m.cw, m.ch, m.dx * k, m.dy * k, m.dw * k, m.dh * k);
     break;
   }
+  return stLumaFrame(g, W, H);
+}
+function stLumaFrame(g, W, H) {
   const d = g.getImageData(0, 0, W, H).data, out = new Float32Array(W * H);
   for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
   return { W, H, px: out };
@@ -1882,6 +1902,135 @@ function kfThin(k, tol = 0.003) {
   out.push(k[k.length - 1]);
   return out;
 }
+// Convert a point in the source frame to the normalized crop offset used by the renderer.
+function stReframePan(x, y, width, height, zoom) {
+  const cropWidth = Math.min(width, height * 9 / 16) / zoom;
+  const cropHeight = Math.min(height, width * 16 / 9) / zoom;
+  const axis = (point, size, crop) => size > crop ? clamp((point * size - crop / 2) / (size - crop), 0, 1) : 0.5;
+  return [axis(x, width, cropWidth), axis(y, height, cropHeight)];
+}
+function stApplyVerticalReframe() {
+  st.canvas = "9:16";
+  st.fill = "crop";
+  $("#stFill").value = "crop";
+  stMark();
+  stLayout();
+  stChanged(true);
+}
+function stCenterReframe(clip) {
+  stPush();
+  clip.panX = clip.panY = 0.5;
+  if (clip.kf) { delete clip.kf.panX; delete clip.kf.panY; }
+  stApplyVerticalReframe();
+}
+function stFollowReframe(clip) {
+  const session = stSession;
+  if (!session || stUi.tracking) return;
+  stStop();
+  const layout = stTimes(), index = st.clips.indexOf(clip);
+  if (index < 0) return;
+  const map = cMap(clip), end = Math.max(0, map.dur - 0.02);
+  const begin = clamp(stUi.t - layout.start[index], 0, end);
+  if (end - begin < 0.1) return toast("Move the playhead earlier in this clip to follow forward.");
+  const sourceTime = (offset) => stClipFrameTime(clip, map.src(offset));
+  const controller = new AbortController(), { signal } = controller;
+  const source = h("video", { class: "st-reframe-source", muted: true, preload: "auto", playsinline: true });
+  const status = h("p", { class: "muted small", "aria-live": "polite" }, "Loading clip…");
+  const close = () => controller.abort();
+  const center = h("button", { class: "btn ghost small", disabled: true, onclick: () => track(0.5, 0.5) }, "Track center");
+  const dlg = h("div", { class: "st-modalbg" }, h("div", { class: "st-modal wide", role: "dialog", "aria-label": "Follow a subject" },
+    h("h2", {}, "Follow a subject"), status, source,
+    h("div", { class: "st-row end" }, center, h("button", { class: "btn ghost small", onclick: close }, "Cancel"))));
+  let ready = false, tracking = false;
+  stUi.tracking = { stop: false };
+  session.controller.signal.addEventListener("abort", close, { once: true });
+  signal.addEventListener("abort", () => {
+    session.controller.signal.removeEventListener("abort", close);
+    stReleaseMedia(source);
+    dlg.remove();
+    if (stSession === session) stUi.tracking = null;
+  }, { once: true });
+  window.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); }, { signal });
+  source.addEventListener("error", () => { close(); toast("Couldn't open the source for tracking."); }, { once: true, signal });
+  source.addEventListener("loadedmetadata", async () => {
+    source.currentTime = sourceTime(begin);
+    if (!(await stWaitFrame(source, signal))) return;
+    if (source.readyState < 2 || source.seeking) { close(); return toast("Couldn't load a video frame for tracking."); }
+    ready = true;
+    center.disabled = false;
+    status.textContent = "Click a subject to follow from this frame.";
+  }, { once: true, signal });
+  source.addEventListener("click", (event) => {
+    const bounds = source.getBoundingClientRect();
+    if (bounds.width && bounds.height) track((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
+  }, { signal });
+  document.body.append(dlg);
+  source.crossOrigin = "anonymous";
+  source.src = convertFileSrc(clip.src);
+
+  async function track(x, y) {
+    if (!ready || tracking || signal.aborted) return;
+    tracking = true;
+    center.disabled = true;
+    const cv = document.createElement("canvas");
+    const scale = Math.min(1, 256 / Math.max(source.videoWidth, source.videoHeight));
+    const W = cv.width = Math.max(8, Math.round(source.videoWidth * scale));
+    const H = cv.height = Math.max(8, Math.round(source.videoHeight * scale));
+    const g = cv.getContext("2d", { willReadFrequently: true });
+    const grab = () => { g.drawImage(source, 0, 0, W, H); return stLumaFrame(g, W, H); };
+    const size = Math.max(6, Math.min(24, Math.round(Math.min(W, H) * 0.15)));
+    const weights = new Float32Array(size * size).fill(1);
+    const frames = Math.min(450, Math.ceil((end - begin) * 10));
+    const points = [];
+    let px = clamp(Math.round(x * W - size / 2), 0, W - size);
+    let py = clamp(Math.round(y * H - size / 2), 0, H - size);
+    let avg = -1, lost = 0;
+    try {
+      const original = stCutPatch(grab(), px, py, size, size), template = original.slice();
+      for (let i = 0; i <= frames; i++) {
+        const t = sourceTime(begin + (end - begin) * i / frames);
+        if (i) {
+          source.currentTime = t;
+          if (!(await stWaitFrame(source, signal))) return;
+          if (source.seeking || source.readyState < 2) break;
+          const frame = grab();
+          const match = stMatch(frame, template, size, size, px, py, Math.max(6, Math.round(size * 0.65)), weights);
+          if (match.err > Math.max(28, avg * 2.5 + 5)) {
+            if (++lost >= 4) break;
+            continue;
+          }
+          lost = 0;
+          px = match.x; py = match.y;
+          avg = avg < 0 ? match.err : avg * 0.85 + match.err * 0.15;
+          const patch = stCutPatch(frame, px, py, size, size);
+          for (let j = 0; j < template.length; j++) template[j] = template[j] * 0.8 + patch[j] * 0.1 + original[j] * 0.1;
+        }
+        const pan = stReframePan((px + size / 2) / W, (py + size / 2) / H, source.videoWidth, source.videoHeight, kfAt(clip, "zoom", t, 1));
+        points.push([t, ...pan]);
+        status.textContent = `Following… ${Math.round(i / frames * 100)}%`;
+      }
+      if (signal.aborted) return;
+      if (points.length < 2) { close(); return toast("Couldn't follow that subject. Try a patch with clearer edges."); }
+      stPush();
+      points.sort((a, b) => a[0] - b[0]);
+      clip.kf ??= {};
+      for (const [key, column] of [["panX", 1], ["panY", 2]]) {
+        const outside = (clip.kf[key] || []).filter(([t]) => t < points[0][0] || t > points.at(-1)[0]);
+        const tracked = kfThin(points.map((point) => [point[0], point[column]]));
+        clip.kf[key] = [...outside, ...tracked].sort((a, b) => a[0] - b[0]);
+      }
+      close();
+      stApplyVerticalReframe();
+      toast(lost >= 4 ? "Tracking stopped when the subject was lost. You can adjust the remaining crop by hand." : "Vertical framing added. Drag the crop to correct a position.");
+    } catch {
+      close();
+      toast("Couldn't read the video frames for tracking.");
+    } finally {
+      cv.width = cv.height = 0;
+    }
+  }
+}
+
 async function stTrack(r, dir = 1) {
   const session = stSession;
   if (!session || stUi.tracking) return;
@@ -2035,7 +2184,12 @@ function stSyncMusic() {
     if (stUi.playing && stUi.rate === 1 && inside) {
       if (!el || el.dataset.src !== m.src) {
         stReleaseMedia(el);
-        el = new Audio(convertFileSrc(m.src));
+        el = new Audio();
+        if (stSession?.audioMonitor?.node) {
+          el.crossOrigin = "anonymous";
+          stPreviewAudioFallback(el, m.src);
+        }
+        el.src = convertFileSrc(m.src);
         el.dataset.src = m.src;
         stUi.audio.set(m.id, el);
       }
@@ -2043,7 +2197,7 @@ function stSyncMusic() {
       let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * stUi.duckG);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
-      el.volume = clamp(g, 0, 1);
+      stPreviewVolume(el, g, sfx ? 2 : 1);
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
       // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
       else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
@@ -2138,6 +2292,7 @@ function stToggle() {
   stUi.playing = true;
   stUi.clock0 = performance.now();
   stUi.t0 = stUi.t;
+  stSession?.audioMonitor?.context.resume().catch(() => {});
   $("#stPlay").textContent = "⏸";
   stTick();
 }
@@ -2150,10 +2305,12 @@ function stShuttle(dir) {
   const next = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
   stUi.t0 = stUi.t; stUi.clock0 = performance.now();
   stUi.rate = next;
-  if (!stUi.playing) { stUi.playing = true; $("#stPlay").textContent = "⏸"; stTick(); }
+  if (!stUi.playing) { stUi.playing = true; stSession?.audioMonitor?.context.resume().catch(() => {}); $("#stPlay").textContent = "⏸"; stTick(); }
   toast(next === 1 ? "Play" : `${next > 0 ? "▶▶" : "◀◀"} ${Math.abs(next)}×`, 900);
 }
 function stStop() {
+  stSession?.audioMonitor?.context.suspend().catch(() => {});
+  if (stSession?.audioMonitor?.node) stPaintAudioMeters([0, 0, 0, 0, 0]);
   stUi.loopRange = false;
   stUi.rate = 1;
   for (const el of stUi.ovEls.values()) el.querySelector("video")?.pause();
@@ -3749,6 +3906,7 @@ function stBuildSpec(fileName, presetKey, range = null) {
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
     duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
+    ...(st.masterLimiter ? { limiterDb: st.limiterDb ?? -1 } : {}),
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
       ...(r.targetOverlay ? { targetOverlay: r.targetOverlay } : {}),
@@ -4014,6 +4172,105 @@ function stDrawRampHead() {
   line.setAttribute("x2", x);
 }
 
+// Opt-in monitoring uses the Studio session only. Ordinary playback retains
+// the existing HTML media path until the user asks to monitor the mix.
+function stPreviewAudioFallback(media, path) {
+  media.addEventListener("error", () => {
+    if (!media.crossOrigin) return;
+    media.removeAttribute("crossorigin");
+    media.src = convertFileSrc(path);
+    if (!stSession?.audioMonitor?.warned) {
+      if (stSession?.audioMonitor) stSession.audioMonitor.warned = true;
+      toast("Some preview audio could not be routed. Export still includes it.");
+    }
+  }, { once: true, signal: stSession?.controller.signal });
+}
+async function stStartAudioMonitor() {
+  const session = stSession;
+  if (!session || session.audioMonitor || !st.clips.length) return;
+  try {
+    const context = new AudioContext();
+    const monitor = session.audioMonitor = { context, routes: new Map(), node: null };
+    await Promise.all([context.resume(), context.audioWorklet.addModule("studio-audio-worklet.js")]);
+    if (stSession !== session) return;
+    const node = monitor.node = new AudioWorkletNode(context, "studio-audio-monitor",
+      { numberOfInputs: 3, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
+    node.connect(context.destination);
+    node.port.onmessage = (event) => { if (stSession === session && stUi.playing) stPaintAudioMeters(event.data); };
+    stSetPreviewLimiter();
+    // Reload music and overlay media with CORS enabled before routing it.
+    for (const el of stUi.audio.values()) stReleaseMedia(el);
+    stUi.audio.clear();
+    for (const el of stUi.ovEls.values()) { stReleaseMedia(el.querySelector("video")); el.remove(); }
+    stUi.ovEls.clear();
+    if (!stUi.playing) await context.suspend();
+    if (stSession !== session) return;
+    stPlace(stUi.t);
+    stRenderInspector();
+  } catch {
+    if (stSession !== session) return;
+    session.audioMonitor?.context.close().catch(() => {});
+    session.audioMonitor = null;
+    toast("Audio monitoring is unavailable in this preview. Export settings are still available.");
+  }
+}
+function stSetPreviewLimiter() {
+  const monitor = stSession?.audioMonitor;
+  if (!monitor?.node) return;
+  const enabled = st.masterLimiter && !monitor.bypass;
+  monitor.node.parameters.get("ceiling").value = enabled ? 10 ** ((st.limiterDb ?? -1) / 20) : 0;
+}
+function stPreviewVolume(media, volume, bus) {
+  const monitor = stSession?.audioMonitor;
+  let route = monitor?.routes.get(media);
+  if (!route && monitor?.node && media.crossOrigin && media.readyState >= 2) {
+    try {
+      const gain = monitor.context.createGain();
+      const source = monitor.context.createMediaElementSource(media);
+      source.connect(gain);
+      route = { source, gain, bus: -1 };
+      monitor.routes.set(media, route);
+    } catch {}
+  }
+  if (!route) { media.volume = clamp(volume, 0, 1); return; }
+  if (route.bus !== bus) {
+    route.gain.disconnect();
+    route.gain.connect(monitor.node, 0, bus);
+    route.bus = bus;
+  }
+  media.volume = 1;
+  route.gain.gain.value = media.muted ? 0 : Math.max(0, volume);
+}
+const ST_METER_LABELS = ["Game", "Music", "SFX", "Before limiter", "Output"];
+function stPaintAudioMeters(peaks) {
+  for (let i = 0; i < ST_METER_LABELS.length; i++) {
+    const el = $("#stMeter" + i);
+    if (!el) continue;
+    const peak = peaks[i];
+    const db = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
+    el.firstChild.value = clamp(db + 60, 0, 60);
+    el.classList.toggle("over", peak >= 1);
+    el.lastChild.textContent = Number.isFinite(db) ? db.toFixed(1) + " dBFS" : "−∞";
+  }
+  const mic = $("#stMicPeak");
+  if (mic && stUi.playing) {
+    const layout = stTimes(), { start, dur } = layout;
+    let peak = 0, available = false;
+    st.clips.forEach((clip, i) => {
+      const lt = stUi.t - start[i];
+      if (lt < 0 || lt >= dur[i] || clip.freeze > 0 || clip.mute) return;
+      const data = stPeaks(clip.src);
+      const micTrack = data?.streams[1];
+      if (!micTrack?.length) return;
+      available = true;
+      const t = stClipFrameTime(clip, cMap(clip).src(lt));
+      const sample = micTrack[clamp(Math.floor(t * data.rate), 0, micTrack.length - 1)];
+      peak = Math.max(peak, (sample / 255) ** 2 * stClipGain(layout, i, lt) * stBus("mic"));
+    });
+    mic.textContent = available && peak > 0 ? `Mic estimate · ${(20 * Math.log10(peak)).toFixed(1)} dBFS` : "Mic estimate · no signal";
+  } else if (mic) mic.textContent = "Mic estimate · paused";
+}
+
 // ---------------- mixer ----------------
 const ST_MICCLEAN = [[0, "Off"], [0.35, "Light"], [0.6, "Normal"], [1, "Strong"]];
 function stMixerPanel() {
@@ -4027,7 +4284,25 @@ function stMixerPanel() {
       h("button", { class: "st-ms" + (b.mute ? " m" : ""), title: "Mute", onclick: () => { stPush(); b.mute = !b.mute; stChanged(true); } }, "M"),
       h("button", { class: "st-ms" + (b.solo ? " s" : ""), title: "Solo", onclick: () => { stPush(); b.solo = !b.solo; stChanged(true); } }, "S"));
   };
+  const monitor = stSession?.audioMonitor;
   return panel("Mixer",
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !!st.masterLimiter, onchange: (e) => {
+      stPush(); st.masterLimiter = e.target.checked; stSetPreviewLimiter(); stChanged(true);
+    } }), h("span", {}, "Master limiter")),
+    st.masterLimiter ? stSlider("Ceiling", -12, -0.1, 0.1, () => st.limiterDb ?? -1, (v) => {
+      st.limiterDb = v; stSetPreviewLimiter();
+    }, (v) => v.toFixed(1) + " dB") : null,
+    monitor?.node ? h("div", { class: "st-audio-meters" },
+      ...ST_METER_LABELS.map((label, i) => h("label", { class: "st-audio-meter" }, label,
+        h("span", { id: "stMeter" + i }, h("meter", { min: 0, max: 60, value: 0, "aria-label": label + " level" }), h("output", {}, "−∞")))),
+      h("small", { id: "stMicPeak", class: "muted" }, "Mic estimate · paused"),
+      st.masterLimiter ? h("button", { class: "btn ghost small", "aria-pressed": String(!!monitor.bypass), onclick: (e) => {
+        monitor.bypass = !monitor.bypass;
+        e.currentTarget.setAttribute("aria-pressed", String(monitor.bypass));
+        e.currentTarget.textContent = monitor.bypass ? "Hear with limiter" : "Hear without limiter";
+        stSetPreviewLimiter();
+      } }, monitor.bypass ? "Hear with limiter" : "Hear without limiter") : null)
+      : h("button", { class: "btn ghost small", disabled: !!monitor || !st.clips.length, onclick: stStartAudioMonitor }, "Monitor preview audio"),
     row("game", "Game", "A1: game sound of your clips (plus picture-in-picture sound)"),
     row("mic", "Mic", "A2: your voice, when it was recorded as its own track"),
     h("div", { class: "st-micclean" },
@@ -4086,7 +4361,7 @@ function kfToggle(it, prop, t) {
 function stItemLt(kind, it) {
   if (kind === "clip") {
     const L = stTimes(), i = st.clips.indexOf(it), lt = stUi.t - (L.start[i] ?? 0);
-    return lt >= 0 && lt < (L.dur[i] ?? 0) ? cMap(it).src(lt) : it.in;
+    return stClipFrameTime(it, lt >= 0 && lt < (L.dur[i] ?? 0) ? cMap(it).src(lt) : it.in);
   }
   return stUi.t - it.at;
 }
@@ -4094,7 +4369,7 @@ function stItemLt(kind, it) {
 function kfTimes(kind, it) {
   if (!kfAny(it)) return [];
   const ts = [...new Set(Object.values(it.kf).flat().map(([t]) => +t.toFixed(3)))];
-  return kind === "clip" ? ts.map((t) => (t - it.in) / (it.speed || 1)) : ts;
+  return kind === "clip" ? ts.map((t) => cMap(it).out(stClipFrameTime(it, t))) : ts;
 }
 // a slider that can be keyframed: the ◆ adds / removes a key at the playhead
 function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
@@ -4171,7 +4446,12 @@ function stSyncOverlays(t, gf) {
     if (!el || el.dataset.src !== o.src) {
       stReleaseMedia(el?.querySelector("video"));
       el?.remove();
-      const media = o.kind === "image" ? h("img", { src: convertFileSrc(o.src), draggable: false }) : h("video", { src: convertFileSrc(o.src), preload: "auto", playsinline: true });
+      const media = o.kind === "image" ? h("img", { src: convertFileSrc(o.src), draggable: false })
+        : h("video", { preload: "auto", playsinline: true, crossorigin: stSession?.audioMonitor?.node ? "anonymous" : null });
+      if (o.kind !== "image") {
+        if (media.crossOrigin) stPreviewAudioFallback(media, o.src);
+        media.src = convertFileSrc(o.src);
+      }
       el = h("div", { class: "st-ov", "data-id": o.id }, media, h("div", { class: "st-ovborder" }), h("div", { class: "st-ovhandle" }));
       el.dataset.src = o.src;
       el.addEventListener("pointerdown", (e) => stOvDrag(e, o.id));
@@ -4207,7 +4487,7 @@ function stSyncOverlays(t, gf) {
       if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
       v.playbackRate = fwd ? clamp(stUi.rate, 0.0625, 16) : 1;
       v.muted = o.mute || stUi.rate !== 1;
-      v.volume = clamp((o.vol / 100) * fade * stBus("game") * (1 - gf), 0, 1);
+      stPreviewVolume(v, (o.vol / 100) * fade * stBus("game") * (1 - gf), 0);
       if (fwd && v.paused) v.play().catch(() => {});
       if (!fwd && !v.paused) v.pause();
     }
@@ -4630,7 +4910,7 @@ const ST_FX_GROUPS = {
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
 const ST_TAB_EXTRA = { "st-fxhint": "fx", "st-fxfoot": "fx" };
-const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", "Vertical reframe": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
@@ -5177,6 +5457,10 @@ function stAutoEditDialog() {
 
 // ---------------- effect regions (A -> B) ----------------
 const ST_FXR_PRESETS = [
+  ["Chromatic recoil", { kf: { chroma: [[0, 0], [0.13, 0.85], [0.45, 0]], shake: [[0, 0.6], [0.4, 0]], zoom: [[0, 1.12], [0.6, 1]] } }, "Animated"],
+  ["Neon surges", { kf: { glow: [[0, 0], [0.22, 0.8], [0.45, 0.18], [0.65, 0.65], [1, 0]], colorPop: [[0, 0], [0.45, 0.95], [1, 0]] }, popHue: 300 }, "Animated"],
+  ["Tape recovery", { kf: { glitch: [[0, 0.9], [0.28, 0.2], [0.5, 0]], vhs: [[0, 1], [0.45, 0.65], [1, 0]], pixelate: [[0, 0.6], [0.33, 0]] } }, "Animated"],
+  ["Lens snap", { kf: { blur: [[0, 0.65], [0.3, 0]], sharpen: [[0, 0], [0.35, 0.65], [1, 0]], zoomBlur: [[0, 0.5], [0.3, 0]] } }, "Animated"],
   ["Impact punch", { kf: { zoom: [[0, 1], [0.12, 1.28], [0.65, 1]], lightFlash: [[0, 0], [0.12, 0.54], [0.4, 0]] } }, "Animated"],
   ["Rack focus", { blur: 0.65, glow: 0.3, kf: { strength: [[0, 1], [0.48, 0], [1, 0]] } }, "Animated"],
   ["Crash zoom", { zoomBlur: 0.55, kf: { zoom: [[0, 1], [0.42, 1.52], [0.72, 1.52], [1, 1]], strength: [[0, 0.25], [0.42, 1], [1, 0]] } }, "Animated"],
@@ -5330,12 +5614,12 @@ function stEffClip(c, t, targetOverlay = "") {
     if (k <= 0) continue;
     e.fx.lightFlash = Math.max(e.fx.lightFlash || 0, stRegionValue(r, "lightFlash", lt) * k);
     for (const f of ST_FXKEYS) {
-      const amount = r[f] || 0;
-      if (amount <= 0) continue;
+      const amount = stRegionValue(r, f, lt);
+      if (amount <= 0 && !(r.blend === "mix" && kfHas(r, f))) continue;
       const base = e.fx[f] || 0;
       e.fx[f] = r.blend === "mix" ? base + (amount - base) * k : Math.min(1, base + amount * k);
     }
-    if (r.colorPop > 0) e.fx.popHue = r.popHue || 0;
+    if (stRegionValue(r, "colorPop", lt) > 0) e.fx.popHue = r.popHue || 0;
     e.color.exposure += r.exposure * k;
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;

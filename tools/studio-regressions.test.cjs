@@ -426,7 +426,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 10 }
+      ? { v: 12 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -691,4 +691,67 @@ test("range export retains original timeline offsets and looping wraps at the ra
   assert.equal(run("full.rangeStart"), undefined);
   near(run("stUi.t"), 3.25);
   assert.equal(run("stUi.clock0"), 2250);
+});
+
+test("vertical crop follows a source point and reverse corrections use the displayed source time", () => {
+  const { run } = loadStudio({ clips: [{ ...clip("game", 10), reverse: true }] });
+  near(run("stReframePan(0.5, 0.5, 1920, 1080, 1)[0]"), 0.5);
+  near(run("stReframePan(0.8, 0.5, 1920, 1080, 1)[0]"), (0.8 * 1920 - 303.75) / (1920 - 607.5));
+  near(run("stReframePan(0.01, 0.99, 1920, 1080, 1)[0]"), 0);
+  near(run("stUi.t = 2; stItemLt('clip', st.clips[0])"), 8);
+  near(run("kfTimes('clip', { ...st.clips[0], kf: { panX: [[8, 0.4]] } })[0]"), 2);
+});
+
+test("per-effect keys independently animate a stack and export without collapsing its channels", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.fxr = [
+      { ...ST_FXR0, at: 0, dur: 4, rampIn: 0, rampOut: 0, glitch: 0.8 },
+      { ...ST_FXR0, at: 0, dur: 4, rampIn: 0, rampOut: 0, blend: "mix",
+        strength: 0.5, kfEase: "linear", kf: { glitch: [[0, 1], [2, 0]], glow: [[0, 0], [2, 0.8]] } },
+    ];
+    const animated = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(animated));
+    const middle = stEffClip(st.clips[0], 1).c.fx;
+    const end = stEffClip(st.clips[0], 2).c.fx;
+    const spec = stBuildSpec("QA", "yt1080");
+  `);
+  assert.equal(run("animated.v"), 10);
+  near(run("middle.glitch"), 0.65);
+  near(run("middle.glow"), 0.2);
+  near(run("end.glitch"), 0.4);
+  near(run("end.glow"), 0.4);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(spec.fxRegions[1].kf.glitch)")), [[0, 1], [2, 0]]);
+});
+
+test("the monitored stereo mix respects the limiter ceiling and reports input clipping", () => {
+  const file = readFileSync(join(__dirname, "../app/src/studio-audio-worklet.js"), "utf8");
+  let processor;
+  const messages = [];
+  vm.runInNewContext(file, {
+    sampleRate: 48000,
+    AudioWorkletProcessor: class { port = { postMessage: (peaks) => messages.push([...peaks]) }; },
+    registerProcessor: (_, implementation) => { processor = implementation; },
+  });
+  const monitor = new processor();
+  const length = 4096;
+  const inputs = [
+    [new Float32Array(length).fill(0.8), new Float32Array(length).fill(0.4)],
+    [new Float32Array(length).fill(0.7)],
+    [],
+  ];
+  const [left, right] = [new Float32Array(length), new Float32Array(length)];
+  monitor.process(inputs, [[left, right]], { ceiling: [0.75] });
+  near(left[0], 0.75);
+  assert.ok(Math.abs(right[0] - 0.55) < 1e-6);
+  assert.ok(messages[0][3] > 1);
+  near(messages[0][4], 0.75);
+
+  monitor.process(inputs, [[left, right]], { ceiling: [0] });
+  near(left[0], 1.5);
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  assert.equal(run("stBuildSpec('QA', 'yt1080').limiterDb"), undefined);
+  run("st.masterLimiter = true; st.limiterDb = -2.5;");
+  assert.equal(run("stBuildSpec('QA', 'yt1080').limiterDb"), -2.5);
+  assert.equal(run("stWriteProject(st).v"), 11);
 });
