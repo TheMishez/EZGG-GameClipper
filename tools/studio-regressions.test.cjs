@@ -16,6 +16,7 @@ function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
     document: { addEventListener() {} },
     $: (selector) => ({ "#stTl": timeline, "#stZoom": slider })[selector],
     clips: [],
+    structuredClone,
     fixture: { clips, markers, Controller: AbortController },
     S: {},
     exportsDir: () => "Exports/",
@@ -425,7 +426,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 9 }
+      ? { v: 10 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -632,4 +633,33 @@ test("clip Smoothness is visible only on the Speed tab", () => {
     }));
   `);
   assert.deepEqual(JSON.parse(visible), [["clip", false], ["speed", true], ["color", false], ["fx", false]]);
+});
+
+test("animated presets fit the webcam's timeline interval and can be bypassed without losing keys", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", kind: "video", at: 2, dur: 1 }];
+    stPush = () => {};
+    stChanged = () => {};
+    stDropPreset("Impact punch", 0, null, "Animated", "cam");
+    const effect = st.fxr[0];
+    const camPeak = stEffClip(st.clips[0], 2.12, "cam").zoom;
+    const gamePeak = stEffClip(st.clips[0], 2.12).zoom;
+  `);
+  near(run("camPeak"), 1.28);
+  near(run("gamePeak"), 1);
+  near(run("effect.at"), 2);
+  near(run("effect.dur"), 1);
+  assert.equal(run("stBuildSpec('QA', 'yt1080').fxRegions[0].targetOverlay"), "cam");
+  run(`
+    effect.bypassed = true;
+    const saved = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(saved));
+  `);
+  assert.equal(run("saved.v"), 9);
+  near(run("stEffClip(st.clips[0], 2.12, 'cam').zoom"), 1);
+  assert.equal(run("stBuildSpec('QA', 'yt1080').fxRegions.length"), 0);
+  run("st.fxr[0].bypassed = false");
+  near(run("stEffClip(st.clips[0], 2.12, 'cam').zoom"), 1.28);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(st.fxr[0].kf.zoom)")), [[0, 1], [0.12, 1.28], [0.65, 1]]);
 });
