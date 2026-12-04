@@ -609,3 +609,49 @@ test("webcam masks use the overlay bounds, stay local, and retain timeline timin
   assert.deepEqual(spec.censors[0].kf.x, [[0, 0.4], [2, 0.5]]);
   assert.equal(spec.censors[1].targetOverlay, undefined);
 });
+
+test("Studio defaults to Essentials and keeps advanced panels searchable", () => {
+  const { run } = loadStudio();
+  assert.equal(run("stInspectorMode()"), "essentials");
+  const result = run(`
+    const panels = ["Clip", "Audio", "Speed ramp controls", "Color grading"].map((textContent, i) => ({
+      textContent, dataset: { advanced: String(i > 1) }, style: {}, classList: { toggle() {}, remove() {} },
+    }));
+    const wrapper = { querySelector: () => null, prepend() {}, append() {} };
+    let search;
+    h = (tag, attrs = {}) => {
+      if (tag === "input") search = attrs;
+      return { style: {} };
+    };
+    stInspSearch(wrapper, panels, "clip");
+    const initial = panels.map((p) => p.style.display);
+    search.oninput({ target: { value: "grading" } });
+    const matches = panels.map((p) => p.style.display);
+    search.oninput({ target: { value: "" } });
+    JSON.stringify([initial, matches, panels.map((p) => p.style.display)]);
+  `);
+  assert.deepEqual(JSON.parse(result), [
+    ["", "", "none", "none"],
+    ["none", "none", "none", ""],
+    ["", "", "none", "none"],
+  ]);
+});
+
+test("Preview clip starts at the selected clip and stops at its timeline end", () => {
+  const { run } = loadStudio({ clips: [clip("one", 4), clip("two", 3), clip("three", 2)] });
+  const result = run(`
+    const playback = [];
+    stStop = () => { stUi.playing = false; stUi.previewEnd = null; playback.push("stop"); };
+    stSeek = (t) => { stUi.t = t; playback.push(t); };
+    stToggle = () => { stUi.playing = true; };
+    stFollow = () => {};
+    stSession = {};
+    globalThis.performance = { now: () => 3100 };
+    stPreviewClip(st.clips[1]);
+    stUi.clock0 = 0;
+    stUi.t0 = stUi.t;
+    stTick();
+    JSON.stringify(playback);
+  `);
+  assert.deepEqual(JSON.parse(result), ["stop", 4, "stop", 7]);
+});

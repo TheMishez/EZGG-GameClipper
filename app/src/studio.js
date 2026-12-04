@@ -424,6 +424,14 @@ function stMark() { $$("#stCanvas button").forEach((b) => b.classList.toggle("on
 window.addEventListener("resize", () => { if (stSession) { stLayout(); stDrawTimeline(); } });
 
 // ---------------- media bin ----------------
+async function stPickClip() {
+  try {
+    const path = await invoke("pick_media", { kind: "video" });
+    if (path) await stAddClip(path, path.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""));
+  } catch {
+    toast("Couldn't open the selected video.");
+  }
+}
 function stRenderBin() {
   const bin = $("#stBin");
   if (!bin) return;
@@ -434,7 +442,7 @@ function stRenderBin() {
   bin.append(list);
   if (stUi.binTab === "clips") {
     list.append(h("div", { class: "st-row" },
-      h("button", { class: "btn ghost small", onclick: async () => { const p = await invoke("pick_media", { kind: "video" }); if (p) stAddClip(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "")); } }, "+ Video file…"),
+      h("button", { class: "btn ghost small", onclick: stPickClip }, "+ Video file…"),
       h("button", { class: "btn ghost small", onclick: async () => { const p = await invoke("pick_media", { kind: "image" }); if (p) stAddOverlay(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), "image", 3, stUi.t); } }, "+ Image / logo…")),
       h("button", { class: "btn small", style: "width:100%", onclick: stAutoEditDialog }, "⚡ Auto-edit highlights…"),
       h("p", { class: "muted small" }, "+ adds to the main video. ⧉ puts it on top as picture-in-picture (V2), e.g. a facecam or a replay. Drag onto any track."));
@@ -779,16 +787,74 @@ function stMoreMenu(anchor, items) {
   document.body.append(menu);
   setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
 }
+const ST_ESSENTIAL_PANELS = {
+  project: ["Project", "Export"],
+  clip: ["Clip", "Audio", "Speed", "Zoom & position"],
+  ov: ["Picture-in-picture", "Image", "Look", "Webcam effects", "Overlay effects", "Webcam masks", "Overlay masks"],
+  fxr: ["Effect region (A → B)", "Presets", "Blur area", "Pixelate area", "Black box", "Position and size"],
+  title: ["Text", "Position & motion"],
+  music: ["Music", "Sound effect"],
+  sub: ["Subtitle line"],
+};
+function stInspectorMode() {
+  if (!stUi.inspectorMode) {
+    try { stUi.inspectorMode = localStorage.getItem("ezgg.studio.inspector") === "advanced" ? "advanced" : "essentials"; }
+    catch { stUi.inspectorMode = "essentials"; }
+  }
+  return stUi.inspectorMode;
+}
+function stEssentialPanel(kind, title) {
+  const panels = ST_ESSENTIAL_PANELS[kind];
+  return !panels || panels.includes(title.replace(/^🔲 /, ""));
+}
+function stInspectorActions(kind, item) {
+  const action = (label, onclick, disabled = false) => h("button", { type: "button", class: "btn ghost small", onclick, disabled }, label);
+  const openBin = (tab) => { stUi.binTab = tab; stRenderBin(); };
+  if (kind === "project") return [
+    action("Import video", stPickClip),
+    action("Titles & captions", () => openBin("titles"), !st.clips.length),
+    action("Music & sound", () => openBin("audio"), !st.clips.length),
+    action("Fit timeline", stZoomFit, !st.clips.length),
+  ];
+  if (kind === "clip" && item && !stIsLocked(kind, item)) return [
+    action("Preview clip", () => stPreviewClip(item)),
+    action("Split at playhead", () => {
+      if (!stSplitAt("clip", item.id, stUi.t)) toast("Move the playhead inside this clip to split it.");
+    }),
+    action("Add an effect", () => openBin("fx")),
+  ];
+  return [];
+}
+function stInspectorHeader(box, kind, item) {
+  const mode = stInspectorMode();
+  const buttons = ["Essentials", "Advanced"].map((name) => {
+    const value = name.toLowerCase(), selected = mode === value;
+    return h("button", { type: "button", class: selected ? "on" : "", "aria-pressed": String(selected), onclick: () => {
+      if (selected) return;
+      stUi.inspectorMode = value;
+      try { localStorage.setItem("ezgg.studio.inspector", value); } catch {}
+      stRenderInspector();
+      box.querySelector('.st-inspmode button.on')?.focus();
+    } }, name);
+  });
+  const actions = mode === "essentials" ? stInspectorActions(kind, item) : [];
+  box.prepend(h("div", { class: "st-insphead" },
+    h("div", { class: "seg wide st-inspmode", role: "group", "aria-label": "Inspector controls" }, ...buttons),
+    actions.length ? h("div", { class: "st-insp-actions" }, ...actions) : null));
+}
 function stCollapsePanels() {
   const box = $("#stInsp");
   if (!box) return;
   const kind = stUi.sel?.kind || "project", it = stSelItem();
   const panels = [...box.querySelectorAll(":scope > .ed-panel")];
+  const essentials = stInspectorMode() === "essentials";
+  const hasEssentials = panels.some((p) => stEssentialPanel(kind, p.querySelector(":scope > h3")?.textContent.split(" · ")[0].trim() || ""));
   panels.forEach((p, i) => {
     const h3 = p.querySelector(":scope > h3");
     if (!h3 || p.dataset.fold) return;
     p.dataset.fold = "1";
     const title = h3.textContent.split(" · ")[0].trim();
+    p.dataset.advanced = String(essentials && hasEssentials && !stIsLocked(kind, it) && !stEssentialPanel(kind, title));
     const key = kind + ":" + title;
     const body = h("div", { class: "ed-pbody" });
     [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
@@ -806,17 +872,19 @@ function stCollapsePanels() {
     };
   });
   stInspSearch(box, panels, kind);
+  stInspectorHeader(box, kind, it);
 }
 // Find a setting: filters the panels to the ones that have it (and opens them). Fold all closes everything.
 function stInspSearch(box, panels, kind) {
-  if (panels.length < 3 || box.querySelector(".st-isearch")) return;
+  if (box.querySelector(".st-isearch")) return;
   const selKey = (stUi.sel?.kind || "") + ":" + (stUi.sel?.id || "");
   if (stUi.inspQKey !== selKey) { stUi.inspQ = ""; stUi.inspQKey = selKey; }
   const apply = (q) => {
     q = q.trim().toLowerCase();
     let shown = 0;
     for (const p of panels) {
-      const hit = !q || p.textContent.toLowerCase().includes(q);
+      const hit = q ? p.textContent.toLowerCase().includes(q) : p.dataset.advanced !== "true";
+      p.classList.toggle("st-search-hit", !!q && hit);
       p.style.display = hit ? "" : "none";
       if (q && hit) p.classList.remove("closed");
       shown += hit;
@@ -835,9 +903,8 @@ function stInspSearch(box, panels, kind) {
       }
       try { localStorage.setItem("ezgg.studio.open", JSON.stringify(stUi.open)); } catch {}
     } }, "▴ Fold all"));
-  box.prepend(bar);
-  box.append(none);
-  if (stUi.inspQ) apply(stUi.inspQ);
+  if (panels.length >= 3) { box.prepend(bar); box.append(none); }
+  apply(panels.length >= 3 ? stUi.inspQ || "" : "");
 }
 function stTrackLockKey(kind, item) {
   if (!item) return null;
@@ -1011,7 +1078,8 @@ function stRenderInspectorInner() {
         h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
       stColorPanel(c),
       ...stFxPanel(c));
-    stClipTabs(box);
+    if (stInspectorMode() === "advanced") stClipTabs(box);
+    else box.querySelector(".st-fxhint")?.remove();
   } else if (kind === "title") {
     const t = it;
     const colorRow = (label, get, put) => h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, label),
@@ -2075,6 +2143,13 @@ function stTick() {
   if (!stUi.playing) return;
   if (!stSession) return stStop();
   stUi.t = stUi.t0 + ((performance.now() - stUi.clock0) / 1000) * stUi.rate;
+  if (stUi.previewEnd != null && stUi.t >= stUi.previewEnd) {
+    const end = stUi.previewEnd;
+    stStop();
+    stSeek(end);
+    stFollow();
+    return;
+  }
   if (stUi.t >= stTotal()) { stStop(); stSeek(stUi.rate === 1 ? 0 : stTotal()); return; }
   if (stUi.t <= 0 && stUi.rate < 0) { stStop(); stSeek(0); return; }
   stPlace(stUi.t);
@@ -2084,7 +2159,7 @@ function stTick() {
 function stToggle() {
   if (stUi.playing) return stStop();
   if (!st.clips.length) return;
-  if (stUi.t >= stTotal() - 0.05) stUi.t = 0;
+  if (stUi.previewEnd == null && stUi.t >= stTotal() - 0.05) stUi.t = 0;
   stUi.rate = 1;
   stUi.playing = true;
   stUi.clock0 = performance.now();
@@ -2092,9 +2167,20 @@ function stToggle() {
   $("#stPlay").textContent = "⏸";
   stTick();
 }
+function stPreviewClip(clip) {
+  const index = st.clips.indexOf(clip);
+  if (index < 0) return;
+  const { start, dur } = stTimes();
+  if (dur[index] <= 0) return;
+  stStop();
+  stSeek(start[index]);
+  stUi.previewEnd = start[index] + dur[index];
+  stToggle();
+}
 // J / K / L shuttle: L = forward (press again for 2x, 4x), J = backward, K = stop
 function stShuttle(dir) {
   if (!st.clips.length) return;
+  stUi.previewEnd = null;
   if (dir === 0) return stStop();
   const cur = stUi.playing ? stUi.rate : 0;
   const next = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
@@ -2104,6 +2190,7 @@ function stShuttle(dir) {
   toast(next === 1 ? "Play" : `${next > 0 ? "▶▶" : "◀◀"} ${Math.abs(next)}×`, 900);
 }
 function stStop() {
+  stUi.previewEnd = null;
   stUi.rate = 1;
   for (const el of stUi.ovEls.values()) el.querySelector("video")?.pause();
   stUi.playing = false;

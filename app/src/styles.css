@@ -991,3 +991,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .ed-sub-preview.outline { -webkit-text-stroke:1.5px #000; paint-order:stroke fill; text-shadow:2px 2px 2px #000,-2px -2px 2px #000; }
 .ed-sub-preview.box { background:rgba(0,0,0,.72); border-radius:6px; padding:.18em .35em; width:max-content; max-width:90%; }
 .ed-sub-preview.plain { text-shadow:0 2px 5px #000,0 0 3px #000; }
+
+.st-insphead { flex-shrink: 0; display: grid; gap: 8px; }
+.st-insp-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.st-insp-actions button { white-space: normal; min-height: 32px; }
+.st-insp > .ed-panel.st-search-hit { display: flex !important; }
