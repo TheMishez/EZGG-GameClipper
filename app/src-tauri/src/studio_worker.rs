@@ -147,35 +147,29 @@ impl Drop for StagedExport {
 mod studio_worker_tests {
     use super::*;
 
-    fn shell(script: &str) -> Command {
-        #[cfg(windows)]
-        let mut command = Command::new("powershell.exe");
-        #[cfg(windows)]
-        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-        #[cfg(not(windows))]
-        let mut command = Command::new("sh");
-        #[cfg(not(windows))]
-        command.args(["-c", script]);
-        command
+    // CI installs Node before running these tests. Launch it directly so the
+    // fixture owns the pipes and its lifetime does not depend on shell startup.
+    fn fixture(script: &str) -> StudioExportWorker {
+        let mut command = Command::new("node");
+        command.args(["-e", script]);
+        StudioExportWorker::spawn(command).expect("launch Studio worker fixture with Node.js on PATH")
     }
 
     #[test]
     fn timed_out_worker_can_be_stopped_and_replaced() {
-        #[cfg(windows)]
-        let stalled = "[Console]::ReadLine() | Out-Null; Start-Sleep -Seconds 60";
-        #[cfg(not(windows))]
-        let stalled = "read line; exec sleep 60";
-        let mut worker = StudioExportWorker::spawn(shell(stalled)).unwrap();
+        let mut worker = fixture(r#"
+            require('node:readline').createInterface({ input: process.stdin })
+                .once('line', () => setTimeout(() => {}, 60_000));
+        "#);
         let result = worker.request("export_status".into(), Duration::from_millis(150));
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         worker.stop(Duration::ZERO).unwrap();
         assert!(worker.exited().unwrap());
 
-        #[cfg(windows)]
-        let echo = "while ($null -ne ($line = [Console]::ReadLine())) { [Console]::WriteLine($line) }";
-        #[cfg(not(windows))]
-        let echo = "exec cat";
-        let mut replacement = StudioExportWorker::spawn(shell(echo)).unwrap();
+        let mut replacement = fixture(r#"
+            require('node:readline').createInterface({ input: process.stdin })
+                .on('line', line => process.stdout.write(line + '\n'));
+        "#);
         let reply = replacement.request("export_status".into(), Duration::from_secs(10)).unwrap();
         assert_eq!(reply.trim(), "export_status");
         replacement.stop(Duration::from_secs(2)).unwrap();
@@ -184,11 +178,7 @@ mod studio_worker_tests {
 
     #[test]
     fn timeout_also_covers_a_blocked_write() {
-        #[cfg(windows)]
-        let sleep = "Start-Sleep -Seconds 60";
-        #[cfg(not(windows))]
-        let sleep = "exec sleep 60";
-        let mut worker = StudioExportWorker::spawn(shell(sleep)).unwrap();
+        let mut worker = fixture("setTimeout(() => {}, 60_000)");
         let result = worker.request("x".repeat(1024 * 1024), Duration::from_millis(150));
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         worker.stop(Duration::ZERO).unwrap();
@@ -216,9 +206,12 @@ mod studio_worker_tests {
 
     #[test]
     fn worker_exit_without_reply_is_reported() {
-        let mut worker = StudioExportWorker::spawn(shell("exit 7")).unwrap();
+        let mut worker = fixture("process.exit(7)");
         let error = worker.request("export_status".into(), Duration::from_secs(10)).unwrap_err();
-        assert!(matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof));
+        assert!(
+            matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof),
+            "expected the worker pipe to close, got {error:?}"
+        );
         worker.stop(Duration::ZERO).unwrap();
         assert!(worker.exited().unwrap());
     }
