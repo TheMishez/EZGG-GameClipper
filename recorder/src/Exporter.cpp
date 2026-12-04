@@ -241,7 +241,8 @@ struct Spec {
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
   std::vector<FxRegion> fxRegions;
-  struct Censor {  // blur / pixelate / black box over part of the picture (x, y, w, h: 0..1 of the frame)
+  struct Censor {  // blur / pixelate / black box (normalized to its target surface)
+    std::wstring targetOverlay;
     double start = 0, end = 0, x = 0, y = 0, w = 0, h = 0, amount = 0.6;
     std::string mode = "blur";
     bool round = false;
@@ -595,6 +596,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() != JsonValueType::Object) continue;
       auto r = JsonAsObject(v);
       Spec::Censor c;
+      c.targetOverlay = Str(r, L"targetOverlay");
       c.start = Num(r, L"start", 0);
       c.end = Num(r, L"end", 0);
       c.x = std::clamp(Num(r, L"x", 0.4), 0.0, 1.0);
@@ -1978,9 +1980,12 @@ struct Painter {
   }
   // tNow = output seconds; kf = index among kill-feed lines on screen (stacking)
   // blur / pixelate / black box over part of the current surface
-  void Censor(const Spec::Censor& c) {
-    const int x0 = std::clamp(int(c.x * ow), 0, ow), y0 = std::clamp(int(c.y * oh), 0, oh);
-    const int x1 = std::clamp(int((c.x + c.w) * ow + 0.5), 0, ow), y1 = std::clamp(int((c.y + c.h) * oh + 0.5), 0, oh);
+  void Censor(const Spec::Censor& c, double t) {
+    const double lt = t - c.start;
+    const double x = c.kf.At("x", lt, c.x), y = c.kf.At("y", lt, c.y);
+    const double w = c.kf.At("w", lt, c.w), h = c.kf.At("h", lt, c.h);
+    const int x0 = std::clamp(int(x * ow), 0, ow), y0 = std::clamp(int(y * oh), 0, oh);
+    const int x1 = std::clamp(int((x + w) * ow + 0.5), 0, ow), y1 = std::clamp(int((y + h) * oh + 0.5), 0, oh);
     const int rw = x1 - x0, rh = y1 - y0;
     if (rw < 2 || rh < 2) return;
     GdiFlush();
@@ -2677,6 +2682,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   struct OvState {
     std::unique_ptr<Painter> fxPainter;
     std::vector<uint8_t> fxPrevious;
+    std::vector<const Spec::Censor*> masks;
     std::unique_ptr<VSource> v;
     std::unique_ptr<AudioIn> a;
     std::vector<uint8_t> img;
@@ -2684,6 +2690,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     bool opened = false, closed = false, ok = false;
   };
   std::vector<OvState> ovs(s.overlays.size());
+  for (size_t k = 0; k < ovs.size(); ++k) {
+    const auto& overlay = s.overlays[k];
+    if (overlay.id.empty() || overlay.image) continue;
+    for (const auto& mask : s.censors)
+      if (mask.targetOverlay == overlay.id) ovs[k].masks.push_back(&mask);
+  }
+  const auto maskActive = [](const Spec::Censor& mask, double t) {
+    return t >= mask.start && t < mask.end;
+  };
   auto openOv = [&](size_t k) -> bool {
     auto& o = ovs[k];
     const auto& x = s.overlays[k];
@@ -2835,7 +2850,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         double zoom = 1, panX = 0, panY = 0, flash = 0;
         Segment effects;
         const Segment neutral;
-        if (!x.id.empty() && applyRegions(x.id, t, neutral, effects, zoom, panX, panY, flash)) {
+        const bool hasEffects = !x.id.empty() && applyRegions(x.id, t, neutral, effects, zoom, panX, panY, flash);
+        const bool hasMasks = std::any_of(o.masks.begin(), o.masks.end(), [&](const auto* mask) { return maskActive(*mask, t); });
+        if (hasEffects || hasMasks) {
           // Keep one reusable surface at source aspect, bounded by the export size.
           if (!o.fxPainter) {
             const double ratio = std::min({1.0, double(ow) / sw, double(oh) / shgt});
@@ -2855,9 +2872,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           const LONG top = std::clamp<LONG>(LONG((shgt - nh) * (1 + panY) / 2 + sy * shgt), 0, shgt - nh);
           surface.Draw(scan0, pitch, {left, top, left + nw, top + nh});
           if (effects.mblur <= 0) o.fxPrevious.clear();
-          baseEffects(surface, effects, o.fxPrevious, Painter::MakeLut(effects));
-          cpuLooks(surface, effects, t);
-          finishEffects(surface, effects, flash);
+          if (hasEffects) {
+            baseEffects(surface, effects, o.fxPrevious, Painter::MakeLut(effects));
+            cpuLooks(surface, effects, t);
+            finishEffects(surface, effects, flash);
+          }
+          if (hasMasks) {
+            for (const auto* mask : o.masks)
+              if (maskActive(*mask, t)) surface.Censor(*mask, t);
+          }
           GdiFlush();
           scan0 = surface.bits;
           sw = surface.ow;
@@ -3342,13 +3365,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
     painter.Use(0);
     drawOverlays(t);
-    for (const auto& c0 : s.censors)  // after the video and overlays, under titles
-      if (t >= c0.start && t < c0.end) {
-        Spec::Censor c = c0;
-        const double lt = t - c0.start;
-        c.x = c0.kf.At("x", lt, c0.x); c.y = c0.kf.At("y", lt, c0.y); c.w = c0.kf.At("w", lt, c0.w); c.h = c0.kf.At("h", lt, c0.h);
-        painter.Censor(c);
-      }
+    for (const auto& mask : s.censors)  // canvas masks run after the overlays
+      if (mask.targetOverlay.empty() && maskActive(mask, t)) painter.Censor(mask, t);
     for (const auto& z0 : s.vizzes)
       if (t >= z0.start && t < z0.end) {
         if (z0.kf.Empty()) { painter.Visualizer(z0, t); continue; }

@@ -425,7 +425,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 8 }
+      ? { v: 9 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -568,4 +568,44 @@ test("a legacy Soft focus match can be switched off without touching other adjus
   `);
   assert.equal(run("stOvFxNow(oldCam, 0, 1080, 400).filter"), "saturate(0.8)");
   assert.equal(run("oldCam.borderW"), 0.03);
+});
+
+test("webcam masks use the overlay bounds, stay local, and retain timeline timing on export", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", kind: "video", at: 2, dur: 3 }];
+    stChanged = () => {};
+    stSeek = (t) => { stUi.t = t; };
+    toast = () => {};
+    stAddCensor("pixel", 0, st.overlays[0]);
+    const local = st.fxr[0];
+    local.kf = { x: [[0, 0.4], [2, 0.5]] };
+    stAddCensor("black", 1);
+    const saved = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(saved));
+    const paints = [];
+    const overlay = {
+      clientWidth: 320, clientHeight: 180, hidden: false,
+      classList: { contains: () => overlay.hidden },
+      querySelector: (selector) => selector === "video" ? { videoWidth: 1920, videoHeight: 1080 } : null,
+      append() {},
+    };
+    stUi.ovEls.set("cam", overlay);
+    $ = (name) => name === "#stStage" ? { clientWidth: 1920, clientHeight: 1080 } : {};
+    h = () => ({});
+    stPaintCensorLayer = (_, masks, t, w, h) => paints.push([masks.map((mask) => mask.censor), w, h]);
+    stDrawCensors(2.5);
+    overlay.hidden = true;
+    stDrawCensors(2.5);
+  `);
+  assert.equal(run("saved.v"), 8);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(paints)")), [
+    [["black"], 1920, 1080], [["pixel"], 320, 180], [["black"], 1920, 1080],
+  ]);
+  const spec = JSON.parse(run("JSON.stringify(stBuildSpec('QA', 'yt1080'))"));
+  assert.equal(spec.censors[0].targetOverlay, "cam");
+  assert.equal(spec.censors[0].start, 2);
+  assert.equal(spec.censors[0].end, 5);
+  assert.deepEqual(spec.censors[0].kf.x, [[0, 0.4], [2, 0.5]]);
+  assert.equal(spec.censors[1].targetOverlay, undefined);
 });
