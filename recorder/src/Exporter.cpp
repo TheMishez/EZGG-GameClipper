@@ -214,6 +214,8 @@ struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
 
 struct Spec {
   std::wstring out;
+  bool selectedRange = false;
+  double rangeStart = 0, rangeEnd = 0;
   std::vector<Segment> segs;
   std::string aspect = "original";
   double cropX = 0.5;
@@ -324,6 +326,15 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   JsonObject o{nullptr};
   if (!JsonObject::TryParse(winrt::to_hstring(json), o)) { err = "bad spec"; return false; }
   s.out = Str(o, L"out");
+  if (o.HasKey(L"rangeStart") || o.HasKey(L"rangeEnd")) {
+    s.selectedRange = true;
+    s.rangeStart = Num(o, L"rangeStart", -1);
+    s.rangeEnd = Num(o, L"rangeEnd", -1);
+    if (!std::isfinite(s.rangeStart) || !std::isfinite(s.rangeEnd) || s.rangeStart < 0 || s.rangeEnd <= s.rangeStart) {
+      err = "Invalid selected export range";
+      return false;
+    }
+  }
   if (o.HasKey(L"segments") && o.GetNamedValue(L"segments").ValueType() == JsonValueType::Array) {
     for (auto v : o.GetNamedArray(L"segments")) {
       if (v.ValueType() != JsonValueType::Object) continue;
@@ -684,6 +695,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 }
 
 bool CanCopy(const Spec& s) {
+  if (s.selectedRange) return false;
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
@@ -2565,14 +2577,20 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     tr[i].at = outDur;
     outDur += tr[i].dur - tr[i].trDur;
   }
+  const auto renderRange = studio::ResolveExportWindow(outDur, s.selectedRange, s.rangeStart, s.rangeEnd);
+  const double renderDur = renderRange.Duration();
+  if (s.selectedRange && renderDur < 1.0 / ofps) {
+    err = "The selected export range is shorter than one output frame";
+    return false;
+  }
   uint32_t kbps = s.bitrateKbps;
   if (s.targetMB > 0) {
     // leave ~7% for container + audio
-    kbps = uint32_t(s.targetMB * 8.0 * 1048.576 * 0.93 / std::max(1.0, outDur)) - 128;
+    kbps = uint32_t(s.targetMB * 8.0 * 1048.576 * 0.93 / std::max(1.0, renderDur)) - 128;
     kbps = std::max<uint32_t>(kbps, 400);
   }
   if (!kbps) kbps = std::clamp<uint32_t>(uint32_t(double(ow) * oh * fps * 0.11 / 1000), 4000, 80000);
-  Log("Export: %dx%d @ %u fps, %u kbps, %.1fs, %zu segment(s), %d transition(s)", ow, oh, ofps, kbps, outDur, s.segs.size(), nTrans);
+  Log("Export: %dx%d @ %u fps, %u kbps, %.1fs, %zu segment(s), %d transition(s)", ow, oh, ofps, kbps, renderDur, s.segs.size(), nTrans);
 
   // ---- writer: H.264 + AAC (plays everywhere, Discord embeds it) ----
   com_ptr<IMFAttributes> wa;
@@ -2674,7 +2692,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   std::vector<std::unique_ptr<AudioIn>> audioIn;
   for (auto& a : s.audio) {
     auto in = std::make_unique<AudioIn>();
-    if (in->Open(a.src, a.from)) audioIn.push_back(std::move(in));
+    if (a.at >= renderRange.end || a.at + a.dur <= renderRange.start) { audioIn.push_back(nullptr); continue; }
+    const double from = a.from + std::max(0.0, renderRange.start - a.at - 0.15);
+    if (in->Open(a.src, from)) audioIn.push_back(std::move(in));
     else { Log("Export: can't read audio from %s", Utf8(a.src).c_str()); audioIn.push_back(nullptr); }
   }
 
@@ -2707,10 +2727,11 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (x.image) o.ok = LoadImageBGRA(x.src, o.iw, o.ih, o.img);
     else {
       o.v = std::make_unique<VSource>();
-      o.ok = o.v->Open(x.src, x.from);
+      const double from = x.from + std::max(0.0, renderRange.start - x.at);
+      o.ok = o.v->Open(x.src, from);
       if (o.ok && !o.v->audio.empty() && !x.mute) {
         o.a = std::make_unique<AudioIn>();
-        if (!o.a->Open(x.src, x.from, o.v->audio[0])) o.a.reset();
+        if (!o.a->Open(x.src, std::max(x.from, from - 0.15), o.v->audio[0])) o.a.reset();
       }
     }
     if (!o.ok) Log("Export: can't open overlay %s", Utf8(x.src).c_str());
@@ -2904,7 +2925,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (t.opened) return !t.closed && t.v;
     t.opened = true;
     t.v = std::make_unique<VSource>();
-    if (!t.v->Open(t.g->src, t.g->start)) { t.v.reset(); return false; }
+    const double srcStart = t.g->reverse ? t.g->start : t.map.Src(std::max(0.0, renderRange.start - t.at));
+    if (!t.v->Open(t.g->src, srcStart)) { t.v.reset(); return false; }
     t.crop = cropFor(t.v->w, t.v->h, t.g);
     t.dst = dstFor(t.crop);
     for (size_t ai = 0; ai < t.v->audio.size(); ++ai) {
@@ -2912,7 +2934,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       auto in = std::make_unique<AudioIn>();
       // the mic (2nd sound track) can be cleaned; it starts reading 1 s early so the noise is learned by the cut
       const bool clean = ai == 1 && s.micClean > 0 && !t.g->reverse;
-      if (in->Open(t.g->src, clean ? std::max(0.0, t.g->start - 1.0) : t.g->start, si)) {
+      const double audioStart = srcStart > t.g->start ? std::max(t.g->start, srcStart - 0.35) : t.g->start;
+      if (in->Open(t.g->src, clean ? std::max(0.0, audioStart - 1.0) : audioStart, si)) {
         if (clean) in->dn = std::make_unique<Denoise>(int(in->rate), s.micClean);
         t.a.push_back(std::move(in));
       } else t.a.push_back(nullptr);
@@ -2968,7 +2991,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   };
 
   // ---- audio: rendered in 0.1 s chunks just ahead of the video ----
-  const int64_t totalSamples = int64_t(outDur * kRate);
+  const int64_t totalSamples = int64_t(renderDur * kRate);
   int64_t audioDone = 0;
   auto renderAudio = [&](int64_t upTo) {
     if (!haveAudio) return;
@@ -2976,7 +2999,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     while (audioDone < upTo && !cancel) {
       const size_t n = size_t(std::min<int64_t>(4800, totalSamples - audioDone));
       std::vector<float> out(n * 2, 0.f);
-      const double w0 = double(audioDone) / kRate, w1 = double(audioDone + int64_t(n)) / kRate;
+      const double audioTime = double(audioDone) / kRate;
+      const double w0 = renderRange.TimelineAt(audioTime);
+      const double w1 = renderRange.TimelineAt(double(audioDone + int64_t(n)) / kRate);
       for (size_t k = 0; k < tr.size(); ++k) {
         Track& t = tr[k];
         if (t.at >= w1 || t.at + t.dur <= w0 || t.closed) continue;
@@ -3078,7 +3103,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); ++i) pcm[i] = int16_t(std::clamp(out[i], -32768.f, 32767.f));
-      writeAudio(pcm, int64_t(w0 * 1e7));
+      writeAudio(pcm, int64_t(audioTime * 1e7));
       audioDone += int64_t(n);
     }
   };
@@ -3252,7 +3277,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   };
 
   const int64_t frameDur = 10'000'000 / ofps;
-  const int64_t totalFrames = std::max<int64_t>(1, int64_t(outDur * ofps));
+  const int64_t totalFrames = std::max<int64_t>(1, int64_t(renderDur * ofps));
   const DWORD bytes = DWORD(ow) * oh * 4;
 
   // ---- encode thread: colour conversion + encoder, while this thread draws the next frame ----
@@ -3334,8 +3359,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 
   for (int64_t f = 0; f < totalFrames && !cancel; ++f) {
     const auto d0 = std::chrono::steady_clock::now();
-    const double t = double(f) / ofps;
-    renderAudio(int64_t((t + 0.3) * kRate));
+    const double outputTime = double(f) / ofps;
+    const double t = renderRange.TimelineAt(outputTime);
+    renderAudio(int64_t((outputTime + 0.3) * kRate));
     // which tracks are on screen (two during a transition)
     int a = -1, b = -1;
     for (size_t k = 0; k < tr.size(); ++k) {
@@ -3409,7 +3435,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       queue.push_back(std::move(fr));
     }
     qcv.notify_all();
-    progress = float(t / std::max(0.1, outDur));
+    progress = float(outputTime / std::max(0.1, renderDur));
   }
   stopEncoder();
   renderAudio(totalSamples);
@@ -3421,7 +3447,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     char buf[400];
     snprintf(buf, sizeof(buf),
              "{\"secs\":%.2f,\"fps\":%.1f,\"speed\":%.2f,\"drawMs\":%.2f,\"encodeMs\":%.2f,\"waitMs\":%.2f,\"decode\":\"%s\",\"nv12\":%s}",
-             secs, n / std::max(0.001, secs), outDur / std::max(0.001, secs), drawNs / 1e6 / n, encNs / 1e6 / n, waitNs / 1e6 / n,
+             secs, n / std::max(0.001, secs), renderDur / std::max(0.001, secs), drawNs / 1e6 / n, encNs / 1e6 / n, waitNs / 1e6 / n,
              g_decodedOnGpu > 0 ? (g_decodedOnCpu > 0 ? "mixed" : "GPU") : "CPU", nv12 ? "true" : "false");
     std::lock_guard lk(g_rendM);
     g_stats = buf;
