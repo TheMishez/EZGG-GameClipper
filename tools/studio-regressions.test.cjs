@@ -609,3 +609,27 @@ test("webcam masks use the overlay bounds, stay local, and retain timeline timin
   assert.deepEqual(spec.censors[0].kf.x, [[0, 0.4], [2, 0.5]]);
   assert.equal(spec.censors[1].targetOverlay, undefined);
 });
+
+test("clip Smoothness is visible only on the Speed tab", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  const visible = run(`
+    let bar;
+    const panel = (textContent) => ({
+      hidden: false,
+      querySelector: () => ({ textContent }),
+      classList: { contains: () => false, toggle(_, hidden) { this.owner.hidden = hidden; } },
+      after: (node) => { bar = node; },
+    });
+    const panels = ["Clip", "Speed", "Smoothness", "Color"].map(panel);
+    for (const p of panels) p.classList.owner = p;
+    h = (tag, attrs, ...kids) => tag === "button"
+      ? { dataset: { t: attrs["data-t"] }, click: attrs.onclick, classList: { toggle() {} } }
+      : { querySelectorAll: () => kids.flat() };
+    stClipTabs({ children: panels });
+    JSON.stringify(bar.querySelectorAll("button").map((button) => {
+      button.click();
+      return [button.dataset.t, !panels[2].hidden];
+    }));
+  `);
+  assert.deepEqual(JSON.parse(visible), [["clip", false], ["speed", true], ["color", false], ["fx", false]]);
+});

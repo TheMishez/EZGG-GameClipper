@@ -4563,7 +4563,7 @@ const ST_FX_GROUPS = {
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
 const ST_TAB_EXTRA = { "st-fxhint": "fx", "st-fxfoot": "fx" };
-const ST_TAB_OF = { Speed: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
