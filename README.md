@@ -202,7 +202,11 @@ In **Effects**, use **Animated** to find keyframed presets such as Impact punch,
 
 Use **Range** above the timeline to set start and end points at the playhead. **Loop preview** repeats those seconds, and **Export selected range** renders the same portion with your export preset. The selection belongs to the current Studio session.
 
-Projects with a disabled FX block save in format version 9. Studio saves projects with overlay masks in format version 8. Projects with active overlay preset toggles and no overlay masks save in version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
+Select a gameplay clip and open **Vertical reframe**. **Center crosshair** sets a centered 9:16 crop. **Follow a subject** opens the full source frame so you can choose a patch to follow forward from the playhead. Studio creates editable position keyframes. Follow works best on subjects with clear edges and can lose the subject across cuts or occlusion.
+
+The FX inspector can keyframe individual effect amounts, including glow, shake, glitch, and VHS. Animated presets such as Chromatic recoil and Tape recovery demonstrate separate intensity curves for each effect.
+
+Projects with per-effect intensity keyframes use format version 10. Projects with a disabled FX block save in format version 9. Studio saves projects with overlay masks in format version 8. Projects with active overlay preset toggles and no overlay masks save in version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
 
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
 

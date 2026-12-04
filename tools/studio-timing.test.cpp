@@ -10,6 +10,15 @@ int main() {
     std::cerr << "Selected export window did not preserve the project clock\n";
     return 1;
   }
+  studio::Kf region;
+  region.linear = true;
+  region.k["glitch"] = {{0, 1}, {2, 0}};
+  double glitch = 0.8;
+  studio::BlendRegionFilter(glitch, region, "glitch", 2, 0, 0.5, true);
+  if (std::abs(glitch - 0.4) > 1e-9) {
+    std::cerr << "Mix did not animate a filter down to zero\n";
+    return 1;
+  }
   studio::Kf webcam;
   webcam.k["opacity"] = {{0, 0}, {4, 1}};
 
