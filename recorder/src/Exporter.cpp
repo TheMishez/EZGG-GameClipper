@@ -83,7 +83,21 @@ Kf ParseKf(const winrt::Windows::Data::Json::JsonObject& o) {
     std::sort(v.begin(), v.end());
     if (!v.empty()) f.k[winrt::to_string(kv.Key())] = std::move(v);
   }
-  f.linear = o.HasKey(L"kfEase") && o.GetNamedValue(L"kfEase").ValueType() == JsonValueType::String && o.GetNamedString(L"kfEase") == L"linear";
+  if (o.HasKey(L"kfEase")) {
+    const auto ease = o.GetNamedValue(L"kfEase");
+    if (ease.ValueType() == JsonValueType::String) f.linear = ease.GetString() == L"linear";
+    else if (ease.ValueType() == JsonValueType::Array && ease.GetArray().Size() == 4) {
+      const auto points = ease.GetArray();
+      std::array<double, 4> curve{};
+      for (uint32_t i = 0; i < curve.size(); ++i) {
+        const auto point = points.GetAt(i);
+        if (point.ValueType() != JsonValueType::Number) return f;
+        curve[i] = point.GetNumber();
+        if (!std::isfinite(curve[i]) || curve[i] < 0 || curve[i] > 1) return f;
+      }
+      f.bezier = curve;
+    }
+  }
   return f;
 }
 
@@ -95,6 +109,7 @@ struct Segment {
   bool mute = false;
   double fadeIn = 0, fadeOut = 0;  // seconds of dip-to-colour at the start / end
   COLORREF fadeColor = RGB(0, 0, 0);
+  double opacity = 1;  // gameplay visibility against black
   double zoom = 1, panX = -1, panY = 0.5;  // panX < 0 = use the global cropX
   Kf kf;  // zoom / panX / panY over the clip's source time
   double bright = 1, contrast = 1, sat = 1;
@@ -125,7 +140,7 @@ struct Segment {
   std::string trEase = "inout";
   std::string trAudio;  // sound across the transition: cross | dip | cut ("" = by type)
   bool Plain() const {
-    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && kf.Empty() && bright == 1 &&
+    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && opacity == 1 && zoom == 1 && panX < 0 && panY == 0.5 && kf.Empty() && bright == 1 &&
            contrast == 1 && sat == 1;
   }
 };
@@ -361,6 +376,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.fadeIn = std::clamp(Num(so, L"fadeIn", 0), 0.0, 10.0);
       g.fadeOut = std::clamp(Num(so, L"fadeOut", 0), 0.0, 10.0);
       g.fadeColor = Str(so, L"fadeColor") == L"white" ? RGB(255, 255, 255) : RGB(0, 0, 0);
+      g.opacity = std::clamp(Num(so, L"opacity", 1), 0.0, 1.0);
       g.zoom = std::clamp(Num(so, L"zoom", 1), 1.0, 4.0);
       g.panX = so.HasKey(L"panX") ? std::clamp(Num(so, L"panX", 0.5), 0.0, 1.0) : -1;
       g.panY = std::clamp(Num(so, L"panY", 0.5), 0.0, 1.0);
@@ -3296,6 +3312,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     }
     if (!gpuDone) cpuLooks(painter, G, t);
     finishEffects(painter, G, flash);
+    const double opacity = std::clamp(T.g->kf.At("opacity", srcOut, T.g->opacity), 0.0, 1.0);
+    if (opacity < 1) painter.Grade(1, 1, 1, 1 - opacity, RGB(0, 0, 0));
     double fa = 0;
     if (G.fadeIn > 0 && lt < G.fadeIn) fa = std::max(fa, 1 - lt / G.fadeIn);
     if (G.fadeOut > 0 && lt > T.dur - G.fadeOut) fa = std::max(fa, (lt - (T.dur - G.fadeOut)) / G.fadeOut);

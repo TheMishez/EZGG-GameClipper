@@ -426,7 +426,7 @@ test("opening a future project or unsupported effect preserves the active projec
     toast = (message) => messages.push(message);
     go = () => { throw new Error("Opened an unsupported project"); };
     invoke = async (_, { name }) => name === "Future"
-      ? { v: 12 }
+      ? { v: ST_PROJECT_VERSION + 1 }
       : { v: 5, clips: [{ effect: { type: "unknown", parameters: {} } }] };
     (async () => {
       await stOpenProject("Future");
@@ -791,4 +791,30 @@ test("older projects retain game and voice ducking and no-mic media plays at ful
   `);
   near(run("stMicDuckGain(stMicDuckCurve(), 1)"), 1);
   assert.equal(run("Object.keys(stMicDuckExport()).length"), 0);
+});
+
+test("custom keyframe easing survives project reload and applies to gameplay, webcam and effects", () => {
+  const { run } = loadStudio({ clips: [clip("game", 4)] });
+  run(`
+    const curve = [0.42, 0, 0.58, 1];
+    const keys = [[0, 0], [4, 1]];
+    Object.assign(st.clips[0], { opacity: 0.8, kfEase: curve, kf: { opacity: keys } });
+    st.overlays = [{ id: "cam", src: "cam.mp4", kind: "video", layer: 2, at: 0, dur: 4,
+      kfEase: curve, kf: { opacity: keys } }];
+    st.fxr = [{ id: "fx", at: 0, dur: 4, kfEase: curve, kf: { strength: keys } }];
+    const saved = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(saved));
+  `);
+  assert.equal(run("saved.v"), 12);
+  const progress = run("kfAt(st.clips[0], 'opacity', 1)");
+  assert.ok(Math.abs(progress - 0.1291619) < 1e-6);
+  near(run("kfAt(st.overlays[0], 'opacity', 1)"), progress);
+  near(run("kfAt(st.fxr[0], 'strength', 1)"), progress);
+  near(run("kfProgress(0.25, 'smooth')"), 0.0625);
+  near(run("kfProgress(0.25, 'linear')"), 0.25);
+  const spec = run('stBuildSpec("curves", "yt1080")');
+  for (const item of [spec.segments[0], spec.overlays[0], spec.fxRegions[0]]) {
+    assert.deepEqual(Array.from(item.kfEase), [0.42, 0, 0.58, 1]);
+  }
+  near(spec.segments[0].opacity, 0.8);
 });

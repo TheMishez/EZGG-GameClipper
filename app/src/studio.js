@@ -743,7 +743,7 @@ function stPanelActive(title, it, kind) {
   const anyFx = ST_FXKEYS.some((k) => fx[k] > 0);
   switch (title) {
     case "Speed": return c.speed !== 1 || c.ramp?.length > 0 || !!c.reverse || c.freeze > 0;
-    case "Fades": return c.fadeIn > 0 || c.fadeOut > 0;
+    case "Fades": return c.fadeIn > 0 || c.fadeOut > 0 || c.opacity < 1 || kfHas(c, "opacity");
     case "Audio": return c.vol !== 100 || c.mute;
     case "Zoom & position": return kind === "fxr" ? c.zoom > 1 || c.panX || c.panY : c.zoom > 1 || c.panX !== 0.5 || c.panY !== 0.5;
     case "Color": return kind === "fxr" ? !!(c.exposure || c.temp || c.tint || c.hi || c.sh || c.vib || c.splitAmt || c.contrast !== 1 || c.sat !== 1) : !stGradeIdentity(c);
@@ -1013,6 +1013,7 @@ function stRenderInspectorInner() {
       c.freeze > 0 ? null : stSmoothPanel(c),
       ...(c.freeze > 0 ? [] : [stSectionPanel(c)]),
       panel("Fades",
+        stKfSlider("clip", c, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
         stSlider("Fade in", 0, 3, 0.05, () => c.fadeIn, (v) => (c.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => c.fadeOut, (v) => (c.fadeOut = v), (v) => v.toFixed(2) + "s"),
         stSegBtns([["black", "To black"], ["white", "To white"]], c.fadeColor, (v) => (c.fadeColor = v)),
@@ -1467,8 +1468,12 @@ function stPlace(t) {
     mo.px = eff.panX; mo.py = eff.panY;
     stFrame(slot, eff.c, src, mo);
     $("#stFl" + slot.k).style.cssText = `background:#fff;opacity:${mo.flash}`;
-    slot.fade.style.background = c.fadeColor === "white" ? "#fff" : "#000";
-    slot.fade.style.opacity = stClipFade(c, lt, L.dur[i]);
+    const fade = stClipFade(c, lt, L.dur[i]);
+    const opacity = clamp(kfAt(c, "opacity", src, c.opacity ?? 1), 0, 1);
+    const cover = 1 - opacity * (1 - fade);
+    const shade = c.fadeColor === "white" && cover > 0 ? 100 * fade / cover : 0;
+    slot.fade.style.background = `rgb(${shade}% ${shade}% ${shade}%)`;
+    slot.fade.style.opacity = cover;
     const fwd = stUi.playing && stUi.rate > 0;
     slot.v.playbackRate = clamp(speed * (fwd ? stUi.rate : 1), 0.0625, 16);
     const sa = c.slowAudio || "tape";
@@ -3920,7 +3925,7 @@ function stBuildSpec(fileName, presetKey, range = null) {
     out: dir + name + ".mp4",
     ...(range ? { rangeStart: range.start, rangeEnd: range.end } : {}),
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, slowAudio: c.slowAudio || "tape", volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
-      zoom: c.zoom, panX: c.panX, panY: c.panY, ...kfOut(c), brightness: c.bright, contrast: c.contrast, saturation: c.sat,
+      zoom: c.zoom, panX: c.panX, panY: c.panY, opacity: c.opacity, ...kfOut(c), brightness: c.bright, contrast: c.contrast, saturation: c.sat,
       ramp: c.ramp?.length ? c.ramp : undefined,
       color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,
         splitShadows: c.color.splitSh, splitHighlights: c.color.splitHi, splitAmount: c.color.splitAmt },
@@ -4369,6 +4374,28 @@ function stMixerPanel() {
 const KF_BOX = new Set(["x", "y", "w", "h"]);  // blur / visualizer boxes keep these in it.box
 function kfStatic(it, prop) { return it.box && KF_BOX.has(prop) ? it.box[prop] : it[prop]; }
 function kfSetStatic(it, prop, v) { if (it.box && KF_BOX.has(prop)) it.box[prop] = v; else it[prop] = v; }
+const ST_KF_CURVES = [
+  ["Linear", "linear"], ["Ease in", [0.42, 0, 1, 1]],
+  ["Ease out", [0, 0, 0.58, 1]], ["Ease in/out", [0.42, 0, 0.58, 1]],
+  ["Classic smooth", "smooth"],
+];
+function kfBezier(ease) {
+  return Array.isArray(ease) && ease.length === 4 && ease.every((v) => Number.isFinite(v) && v >= 0 && v <= 1);
+}
+function kfBezierCoord(t, a, b) {
+  return ((1 - t) * (3 * ((1 - t) * a + t * b)) + t * t) * t;
+}
+function kfProgress(p, ease) {
+  if (ease === "linear" || p <= 0 || p >= 1) return p;
+  if (!kfBezier(ease)) return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2;
+    if (kfBezierCoord(mid, ease[0], ease[2]) < p) lo = mid;
+    else hi = mid;
+  }
+  return kfBezierCoord((lo + hi) / 2, ease[1], ease[3]);
+}
 function kfAt(it, prop, t, def = kfStatic(it, prop)) {
   const k = it?.kf?.[prop];
   if (!k?.length) return def;
@@ -4378,8 +4405,7 @@ function kfAt(it, prop, t, def = kfStatic(it, prop)) {
   let i = 1;
   while (k[i][0] < t) i++;
   const [t0, v0] = k[i - 1], [t1, v1] = k[i];
-  let p = (t - t0) / Math.max(1e-6, t1 - t0);
-  if (it.kfEase !== "linear") p = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  const p = kfProgress((t - t0) / Math.max(1e-6, t1 - t0), it.kfEase);
   return v0 + (v1 - v0) * p;
 }
 const kfHas = (it, prop) => !!it?.kf?.[prop]?.length;
@@ -4426,6 +4452,102 @@ function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
     onclick: () => { stPush(); kfToggle(it, prop, lt()); stChanged(true); } }, "◆"));
   return row;
 }
+function stKfCurveEditor(it) {
+  const W = 264, H = 124, pad = 12;
+  const px = (v) => pad + v * (W - pad * 2);
+  const py = (v) => H - pad - v * (H - pad * 2);
+  const canvas = h("canvas", { width: W, height: H, "aria-hidden": "true" });
+  const graph = h("div", { class: "st-kfgraph" }, canvas);
+  let controls = kfBezier(it.kfEase) ? [...it.kfEase]
+    : it.kfEase === "linear" ? [0.33, 0.33, 0.67, 0.67] : [0.42, 0, 0.58, 1];
+  let drag = null;
+  const handles = [0, 2].map((index) => {
+    const move = (x, y) => {
+      const next = [...controls];
+      next[index] = Math.round(clamp(x, 0, 1) * 1000) / 1000;
+      next[index + 1] = Math.round(clamp(y, 0, 1) * 1000) / 1000;
+      if (next[index] === controls[index] && next[index + 1] === controls[index + 1]) return;
+      if (!drag?.changed) stPush();
+      if (drag) drag.changed = true;
+      controls = next;
+      it.kfEase = controls;
+      stUi.revision++;
+      stScheduleSave();
+      stRefreshFrame();
+      draw();
+    };
+    const finish = (e) => {
+      if (e.pointerId !== drag?.id) return;
+      const changed = drag.changed;
+      drag = null;
+      if (changed) stUpdateHistoryButtons();
+    };
+    return h("button", { type: "button", class: "st-kfhandle", title: "Drag or use arrow keys",
+      onpointerdown: (e) => {
+        if (e.button !== 0 || drag) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY, fromX: controls[index], fromY: controls[index + 1], changed: false };
+      },
+      onpointermove: (e) => {
+        if (e.pointerId !== drag?.id) return;
+        const rect = graph.getBoundingClientRect();
+        move(drag.fromX + (e.clientX - drag.x) * W / rect.width / (W - pad * 2),
+          drag.fromY - (e.clientY - drag.y) * H / rect.height / (H - pad * 2));
+      },
+      onpointerup: finish, onpointercancel: finish, onlostpointercapture: finish,
+      onkeydown: (e) => {
+        const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] }[e.key];
+        if (!delta) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.shiftKey ? 0.05 : 0.01;
+        move(controls[index] + delta[0] * step, controls[index + 1] + delta[1] * step);
+        stUpdateHistoryButtons();
+      },
+    });
+  });
+  graph.append(...handles);
+  const presets = ST_KF_CURVES.map(([name, value]) => h("button", { type: "button", class: "btn ghost small", onclick: () => {
+    stPush();
+    it.kfEase = Array.isArray(value) ? [...value] : value;
+    stChanged(true);
+  } }, name));
+  function draw() {
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = "#555";
+    ctx.strokeRect(px(0), py(1), px(1) - px(0), py(0) - py(1));
+    ctx.beginPath();
+    for (let i = 0; i < handles.length; i++) {
+      const x = controls[i * 2], y = controls[i * 2 + 1];
+      ctx.moveTo(px(i), py(i));
+      ctx.lineTo(px(x), py(y));
+      handles[i].style.left = px(x) / W * 100 + "%";
+      handles[i].style.top = py(y) / H * 100 + "%";
+      handles[i].setAttribute("aria-label", `Curve handle ${i + 1}, time ${Math.round(x * 100)}%, progress ${Math.round(y * 100)}%`);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(0));
+    for (let i = 1; i <= 96; i++) ctx.lineTo(px(i / 96), py(kfProgress(i / 96, it.kfEase)));
+    ctx.strokeStyle = "#fcc800";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    for (let i = 0; i < presets.length; i++) {
+      const active = String(ST_KF_CURVES[i][1]) === String(it.kfEase || "smooth");
+      presets[i].classList.toggle("on", active);
+      presets[i].setAttribute("aria-pressed", String(active));
+    }
+  }
+  draw();
+  return h("details", { class: "st-kfcurve", open: !!stUi.kfCurveOpen,
+    ontoggle: (e) => { stUi.kfCurveOpen = e.currentTarget.open; } },
+    h("summary", {}, "Easing curve"),
+    h("p", { class: "muted small" }, "Applies between all keyframes on this item. Drag a handle to customize the curve."),
+    h("div", { class: "st-kfpresets" }, ...presets), graph,
+    h("div", { class: "st-kfaxes muted small" }, h("span", {}, "Progress ↑"), h("span", {}, "Time →")));
+}
 function stKfPanel(kind, it) {
   if (!kfAny(it)) return panel("Keyframes",
     h("p", { class: "muted small" }, "Animate it: move the playhead, press ◆ next to a setting, change the value, then move the playhead and change it again. It glides between them."));
@@ -4437,7 +4559,8 @@ function stKfPanel(kind, it) {
     h("div", { class: "st-row" },
       h("button", { class: "btn ghost small", disabled: prev === undefined, onclick: () => stSeek(prev + 0.001) }, "◀ Previous"),
       h("button", { class: "btn ghost small", disabled: next === undefined, onclick: () => stSeek(next + 0.001) }, "Next ▶")),
-    stSegBtns([["smooth", "Smooth"], ["linear", "Steady"]], it.kfEase || "smooth", (v) => (it.kfEase = v)),
+    Object.values(it.kf).some((keys) => keys.length >= 2) ? stKfCurveEditor(it)
+      : h("p", { class: "muted small" }, "Add a second keyframe to a setting to edit its easing."),
     h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const p of Object.keys(it.kf)) kfSetStatic(it, p, kfAt(it, p, stItemLt(kind, it))); delete it.kf; stChanged(true); } }, "Remove all keyframes"));
 }
 
@@ -4854,6 +4977,7 @@ const ST_LOOKS = [
   ["night", "Night", { temp: -0.6, exposure: -0.35, sat: 0.7, splitSh: "#102050", splitHi: "#9fb8ff", splitAmt: 0.5 }],
 ];
 function stClipDefaults(c) {
+  c.opacity ??= 1;
   // fill in missing settings IN PLACE: the inspector holds references to these objects
   c.color ??= {};
   for (const [k, v] of Object.entries(ST_GRADE0)) if (c.color[k] === undefined) c.color[k] = v;

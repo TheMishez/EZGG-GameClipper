@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <cmath>
 #include <cstddef>
 #include <map>
@@ -14,6 +16,22 @@ namespace studio {
 struct Kf {
   std::map<std::string, std::vector<std::pair<double, double>>> k;
   bool linear = false;
+  std::optional<std::array<double, 4>> bezier;
+  static double BezierCoord(double t, double a, double b) {
+    return ((1 - t) * (3 * ((1 - t) * a + t * b)) + t * t) * t;
+  }
+  double Progress(double q) const {
+    if (linear || q <= 0 || q >= 1) return q;
+    if (!bezier) return q < 0.5 ? 4 * q * q * q : 1 - std::pow(-2 * q + 2, 3) / 2;
+    const auto& c = *bezier;
+    double lo = 0, hi = 1;
+    for (int i = 0; i < 20; ++i) {
+      const double mid = (lo + hi) / 2;
+      if (BezierCoord(mid, c[0], c[2]) < q) lo = mid;
+      else hi = mid;
+    }
+    return BezierCoord((lo + hi) / 2, c[1], c[3]);
+  }
   bool Empty() const { return k.empty(); }
   bool Has(const char* p) const { auto it = k.find(p); return it != k.end() && !it->second.empty(); }
   double At(const char* p, double t, double def) const {
@@ -24,8 +42,7 @@ struct Kf {
     if (t >= v.back().first) return v.back().second;
     std::size_t i = 1;
     while (v[i].first < t) ++i;
-    double q = (t - v[i - 1].first) / std::max(1e-6, v[i].first - v[i - 1].first);
-    if (!linear) q = q < 0.5 ? 4 * q * q * q : 1 - std::pow(-2 * q + 2, 3) / 2;  // same ease as the Studio
+    const double q = Progress((t - v[i - 1].first) / std::max(1e-6, v[i].first - v[i - 1].first));
     return v[i - 1].second + (v[i].second - v[i - 1].second) * q;
   }
 };

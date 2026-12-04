@@ -1014,3 +1014,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-audio-meter meter { width: 100%; }
 .st-audio-meter output { text-align: right; font-variant-numeric: tabular-nums; }
 .st-audio-meter .over output { color: #ff6969; }
+
+.st-kfcurve summary { cursor: pointer; font-weight: 600; }
+.st-kfpresets { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.st-kfpresets .on { border-color: var(--accent); color: var(--accent); }
+.st-kfgraph { position: relative; border-radius: 6px; background: var(--bg); }
+.st-kfgraph canvas { display: block; width: 100%; height: auto; }
+.st-kfhandle { position: absolute; width: 16px; height: 16px; padding: 0; border: 2px solid var(--accent);
+  border-radius: 50%; background: var(--bg); transform: translate(-50%, -50%); touch-action: none; cursor: grab; }
+.st-kfhandle:active { cursor: grabbing; }
+.st-kfaxes { display: flex; justify-content: space-between; margin-bottom: 6px; }
