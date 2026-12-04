@@ -327,10 +327,8 @@ function renderStudio(view) {
   stSyncWebcams();  // (learns how existing webcams line up before anything is edited)
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
-      h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
+      h("input", { class: "title-input", id: "stName", "aria-label": "Project name", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
       h("button", { class: "btn ghost small", onclick: stProjectsMenu }, "📁 Projects"),
-      h("button", { class: "btn ghost small", title: "Undo (Ctrl+Z)", onclick: () => stUndo() }, "↶"),
-      h("button", { class: "btn ghost small", title: "Redo (Ctrl+Y)", onclick: () => stUndo(true) }, "↷"),
       h("button", { class: "btn ghost small", title: "More: templates, keyboard shortcuts", onclick: (e) => stMoreMenu(e.currentTarget, [
         ["🧩", "Templates", "Reuse an intro, outro, text, logos or a look", stTemplatesDialog],
         ["⌨", "Keyboard shortcuts", "Press ? any time", stShortcuts],
@@ -360,30 +358,32 @@ function renderStudio(view) {
             h("div", { class: "st-empty", id: "stEmpty" }, "Drag clips from the left onto the timeline, or press + on a clip."))),
         h("div", { class: "st-transport" },
           h("button", { class: "btn ghost small", title: "Start (Home)", onclick: () => stSeek(0) }, "⏮"),
-          h("button", { class: "btn small", id: "stPlay", onclick: stToggle }, "▶"),
+          h("button", { class: "btn small", id: "stPlay", "aria-label": "Play or pause preview", onclick: stToggle }, "▶"),
           h("span", { class: "ed-time", id: "stTime" }, "0:00.0 / 0:00.0"),
-          h("span", { id: "stInputsBtn" }),
           h("span", { class: "spacer" }),
+          h("span", { id: "stInputsBtn" }),
+          h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview pauses effects during playback. Exports still include effects.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "Smooth preview"))),
+      h("div", { class: "st-insp", id: "stInsp" })),
+    h("div", { class: "st-timeline" },
+      h("div", { class: "st-timelinebar", role: "group", "aria-label": "Timeline controls" },
+        h("div", { class: "st-timeline-left" },
           h("div", { class: "seg st-tools", id: "stTools" }, ST_TOOLS.map(([v, l, key, ic]) => h("button", { "data-v": v, class: stUi.tool === v ? "on" : "", title: `${l} (${key})`, onclick: () => stSetTool(v) }, ic))),
-          h("i", { class: "st-tsep" }),
-          h("div", { class: "st-tgroup" },
+          h("div", { class: "st-tgroup", role: "group", "aria-label": "Edit" },
             h("button", { class: "btn ghost small", id: "stUndo", title: "Undo (Ctrl+Z)", disabled: !stUi.undo.length, onclick: () => stUndo(false) }, "↶"),
             h("button", { class: "btn ghost small", id: "stRedo", title: "Redo (Ctrl+Y)", disabled: !stUi.redo.length, onclick: () => stUndo(true) }, "↷"),
-            h("button", { class: "btn ghost small", title: "Split at the playhead (S)", onclick: stSplit }, "✂"),
+            h("button", { class: "btn ghost small", title: "Split at the playhead (S)", onclick: stSplit }, "✂ Split"),
             h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉"),
-            h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: stDelete }, "🗑"),
+            h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: () => stDelete() }, "🗑"),
             h("button", { class: "btn ghost small", title: "Add a marker (M)", onclick: stAddMarker }, "⚑"),
-            h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX")),
-          h("i", { class: "st-tsep" }),
+            h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX"))),
+        h("div", { class: "st-tgroup st-timeline-right", role: "group", "aria-label": "Timeline view" },
           h("button", { class: "btn ghost small", title: "Zoom out (-)", "aria-label": "Zoom out timeline", onclick: () => stZoomAt(1 / 1.25) }, "−"),
           h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: Math.min(4, stUi.pps), max: 300, step: "any", value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
           h("button", { class: "btn ghost small", title: "Zoom in (+)", "aria-label": "Zoom in timeline", onclick: () => stZoomAt(1.25) }, "+"),
           h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", "aria-label": "Fit timeline to project", onclick: stZoomFit }, "⤢"),
           h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
-          h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"),
-          h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview: effects only show while paused, so long or effect-heavy edits play smoothly. Exports always have everything.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "⚡"))),
-      h("div", { class: "st-insp", id: "stInsp" })),
-    h("div", { class: "st-tl", id: "stTl" })));
+          h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"))),
+      h("div", { class: "st-tl", id: "stTl" }))));
 
   if (!$("#stSvgDefs")) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -428,8 +428,8 @@ function stRenderBin() {
   const bin = $("#stBin");
   if (!bin) return;
   bin.innerHTML = "";
-  const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
-  bin.append(h("div", { class: "seg wide" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
+  const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", "aria-pressed": String(stUi.binTab === id), onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
+  bin.append(h("nav", { class: "st-bin-nav", "aria-label": "Studio media and effects" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
   const list = h("div", { class: "st-binlist" });
   bin.append(list);
   if (stUi.binTab === "clips") {
@@ -449,23 +449,16 @@ function stRenderBin() {
         h("button", { class: "st-add", title: "Add to the end", onclick: () => stAddClip(c.path, c.name) }, "+")));
     }
   } else if (stUi.binTab === "fx") {
-    list.append(h("p", { class: "muted small" }, "Drag an effect onto the FX 1 or FX 2 track where you want it, or click to add it at the playhead. Drag its ends to change how long it lasts."));
+    list.append(h("p", { class: "muted small st-bin-guide" }, "Click to add at the playhead, or drag onto an FX track."));
     const search = h("input", { class: "st-fx-search", type: "search", placeholder: "Search effects…", "aria-label": "Search effects" });
     const categories = ["All", "Motion", "Distortion", "Color & Light", "Utility", "My presets"];
-    let activeCategory = "All";
-    const filters = h("div", { class: "st-fx-filters", role: "group", "aria-label": "Filter effects by category" });
-    const grid = h("div", { class: "st-trgrid" });
+    const category = h("select", { class: "st-fx-category", "aria-label": "Effect category" },
+      categories.map((name) => h("option", { value: name }, name === "All" ? "All effects" : name)));
+    const grid = h("div", { class: "st-fx-list" });
     const renderFxPresets = () => {
       const q = search.value.trim().toLowerCase();
-      const matches = stFxPresets().filter(([name, , category]) =>
-        name.toLowerCase().includes(q) && (activeCategory === "All" || category === activeCategory));
-      filters.innerHTML = "";
-      for (const category of categories) {
-        const button = h("button", { class: "st-fx-filter" + (activeCategory === category ? " on" : ""),
-          type: "button", "aria-pressed": activeCategory === category ? "true" : "false",
-          onclick: () => { activeCategory = category; renderFxPresets(); } }, category);
-        filters.append(button);
-      }
+      const matches = stFxPresets().filter(([name, , group]) =>
+        name.toLowerCase().includes(q) && (category.value === "All" || group === category.value));
       grid.innerHTML = "";
       if (!matches.length) {
         grid.append(h("p", { class: "muted small" }, "No effects match these filters."));
@@ -477,8 +470,9 @@ function stRenderBin() {
           onclick: () => stDropPreset(l, stUi.t, null, category) }, h("i", {}, "✦"), h("span", {}, l)));
     };
     search.addEventListener("input", renderFxPresets);
+    category.addEventListener("change", renderFxPresets);
     renderFxPresets();
-    list.append(search, filters, grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
+    list.append(search, category, grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
       h("h4", { class: "st-binh" }, "Sound visualizer"),
       h("p", { class: "muted small" }, "Bars that move with the music or the game sound. Outline, glow and drop shadow are in its settings."),
       h("div", { class: "st-trgrid" }, ST_VIZ_STYLES.map(([v, l]) => h("div", { class: "st-tritem st-fxitem", onclick: () => stAddViz(v) }, h("i", {}, "🎵"), h("span", {}, l)))),
@@ -4569,7 +4563,7 @@ const ST_FX_GROUPS = {
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
 const ST_TAB_EXTRA = { "st-fxhint": "fx", "st-fxfoot": "fx" };
-const ST_TAB_OF = { Speed: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
