@@ -200,6 +200,8 @@ Select a purple FX block and use **Apply to** to target Gameplay, a webcam, or a
 
 In **Effects**, use **Animated** to find keyframed presets such as Impact punch, Rack focus, Side sweep, and Signal dropout. Use **Apply to** before adding a preset to put it on gameplay or an overlay. **Enable this effect** in the block inspector lets you compare with the original and restore the effect with its settings intact.
 
+Use **Range** above the timeline to set start and end points at the playhead. **Loop preview** repeats those seconds, and **Export selected range** renders the same portion with your export preset. The selection belongs to the current Studio session.
+
 Projects with a disabled FX block save in format version 9. Studio saves projects with overlay masks in format version 8. Projects with active overlay preset toggles and no overlay masks save in version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
 
 Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.

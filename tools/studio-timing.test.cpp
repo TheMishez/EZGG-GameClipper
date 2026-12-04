@@ -3,6 +3,13 @@
 #include <iostream>
 
 int main() {
+  const auto full = studio::ResolveExportWindow(20, false, 6, 25);
+  const auto range = studio::ResolveExportWindow(20, true, 6, 25);
+  if (full.Duration() != 20 || full.TimelineAt(0) != 0 ||
+      range.Duration() != 14 || range.TimelineAt(0) != 6 || range.TimelineAt(2) != 8) {
+    std::cerr << "Selected export window did not preserve the project clock\n";
+    return 1;
+  }
   studio::Kf webcam;
   webcam.k["opacity"] = {{0, 0}, {4, 1}};
 

@@ -30,6 +30,17 @@ struct Kf {
   }
 };
 
+struct ExportWindow {
+  double start, end;
+  double Duration() const { return end - start; }
+  double TimelineAt(double outputTime) const { return start + outputTime; }
+};
+
+inline ExportWindow ResolveExportWindow(double duration, bool selected, double start, double end) {
+  if (!selected) return {0, duration};
+  return {std::clamp(start, 0.0, duration), std::clamp(end, 0.0, duration)};
+}
+
 inline double OverlayFade(double time, double duration, double fadeIn, double fadeOut) {
   double gain = 1;
   if (fadeIn > 0) gain = std::min(gain, time / fadeIn);

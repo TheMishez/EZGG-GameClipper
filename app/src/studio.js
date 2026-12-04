@@ -381,6 +381,7 @@ function renderStudio(view) {
           h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: Math.min(4, stUi.pps), max: 300, step: "any", value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
           h("button", { class: "btn ghost small", title: "Zoom in (+)", "aria-label": "Zoom in timeline", onclick: () => stZoomAt(1.25) }, "+"),
           h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", "aria-label": "Fit timeline to project", onclick: stZoomFit }, "⤢"),
+          h("button", { class: "btn ghost small", title: "Set a preview or export range", onclick: (e) => stRangeMenu(e.currentTarget) }, "Range"),
           h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
           h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"))),
       h("div", { class: "st-tl", id: "stTl" }))));
@@ -2071,10 +2072,58 @@ function stKfRefresh() {
     if (box && $(".st-insp")) $(".st-insp").scrollTop = y;
   }, 90);
 }
+function stSelectedRange(total = stTotal()) {
+  if (!stUi.reviewRange || stUi.rangeProject !== st) return null;
+  const { start, end } = stUi.reviewRange;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const a = clamp(Math.min(start, end), 0, total), b = clamp(Math.max(start, end), 0, total);
+  return b - a >= 0.1 ? { start: a, end: b } : null;
+}
+function stSetRangePoint(edge) {
+  if (!st.clips.length) return toast("Add a clip before setting a range.");
+  stStop();
+  if (stUi.rangeProject !== st) {
+    stUi.rangeProject = st;
+    stUi.reviewRange = {};
+  }
+  stUi.reviewRange[edge] = clamp(stUi.t, 0, stTotal());
+  stDrawTimeline();
+  toast(`Range ${edge} set at ${fmtT(stUi.t)}`);
+}
+function stRangeMenu(anchor) {
+  const range = stSelectedRange();
+  stMoreMenu(anchor, [
+    ["[", "Set range start", "At the playhead", () => stSetRangePoint("start")],
+    ["]", "Set range end", "At the playhead", () => stSetRangePoint("end")],
+    ...(range ? [
+      ["↻", "Loop preview", `${fmtT(range.start)} → ${fmtT(range.end)}`, () => {
+        stStop();
+        stSeek(range.start);
+        stUi.loopRange = true;
+        stToggle();
+      }],
+      ["⬆", "Export selected range", `Length ${fmtT(range.end - range.start)}`, () => stExportDialog(true)],
+    ] : []),
+    ...(stUi.rangeProject === st ? [["×", "Clear range", "", () => {
+      stStop();
+      stUi.rangeProject = null;
+      stUi.reviewRange = null;
+      stDrawTimeline();
+    }]] : []),
+  ]);
+}
 function stTick() {
   if (!stUi.playing) return;
   if (!stSession) return stStop();
-  stUi.t = stUi.t0 + ((performance.now() - stUi.clock0) / 1000) * stUi.rate;
+  const now = performance.now();
+  stUi.t = stUi.t0 + ((now - stUi.clock0) / 1000) * stUi.rate;
+  const range = stUi.loopRange ? stSelectedRange() : null;
+  if (range && (stUi.t >= range.end || stUi.t < range.start)) {
+    const length = range.end - range.start;
+    const offset = Math.max(0, stUi.t - range.start) % length;
+    stUi.t = stUi.t0 = range.start + offset;
+    stUi.clock0 = now;
+  }
   if (stUi.t >= stTotal()) { stStop(); stSeek(stUi.rate === 1 ? 0 : stTotal()); return; }
   if (stUi.t <= 0 && stUi.rate < 0) { stStop(); stSeek(0); return; }
   stPlace(stUi.t);
@@ -2084,7 +2133,7 @@ function stTick() {
 function stToggle() {
   if (stUi.playing) return stStop();
   if (!st.clips.length) return;
-  if (stUi.t >= stTotal() - 0.05) stUi.t = 0;
+  if (!stUi.loopRange && stUi.t >= stTotal() - 0.05) stUi.t = 0;
   stUi.rate = 1;
   stUi.playing = true;
   stUi.clock0 = performance.now();
@@ -2095,6 +2144,7 @@ function stToggle() {
 // J / K / L shuttle: L = forward (press again for 2x, 4x), J = backward, K = stop
 function stShuttle(dir) {
   if (!st.clips.length) return;
+  stUi.loopRange = false;
   if (dir === 0) return stStop();
   const cur = stUi.playing ? stUi.rate : 0;
   const next = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
@@ -2104,6 +2154,7 @@ function stShuttle(dir) {
   toast(next === 1 ? "Play" : `${next > 0 ? "▶▶" : "◀◀"} ${Math.abs(next)}×`, 900);
 }
 function stStop() {
+  stUi.loopRange = false;
   stUi.rate = 1;
   for (const el of stUi.ovEls.values()) el.querySelector("video")?.pause();
   stUi.playing = false;
@@ -2143,6 +2194,9 @@ function stDrawTimeline() {
   const ruler = h("div", { class: "st-ruler", id: "stRuler" }, h("div", { class: "st-lbl" }, h("span", { class: "muted small" }, "M = marker")));
   const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((x) => x * pps >= 70) || 600 * Math.max(1, Math.ceil(70 / (600 * pps)));
   for (let x = 0; x <= end; x += step) ruler.append(h("span", { class: "st-tick", style: `left:${ST_HEAD + x * pps}px` }, fmtTime(x)));
+  const review = stSelectedRange(total);
+  if (review) ruler.append(h("div", { class: "st-review-range", title: `Selected range ${fmtT(review.start)} → ${fmtT(review.end)}`,
+    style: `left:${ST_HEAD + review.start * pps}px;width:${(review.end - review.start) * pps}px` }));
   for (const w of ["A", "B"]) if (stUi["mark" + w] != null) ruler.append(h("div", { class: "st-flag", "data-flag": w, title: `Flag ${w}: drag it, or press ${w === "A" ? "I" : "O"} to put it at the playhead`, style: `left:${ST_HEAD + stUi["mark" + w] * pps}px` }, w));
   if (stUi.markA != null && stUi.markB != null) ruler.append(h("div", { class: "st-flagspan", style: `left:${ST_HEAD + stUi.markA * pps}px;width:${(stUi.markB - stUi.markA) * pps}px` }));
   for (const m of st.markers) ruler.append(h("div", {
@@ -3672,7 +3726,7 @@ function stFillFor(p) {
   if (p.canvas === "9:16" && st.canvas !== "9:16") return stUi.vLayout || "crop";
   return "blur";
 }
-function stBuildSpec(fileName, presetKey) {
+function stBuildSpec(fileName, presetKey, range = null) {
   const p = ST_PRESETS[presetKey] || ST_PRESETS.yt1080;
   const [w, hgt] = stDims(p);
   const fps = p.fps ?? st.custom.fps;
@@ -3682,6 +3736,7 @@ function stBuildSpec(fileName, presetKey) {
   const dir = exportsDir(st.clips[0].src);
   return {
     out: dir + name + ".mp4",
+    ...(range ? { rangeStart: range.start, rangeEnd: range.end } : {}),
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, slowAudio: c.slowAudio || "tape", volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
       zoom: c.zoom, panX: c.panX, panY: c.panY, ...kfOut(c), brightness: c.bright, contrast: c.contrast, saturation: c.sat,
       ramp: c.ramp?.length ? c.ramp : undefined,
@@ -3722,12 +3777,12 @@ function stBuildSpec(fileName, presetKey) {
 // The queue keeps running after the export dialog closes.
 const stQueue = [];
 let stQueueRunning = false;
-function stQueueAdd(fileName, presetKey) {
+function stQueueAdd(fileName, presetKey, range = null) {
   const p = ST_PRESETS[presetKey];
-  const spec = structuredClone(stBuildSpec(fileName, presetKey));
+  const spec = structuredClone(stBuildSpec(fileName, presetKey, range));
   const name = spec.out.split("\\").pop();
   if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
-  stQueue.push({ id: uid(), name, label: p.label + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
+  stQueue.push({ id: uid(), name, label: p.label + (range ? ` · ${fmtT(range.start)} → ${fmtT(range.end)}` : "") + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
   stDrawQueue();
 }
 async function stExportCommand(cmd) {
@@ -3817,13 +3872,15 @@ function stDrawQueue() {
     h("button", { class: "btn ghost small", onclick: () => { for (let i = stQueue.length - 1; i >= 0; i--) if (stQueue[i].status !== "running" && stQueue[i].status !== "waiting") stQueue.splice(i, 1); stDrawQueue(); } }, "Clear finished"),
     h("button", { class: "btn small", disabled: !waiting || stQueueRunning, onclick: stQueueRun }, stQueueRunning ? "Exporting…" : `▶ Export queue (${waiting})`)));
 }
-function stExportDialog() {
+function stExportDialog(rangeOnly = false) {
   stStop();
   if (!st.clips.length) return toast("Add at least one clip first");
   const body = h("div", { class: "st-exp" });
   const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } },
     h("div", { class: "st-modal wide" }, h("div", { class: "st-row" }, h("h2", {}, "Export video"), h("span", { class: "spacer" }), h("button", { class: "x", onclick: () => dlg.remove() }, "✕")), body,
       h("h4", {}, "Render queue"), h("div", { id: "stQueue", class: "st-queue" })));
+  const selectedRange = stSelectedRange();
+  let useRange = rangeOnly === true && !!selectedRange;
   let nameIn;
   const draw = () => {
     body.innerHTML = "";
@@ -3835,7 +3892,11 @@ function stExportDialog() {
         h("b", {}, v.label), h("small", {}, v.canvas || "any shape")))));
     const [w, hgt] = stDims(p);
     const fps = p.fps ?? st.custom.fps;
-    const total = stTotal();
+    const range = useRange ? selectedRange : null;
+    const total = range ? range.end - range.start : stTotal();
+    if (selectedRange) body.append(h("label", { class: "ed-check" },
+      h("input", { type: "checkbox", checked: useRange, onchange: (e) => { useRange = e.target.checked; draw(); } }),
+      h("span", {}, `Export selected range (${fmtT(selectedRange.start)} → ${fmtT(selectedRange.end)})`)));
     body.append(h("p", { class: "muted small" }, p.note));
     if (st.preset === "custom")
       body.append(h("div", { class: "st-row" },
@@ -3855,7 +3916,7 @@ function stExportDialog() {
       h("span", {}, p.targetMB ? "File size" : "Bitrate"), h("b", {}, p.targetMB ? `under ${Math.ceil(p.targetMB)} MB` : `${((p.kbps || st.custom.mbps * 1000) / 1000).toFixed(0)} Mbps · about ${Math.round((p.kbps || st.custom.mbps * 1000) * total / 8000)} MB`)));
     if (p.max && total > p.max) body.append(h("p", { class: "warnline" }, `⚠ ${p.label} allows up to ${fmtTime(p.max)}; this video is ${fmtTime(total)}. Trim it down or it may be rejected.`));
     const suffix = { shorts: "_shorts", tiktok: "_tiktok", reels: "_reels", x: "_x", discord10: "_discord", discord50: "_discord", yt1440: "_1440p", yt4k: "_4k" }[st.preset] || "";
-    nameIn = h("input", { type: "text", value: st.name + suffix, style: "flex:1" });
+    nameIn = h("input", { type: "text", value: st.name + (range ? "_range" : "") + suffix, style: "flex:1" });
     body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
       inputsCheck("Show my inputs (keys + mouse)"),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Draw effects with"),
@@ -3865,13 +3926,13 @@ function stExportDialog() {
       h("div", { class: "st-row end" },
         h("button", { class: "btn ghost", onclick: () => {
           stUi.vLayout ??= "crop";
-          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k);
+          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + (range ? "_range" : "") + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k, range);
         } }, "+ Queue YouTube, Shorts & TikTok"),
-        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset) }, "+ Add to queue"),
+        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset, range) }, "+ Add to queue"),
         h("button", { class: "btn", onclick: async () => {
-          const spec = stBuildSpec(nameIn.value, st.preset);
+          const spec = stBuildSpec(nameIn.value, st.preset, range);
           if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${spec.out.split("\\").pop()} already exists. Replace it?`))) return;
-          stQueueAdd(nameIn.value, st.preset);
+          stQueueAdd(nameIn.value, st.preset, range);
           stQueueRun();
         } }, "Export now")));
   };

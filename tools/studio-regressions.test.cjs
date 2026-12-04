@@ -663,3 +663,32 @@ test("animated presets fit the webcam's timeline interval and can be bypassed wi
   near(run("stEffClip(st.clips[0], 2.12, 'cam').zoom"), 1.28);
   assert.deepEqual(JSON.parse(run("JSON.stringify(st.fxr[0].kf.zoom)")), [[0, 1], [0.12, 1.28], [0.65, 1]]);
 });
+
+test("range export retains original timeline offsets and looping wraps at the range end", () => {
+  const { run } = loadStudio({ clips: [clip("game", 10)] });
+  run(`
+    stUi.rangeProject = st;
+    stUi.reviewRange = { start: 5, end: 3 };
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", at: 2, dur: 5 }];
+    st.fxr = [{ ...ST_FXR0, at: 2, dur: 5, shake: 0.4 }];
+    const range = stSelectedRange();
+    const spec = stBuildSpec("QA", "yt1080", range);
+    const full = stBuildSpec("QA", "yt1080");
+    stPlace = () => {};
+    stFollow = () => {};
+    stSession = {};
+    stUi.playing = stUi.loopRange = true;
+    stUi.t0 = 3;
+    stUi.clock0 = 0;
+    globalThis.performance = { now: () => 2250 };
+    globalThis.requestAnimationFrame = () => 123;
+    stTick();
+  `);
+  assert.equal(run("spec.rangeStart"), 3);
+  assert.equal(run("spec.rangeEnd"), 5);
+  assert.equal(run("spec.overlays[0].at"), 2);
+  assert.equal(run("spec.fxRegions[0].start"), 2);
+  assert.equal(run("full.rangeStart"), undefined);
+  near(run("stUi.t"), 3.25);
+  assert.equal(run("stUi.clock0"), 2250);
+});
