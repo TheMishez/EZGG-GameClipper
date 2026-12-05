@@ -1040,3 +1040,5 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-layout-dialog h3 { margin: 4px 0 0; font-size: 13px; }
 .st-layout-dialog .tpl-name { flex: 1; min-width: 0; }
 .st-layout-hidden { opacity: .45; }
+
+.st-sub.st-sub-plain { white-space: pre-line; }

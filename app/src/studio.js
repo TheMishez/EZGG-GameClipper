@@ -969,6 +969,11 @@ function stRenderInspectorInner() {
     const x = it;
     box.append(panel("Subtitle line",
       h("textarea", { rows: 2, onfocus: stPush, onchange: (e) => {
+        if (x.plain) {
+          x.words = [{ w: e.target.value.trim(), a: 0, b: 1 }];
+          stChanged(true);
+          return;
+        }
         const ws = e.target.value.trim().split(/\s+/).filter(Boolean);
         const tot = ws.reduce((n, w) => n + w.length + 1, 0) || 1;
         let acc = 0;
@@ -3205,9 +3210,15 @@ function stSplitAt(kind, id, t) {
     if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
     stPush();
     const f = (t - x.at) / x.dur;
-    const A = x.words.filter((w) => (w.a + w.b) / 2 < f), B = x.words.filter((w) => (w.a + w.b) / 2 >= f);
-    const y = { id: uid(), at: t, dur: x.at + x.dur - t, words: B.map((w) => ({ w: w.w, a: (w.a - f) / (1 - f), b: (w.b - f) / (1 - f) })) };
-    x.words = A.map((w) => ({ w: w.w, a: w.a / f, b: Math.min(1, w.b / f) }));
+    const y = { id: uid(), at: t, dur: x.at + x.dur - t, words: [] };
+    if (x.plain) {
+      y.plain = true;
+      y.words = structuredClone(x.words);
+    } else {
+      const A = x.words.filter((w) => (w.a + w.b) / 2 < f), B = x.words.filter((w) => (w.a + w.b) / 2 >= f);
+      y.words = B.map((w) => ({ w: w.w, a: (w.a - f) / (1 - f), b: (w.b - f) / (1 - f) }));
+      x.words = A.map((w) => ({ w: w.w, a: w.a / f, b: Math.min(1, w.b / f) }));
+    }
     x.dur = t - x.at;
     st.subs.push(y);
     st.subs.sort((a, b) => a.at - b.at);
@@ -4335,7 +4346,7 @@ function stFillFor(p) {
   if (p.canvas === "9:16" && st.canvas !== "9:16") return stUi.vLayout || "crop";
   return "blur";
 }
-function stBuildSpec(fileName, presetKey, range = null) {
+function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
   const p = ST_PRESETS[presetKey] || ST_PRESETS.yt1080;
   const [w, hgt] = stDims(p);
   const fps = p.fps ?? st.custom.fps;
@@ -4378,7 +4389,8 @@ function stBuildSpec(fileName, presetKey, range = null) {
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
-    titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
+    ...(subtitles !== "burn" ? { subtitleSrt: stFormatSrt(st.subs, range, total) } : {}),
+    titles: [...(subtitles === "srt" ? [] : stSubsToTitles(total)), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
     inputs: stInputsVisible(), exact: true, ...inputsPlacement(st.inputsPos), render: get("export.render") || "auto",
@@ -4388,12 +4400,12 @@ function stBuildSpec(fileName, presetKey, range = null) {
 // The queue keeps running after the export dialog closes.
 const stQueue = [];
 let stQueueRunning = false;
-function stQueueAdd(fileName, presetKey, range = null) {
+function stQueueAdd(fileName, presetKey, range = null, subtitles = "burn") {
   const p = ST_PRESETS[presetKey];
   const duck = stMicDuckCurve();
   if (duck?.pending) return toast("Mic analysis is still running. Try again when it finishes.");
   if (duck?.failed) return toast("Mic analysis failed. Reopen Studio to retry, or turn off ducking to export.");
-  const spec = structuredClone(stBuildSpec(fileName, presetKey, range));
+  const spec = structuredClone(stBuildSpec(fileName, presetKey, range, subtitles));
   const name = spec.out.split("\\").pop();
   if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
   stQueue.push({ id: uid(), name, label: p.label + (range ? ` · ${fmtT(range.start)} → ${fmtT(range.end)}` : "") + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
@@ -4444,7 +4456,12 @@ async function stQueueRun() {
         j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
         if (status.running) { stDrawQueue(); continue; }
         if (status.error) { j.status = status.error === "cancelled" ? "cancelled" : "failed"; j.error = status.error; }
-        else if (status.out) { j.status = "done"; j.out = status.out; j.renderer = status.renderer; j.stats = status.stats; finished++; last = j; }
+        else if (status.out) {
+          j.status = "done"; j.out = status.out; j.renderer = status.renderer; j.stats = status.stats;
+          j.subtitleOut = status.subtitleOut; j.subtitleError = status.subtitleError;
+          if (j.subtitleError) toast("Video exported. Couldn't save its SRT: " + j.subtitleError, 6000);
+          finished++; last = j;
+        }
         else { j.status = "failed"; j.error = "Studio ended the export without returning an output file."; }
         break;
       }
@@ -4472,7 +4489,7 @@ function stDrawQueue() {
     box.append(h("div", { class: "st-qrow " + j.status },
       h("div", { class: "st-qname" }, h("b", {}, j.name), h("small", {}, j.label)),
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
-        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
+        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") + (j.subtitleOut ? " · SRT saved" : j.subtitleError ? " · SRT failed" : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
       j.status === "running" ? h("button", { class: "btn ghost small", disabled: !!j.cancelRequest, onclick: () => stCancelExport(j) }, j.cancelRequest ? "Cancelling…" : "Cancel") :
       j.status === "failed" ? h("div", { class: "st-row" },
@@ -4496,6 +4513,7 @@ function stExportDialog(rangeOnly = false) {
       h("h4", {}, "Render queue"), h("div", { id: "stQueue", class: "st-queue" })));
   const selectedRange = stSelectedRange();
   let useRange = rangeOnly === true && !!selectedRange;
+  let subtitles = "burn";
   let nameIn;
   const draw = () => {
     body.innerHTML = "";
@@ -4509,6 +4527,8 @@ function stExportDialog(rangeOnly = false) {
     const fps = p.fps ?? st.custom.fps;
     const range = useRange ? selectedRange : null;
     const total = range ? range.end - range.start : stTotal();
+    const hasSubs = st.subs.some((cue) => cue.at < (range?.end ?? total) && cue.at + cue.dur > (range?.start ?? 0) && stCueText(cue));
+    const captionMode = () => hasSubs ? subtitles : "burn";
     if (selectedRange) body.append(h("label", { class: "ed-check" },
       h("input", { type: "checkbox", checked: useRange, onchange: (e) => { useRange = e.target.checked; draw(); } }),
       h("span", {}, `Export selected range (${fmtT(selectedRange.start)} → ${fmtT(selectedRange.end)})`)));
@@ -4534,6 +4554,10 @@ function stExportDialog(rangeOnly = false) {
     nameIn = h("input", { type: "text", value: st.name + (range ? "_range" : "") + suffix, style: "flex:1" });
     body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
       stInputsCheck("Show my inputs (keys + mouse)"),
+      hasSubs ? h("label", { class: "st-row" }, "Subtitles",
+        h("select", { "aria-label": "Subtitle export", onchange: (e) => { subtitles = e.target.value; } },
+          ...[["burn", "Burn into video"], ["srt", "Save as .srt"], ["both", "Both"]].map(([v, label]) =>
+            h("option", { value: v, selected: v === subtitles }, label)))) : null,
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Draw effects with"),
         h("div", { class: "seg" }, [["auto", "Auto"], ["gpu", "GPU"], ["cpu", "CPU"]].map(([v, l]) => h("button", { class: (get("export.render") || "auto") === v ? "on" : "",
           title: v === "auto" ? "Graphics card, falls back to the CPU if needed" : v === "gpu" ? "Graphics card: fastest for heavy effects" : "All CPU cores",
@@ -4541,13 +4565,13 @@ function stExportDialog(rangeOnly = false) {
       h("div", { class: "st-row end" },
         h("button", { class: "btn ghost", onclick: () => {
           stUi.vLayout ??= "crop";
-          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + (range ? "_range" : "") + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k, range);
+          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + (range ? "_range" : "") + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k, range, captionMode());
         } }, "+ Queue YouTube, Shorts & TikTok"),
-        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset, range) }, "+ Add to queue"),
+        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset, range, captionMode()) }, "+ Add to queue"),
         h("button", { class: "btn", onclick: async () => {
           const spec = stBuildSpec(nameIn.value, st.preset, range);
           if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${spec.out.split("\\").pop()} already exists. Replace it?`))) return;
-          if (stQueueAdd(nameIn.value, st.preset, range) === true) stQueueRun();
+          if (stQueueAdd(nameIn.value, st.preset, range, captionMode()) === true) stQueueRun();
         } }, "Export now")));
   };
   draw();
@@ -5810,13 +5834,83 @@ async function stGenerateSubs(source) {
   stChanged(true);
   status(all.length ? `✓ ${all.length} words. Click a subtitle on the CC track to fix a word.` : "No speech found. Try 'All sound', or another language in Settings.");
 }
+const ST_SRT_LIMIT = 8 * 1024 * 1024;
+function stCueText(cue) {
+  return cue.words.map((word) => word.w).join(" ").trim();
+}
+function stParseSrt(text) {
+  const timestamp = (value) => {
+    const m = /^(\d{2,6}):([0-5]\d):([0-5]\d)[,.](\d{3})$/.exec(value);
+    return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000 : NaN;
+  };
+  const cues = [];
+  let skipped = 0;
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+  for (const block of normalized ? normalized.split(/\n[ \t]*\n+/) : []) {
+    const lines = block.split("\n");
+    if (/^\s*\d+\s*$/.test(lines[0])) lines.shift();
+    const times = /^\s*(\S+)\s*-->\s*(\S+)(?:\s+.*)?$/.exec(lines.shift() || "");
+    const start = times ? timestamp(times[1]) : NaN, end = times ? timestamp(times[2]) : NaN;
+    const content = lines.join("\n").replace(/<\/?(?:b|i|u|s|font)\b[^>]*>/gi, "").trim();
+    if (!(end > start) || !content) { skipped++; continue; }
+    cues.push({ start, end, text: content });
+  }
+  return { cues: cues.sort((a, b) => a.start - b.start || a.end - b.end), skipped };
+}
+function stFormatSrt(cues, range, total) {
+  const start = range?.start ?? 0, end = Math.min(range?.end ?? total, total);
+  const stamp = (ms) => [
+    Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60,
+  ].map((part) => String(part).padStart(2, "0")).join(":") + "," + String(ms % 1000).padStart(3, "0");
+  const blocks = [];
+  for (const cue of [...cues].sort((a, b) => a.at - b.at)) {
+    const a = Math.round((Math.max(cue.at, start) - start) * 1000);
+    const b = Math.round((Math.min(cue.at + cue.dur, end) - start) * 1000);
+    const text = stCueText(cue).replace(/\r\n?/g, "\n").replace(/\n[ \t]*\n+/g, "\n");
+    if (b > a && text) blocks.push(`${blocks.length + 1}\n${stamp(a)} --> ${stamp(b)}\n${text}\n`);
+  }
+  return blocks.join("\n");
+}
+async function stImportSrt(file) {
+  if (!file || !st?.clips.length || st.trackLocks?.sub) return toast("Add a clip and unlock the Subtitles track first.");
+  if (file.size > ST_SRT_LIMIT) return toast("Choose an SRT file under 8 MB.");
+  const project = st, session = stSession;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
+      : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+    const { cues, skipped } = stParseSrt(new TextDecoder(encoding, { fatal: true }).decode(bytes));
+    if (st !== project || stSession !== session) return;
+    const total = stTotal();
+    const usable = cues.filter((cue) => cue.start < total);
+    if (!usable.length) return toast("No valid SRT captions fit this timeline.");
+    if (st.subs.length && !(await askConfirm("Replace the current subtitles? You can undo the import."))) return;
+    if (st !== project || stSession !== session || st.trackLocks?.sub || stTotal() !== total) return;
+    stPush();
+    st.subWords = [];
+    st.subs = usable.map(({ start, end, text }) => ({
+      id: uid(), at: start, dur: Math.min(total, end) - start,
+      plain: true, words: [{ w: text, a: 0, b: 1 }],
+    }));
+    stUi.sel = { kind: "sub", id: st.subs[0].id };
+    stUi.multi = [];
+    stChanged(true);
+    const omitted = skipped + cues.length - usable.length;
+    toast(`Imported ${usable.length} captions${omitted ? ` · ${omitted} skipped` : ""}.`);
+  } catch {
+    toast("Couldn't read the SRT file. Save it as UTF-8 and try again.");
+  }
+}
 function stSubPanel() {
+  const fileIn = h("input", { type: "file", accept: ".srt", hidden: true,
+    onchange: (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) stImportSrt(file); } });
   return h("div", { class: "st-subgen" },
     h("b", {}, "🗨 Auto subtitles"),
     h("p", { class: "muted small" }, "Writes what's said in your clips, timed word by word. Runs offline on your PC."),
     h("div", { class: "st-row" },
       h("button", { class: "btn small", onclick: () => stGenerateSubs("mic") }, "From my mic"),
-      h("button", { class: "btn ghost small", onclick: () => stGenerateSubs("all") }, "From all sound")),
+      h("button", { class: "btn ghost small", onclick: () => stGenerateSubs("all") }, "From all sound"),
+      h("button", { class: "btn ghost small", disabled: !st.clips.length || !!st.trackLocks?.sub, onclick: () => fileIn.click() }, "Import SRT"), fileIn),
     h("div", { class: "muted small", id: "stSubStatus" }),
     h("button", { class: "linkbtn small", onclick: () => go("app") }, "Model & language settings →"));
 }
@@ -5860,16 +5954,16 @@ function stSubEl(t, SH) {
   // pop: the spoken word grows quickly with a little overshoot, then stays a bit bigger (same curve as the export)
   const popAt = (t0) => { if (!ss.pop) return 1; const p = clamp((t - t0) / 0.16, 0, 1); return 1 + ss.pop * (0.6 * (1 - Math.pow(1 - p, 3)) + 0.5 * Math.sin(p * Math.PI)); };
   const wStart = (i) => (i <= 0 ? sb.at : sb.at + sb.words[i].a * sb.dur);
-  const kind = ss.mode === "word" ? "none" : ss.hlKind || "color";
+  const kind = sb.plain || ss.mode === "word" ? "none" : ss.hlKind || "color";
   const spans = sb.words.flatMap((w, i) => {
     const on = i === cur;
     let css = "";
     if (on && kind === "color") css += `color:${ss.hl};`;
     if (on && kind === "box") css += `background:${ss.hlBox};color:${ss.hlText};-webkit-text-stroke:0;text-shadow:none;padding:0 .18em;margin:0 -.18em;border-radius:.12em;`;
-    if (on && ss.pop) css += `font-size:${popAt(wStart(i))}em;line-height:0;`;  // grows and pushes its neighbours aside, like the export
+    if (!sb.plain && on && ss.pop) css += `font-size:${popAt(wStart(i))}em;line-height:0;`;  // grows and pushes its neighbours aside, like the export
     return [i ? " " : "", h("span", { class: on ? "on" : "", style: css }, subText(w.w))];
   });
-  return h("div", { class: `st-sub st-title ${ss.style}${sel ? " sel" : ""}`, style: `left:${ss.x * 100}%;top:${ss.y * 100}%;font-size:${px}px;color:${ss.color};font-family:'${ss.font}';font-weight:${ss.bold ? 900 : 400};--o:${Math.max(1, px / 14)}px;--oc:#000` },
+  return h("div", { class: `st-sub st-title ${ss.style}${sb.plain ? " st-sub-plain" : ""}${sel ? " sel" : ""}`, style: `left:${ss.x * 100}%;top:${ss.y * 100}%;font-size:${px}px;color:${ss.color};font-family:'${ss.font}';font-weight:${ss.bold ? 900 : 400};--o:${Math.max(1, px / 14)}px;--oc:#000` },
     h("span", {}, ...spans));
 }
 // export: one title per word-slice so the spoken word lights up
@@ -5886,7 +5980,7 @@ function stSubsToTitles(total) {
       const base = { start, end: Math.min(total, end), pos: "custom", x: ss.x, y: ss.y, size: ss.size, color: ss.color, style: ss.style, font: ss.font, bold: ss.bold,
         outline: "#000000", outlineW: 1, boxColor: "#000000", boxAlpha: 0.6, animIn: "none", animOut: "none" };
       if (end > start + 0.01)
-        out.push(ss.mode === "word" ? { ...base, text: ws[i], ...(ss.pop ? { hlStart: 0, hlLen: ws[i].length, hlColor: ss.color, hlPop: ss.pop } : {}) }
+        out.push(sb.plain ? { ...base, text: full } : ss.mode === "word" ? { ...base, text: ws[i], ...(ss.pop ? { hlStart: 0, hlLen: ws[i].length, hlColor: ss.color, hlPop: ss.pop } : {}) }
           : (ss.hlKind || "color") === "none" && !ss.pop ? { ...base, text: full }
           : { ...base, text: full, hlStart: off, hlLen: ws[i].length, hlPop: ss.pop || 0,
               hlColor: ss.hlKind === "box" ? ss.hlText : ss.hlKind === "none" ? ss.color : ss.hl, ...(ss.hlKind === "box" ? { hlBox: ss.hlBox } : {}) });

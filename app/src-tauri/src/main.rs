@@ -245,6 +245,7 @@ use studio_worker::{StagedExport, StudioExportWorker};
 struct StudioExportSession {
     worker: StudioExportWorker,
     output: StagedExport,
+    subtitle: Option<StagedExport>,
     cancel_deadline: Option<Instant>,
 }
 
@@ -271,10 +272,16 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
         let exe = find_recorder(app).ok_or("Build ezgg-recorder.exe before exporting")?;
         let mut spec: Value = serde_json::from_str(&cmd["export\t".len()..])
             .map_err(|_| "Invalid Studio export settings")?;
+        let srt = spec.as_object_mut().ok_or("Invalid Studio export settings")?.remove("subtitleSrt");
         let destination = spec["out"].as_str().filter(|s| !s.is_empty())
             .ok_or("Missing Studio export destination")?;
         let output = StagedExport::new(Path::new(destination))
             .map_err(|error| format!("Studio could not prepare the export destination: {error}"))?;
+        let subtitle = match srt {
+            Some(text) => StagedExport::stage_srt(Path::new(destination), text.as_str().ok_or("Invalid SRT content")?)
+                .map_err(|error| format!("Studio could not prepare the SRT: {error}"))?,
+            None => None,
+        };
         spec["out"] = json!(output.temporary_file());
         cmd = format!("export\t{spec}");
         let mut process = Command::new(exe);
@@ -288,7 +295,7 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
         }
         let worker = StudioExportWorker::spawn(process)
             .map_err(|error| format!("Studio could not start the export worker: {error}"))?;
-        *slot = Some(StudioExportSession { worker, output, cancel_deadline: None });
+        *slot = Some(StudioExportSession { worker, output, subtitle, cancel_deadline: None });
     } else if starting {
         return Err("A Studio export worker is already running.".into());
     }
@@ -334,6 +341,12 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
         let destination = session.output.publish()
             .map_err(|error| format!("Studio could not save the completed export: {error}"))?;
         value["out"] = json!(destination);
+        if let Some(subtitle) = &session.subtitle {
+            match subtitle.publish() {
+                Ok(path) => value["subtitleOut"] = json!(path),
+                Err(error) => value["subtitleError"] = json!(error.to_string()),
+            }
+        }
     }
     Ok(value.to_string())
 }

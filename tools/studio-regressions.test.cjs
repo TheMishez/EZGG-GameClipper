@@ -981,3 +981,31 @@ test("a camera attached after layout application inherits that layout and keeps 
   near(run("st.overlays[0].w"), 0.42);
   near(run("st.overlays[0].y"), 0.16);
 });
+
+test("SRT parsing retains Unicode and line breaks while reporting malformed cues", () => {
+  const { run } = loadStudio();
+  const input = "\uFEFF1\r\n00:00:00,500 --> 00:00:02,000\r\n<i>こんにちは</i>\r\nSecond line\r\n\r\n2\r\n00:00:07,000 --> 00:00:06,000\r\nInvalid";
+  const result = JSON.parse(run(`JSON.stringify(stParseSrt(${JSON.stringify(input)}))`));
+  assert.deepEqual(result, { cues: [{ start: 0.5, end: 2, text: "こんにちは\nSecond line" }], skipped: 1 });
+});
+
+test("selected-range SRT export clips both edges, starts at zero and only omits subtitle titles", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.subs = [
+      { at: 1, dur: 2, plain: true, words: [{ w: "First\\nline", a: 0, b: 1 }] },
+      { at: 4, dur: 2, plain: true, words: [{ w: "Last line", a: 0, b: 1 }] },
+      { at: 7, dur: 1, plain: true, words: [{ w: "Outside", a: 0, b: 1 }] },
+    ];
+    st.titles = [{ at: 2, dur: 2, text: "REPLAY" }];
+    const range = { start: 2, end: 5 };
+  `);
+  const spec = run("stBuildSpec('range', 'yt1080', range, 'srt')");
+  assert.equal(spec.subtitleSrt, "1\n00:00:00,000 --> 00:00:01,000\nFirst\nline\n\n2\n00:00:02,000 --> 00:00:03,000\nLast line\n");
+  assert.deepEqual(Array.from(spec.titles, (title) => title.text), ["REPLAY"]);
+  const both = run("stBuildSpec('range', 'yt1080', range, 'both')");
+  assert.equal(both.subtitleSrt, spec.subtitleSrt);
+  assert.equal(both.titles[0].text, "First\nline");
+  assert.equal(both.titles[0].hlStart, undefined);
+  assert.equal(run("stBuildSpec('range', 'yt1080', range).subtitleSrt"), undefined);
+});

@@ -126,6 +126,19 @@ impl StagedExport {
         }
     }
 
+    pub fn stage_srt(video: &Path, contents: &str) -> io::Result<Option<Self>> {
+        if contents.is_empty() {
+            return Ok(None);
+        }
+        if contents.len() > 8 * 1024 * 1024 ||
+            !video.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid SRT export destination or size"));
+        }
+        let staged = Self::new(&video.with_extension("srt"))?;
+        fs::write(staged.temporary_file(), contents)?;
+        Ok(Some(staged))
+    }
+
     pub fn temporary_file(&self) -> PathBuf {
         self.directory.join("render.mp4")
     }
@@ -202,6 +215,25 @@ mod studio_worker_tests {
         fs::write(success.temporary_file(), b"finished video").unwrap();
         assert_eq!(success.publish().unwrap(), destination.as_path());
         assert_eq!(fs::read(&destination).unwrap(), b"finished video");
+    }
+
+    #[test]
+    fn subtitles_publish_next_to_the_video_and_cancel_leaves_the_old_file() {
+        let sandbox = StagedExport::new(&std::env::temp_dir().join("ezgg-srt-test.mp4")).unwrap();
+        let video = sandbox.temporary_file();
+        let destination = video.with_extension("srt");
+        {
+            let cancelled = StagedExport::stage_srt(&video, "Cancelled").unwrap().unwrap();
+            assert!(!destination.exists());
+            drop(cancelled);
+            assert!(!destination.exists());
+        }
+        let subtitles = StagedExport::stage_srt(&video, "字幕").unwrap().unwrap();
+        assert_eq!(subtitles.publish().unwrap(), destination.as_path());
+        let cancelled = StagedExport::stage_srt(&video, "Replacement").unwrap().unwrap();
+        drop(cancelled);
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "字幕");
+        fs::remove_file(destination).unwrap();
     }
 
     #[test]
