@@ -12,11 +12,13 @@ class StudioAudioMonitor extends AudioWorkletProcessor {
     this.gain = 1;
     this.release = 1 - Math.exp(-1 / (sampleRate * 0.08));
     this.frames = 0;
-    this.peaks = [0, 0, 0, 0, 0];
+    this.peaks = [];
   }
 
   process(inputs, outputs, parameters) {
     const [left, right] = outputs[0];
+    const before = inputs.length, after = before + 1;
+    if (this.peaks.length !== after + 1) this.peaks = Array(after + 1).fill(0);
     const ceiling = parameters.ceiling[0];
     const master = parameters.master?.[0] ?? 1;
     for (let i = 0; i < left.length; i++) {
@@ -35,8 +37,8 @@ class StudioAudioMonitor extends AudioWorkletProcessor {
         const target = peak > ceiling ? ceiling / peak : 1;
         this.gain = Math.min(target, this.gain + (1 - this.gain) * this.release);
       }
-      this.peaks[3] = Math.max(this.peaks[3], peak);
-      this.peaks[4] = Math.max(this.peaks[4], peak * this.gain);
+      this.peaks[before] = Math.max(this.peaks[before], peak);
+      this.peaks[after] = Math.max(this.peaks[after], peak * this.gain);
       left[i] = sumL * this.gain;
       right[i] = sumR * this.gain;
     }

@@ -3778,10 +3778,53 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out, uint64_t 
   return true;
 }
 
+// Copy the recorded AAC packets so preparing a mic preview never decodes video.
+bool BuildMicPreview(const std::wstring& media, const std::wstring& out, uint64_t generation) {
+  com_ptr<IMFSourceReader> reader;
+  if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, reader.put()))) return false;
+  DWORD stream = 0;
+  int audioCount = 0;
+  com_ptr<IMFMediaType> type;
+  for (;; ++stream) {
+    com_ptr<IMFMediaType> native;
+    const HRESULT hr = reader->GetNativeMediaType(stream, 0, native.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) return false;
+    GUID major{};
+    if (SUCCEEDED(hr) && SUCCEEDED(native->GetGUID(MF_MT_MAJOR_TYPE, &major)) &&
+        major == MFMediaType_Audio && ++audioCount == 2) { type = std::move(native); break; }
+  }
+  GUID subtype{};
+  if (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFAudioFormat_AAC ||
+      FAILED(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE)) ||
+      FAILED(reader->SetStreamSelection(stream, TRUE))) return false;
+  const auto offset = SourceTimeOffset(reader.get(), media, stream);
+  com_ptr<IMFSinkWriter> writer;
+  DWORD output = 0;
+  if (FAILED(MFCreateSinkWriterFromURL(out.c_str(), nullptr, nullptr, writer.put())) ||
+      FAILED(writer->AddStream(type.get(), &output)) ||
+      FAILED(writer->SetInputMediaType(output, type.get(), nullptr)) ||
+      FAILED(writer->BeginWriting())) return false;
+  bool wrote = false;
+  while (generation == g_analysisGeneration.load()) {
+    com_ptr<IMFSample> sample;
+    DWORD flags = 0;
+    LONGLONG time = 0;
+    if (FAILED(reader->ReadSample(stream, 0, nullptr, &flags, &time, sample.put()))) return false;
+    if (sample && time + offset >= 0) {
+      if (FAILED(sample->SetSampleTime(time + offset)) ||
+          FAILED(writer->WriteSample(output, sample.get()))) return false;
+      wrote = true;
+    }
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return wrote && SUCCEEDED(writer->Finalize());
+  }
+  return false;
+}
+
+enum class AnalysisKind { Peaks, Spectrum, Mic };
 std::mutex g_peakM;
 struct AnalysisJob {
   std::wstring media, out;
-  bool spectrum;
+  AnalysisKind kind;
   uint64_t generation;
 };
 std::deque<AnalysisJob> g_peakQ;
@@ -3789,16 +3832,30 @@ std::set<std::wstring> g_peakBusy;
 bool g_peakThread = false;
 }  // namespace
 
-static std::string CacheRequest(const std::wstring& media, bool spectrum) {
-  const std::wstring path = spectrum ? SpectrumPath(media) : PeaksPath(media);
+static std::string CacheRequest(const std::wstring& media, AnalysisKind kind) {
+  std::wstring path;
+  if (kind == AnalysisKind::Mic) {
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(media.c_str(), GetFileExInfoStandard, &attr)) return "{\"ok\":false}";
+    const auto stamp = (uint64_t(attr.ftLastWriteTime.dwHighDateTime) << 32) | attr.ftLastWriteTime.dwLowDateTime;
+    const std::wstring dir = AppDataDir() + L"\\mic-preview";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    path = dir + L"\\" + std::to_wstring(std::hash<std::wstring>{}(media)) + L"_" + std::to_wstring(stamp) + L".mp4";
+  } else {
+    path = kind == AnalysisKind::Spectrum ? SpectrumPath(media) : PeaksPath(media);
+  }
   if (path.empty()) return "{\"ok\":false,\"error\":\"missing\"}";
   std::lock_guard lk(g_peakM);
   WIN32_FILE_ATTRIBUTE_DATA fa{};
-  if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0)
-    return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+  if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+    if (kind == AnalysisKind::Mic && !fa.nFileSizeHigh && !fa.nFileSizeLow) return "{\"ok\":false}";
+    if (fa.nFileSizeHigh || fa.nFileSizeLow) return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+  }
   if (!g_peakBusy.count(path)) {
     g_peakBusy.insert(path);
-    g_peakQ.push_back({media, path, spectrum, g_analysisGeneration.load()});
+    AnalysisJob job{media, path, kind, g_analysisGeneration.load()};
+    if (kind == AnalysisKind::Mic) g_peakQ.push_front(std::move(job));
+    else g_peakQ.push_back(std::move(job));
     if (!g_peakThread) {
       g_peakThread = true;
       std::thread([] {
@@ -3813,14 +3870,27 @@ static std::string CacheRequest(const std::wstring& media, bool spectrum) {
             g_peakQ.pop_front();
           }
           const auto& out = job.out;
-          const bool spec = job.spectrum;
+          const bool spec = job.kind == AnalysisKind::Spectrum;
+          const bool mic = job.kind == AnalysisKind::Mic;
+          const auto temp = out + L".partial.mp4";
           bool built = false;
-          try { built = spec ? BuildSpectrum(job.media, out, job.generation) : BuildPeaks(job.media, out, job.generation); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
+          try {
+            if (mic) built = BuildMicPreview(job.media, temp, job.generation);
+            else if (spec) built = BuildSpectrum(job.media, out, job.generation);
+            else built = BuildPeaks(job.media, out, job.generation);
+          } catch (...) { Log("Audio analysis: %s", DescribeException().c_str()); }
           std::lock_guard lk2(g_peakM);
-          if (job.generation == g_analysisGeneration.load() && !built) {
-            FILE* f = _wfopen(out.c_str(), L"wb");  // remember "no audio" so we don't retry forever
-            if (f) { fputs(spec ? "{\"ok\":true,\"fps\":30,\"bands\":64,\"dur\":0,\"data\":\"\"}" : "{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
+          if (job.generation == g_analysisGeneration.load()) {
+            if (mic && built) MoveFileExW(temp.c_str(), out.c_str(), MOVEFILE_REPLACE_EXISTING);
+            if (!built) {
+              FILE* f = _wfopen(out.c_str(), L"wb");
+              if (f) {
+                if (!mic) fputs(spec ? "{\"ok\":true,\"fps\":30,\"bands\":64,\"dur\":0,\"data\":\"\"}" : "{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f);
+                fclose(f);
+              }
+            }
           }
+          if (mic) DeleteFileW(temp.c_str());
           g_peakBusy.erase(out);
         }
         CoUninitialize();
@@ -3830,8 +3900,10 @@ static std::string CacheRequest(const std::wstring& media, bool spectrum) {
   return "{\"ok\":false,\"pending\":true}";
 }
 
-std::string PeaksRequest(const std::wstring& media) { return CacheRequest(media, false); }
-std::string SpectrumRequest(const std::wstring& media) { return CacheRequest(media, true); }
+std::string PeaksRequest(const std::wstring& media) { return CacheRequest(media, AnalysisKind::Peaks); }
+std::string SpectrumRequest(const std::wstring& media) { return CacheRequest(media, AnalysisKind::Spectrum); }
+
+std::string MicPreviewRequest(const std::wstring& media) { return CacheRequest(media, AnalysisKind::Mic); }
 
 void CancelAudioAnalysis() {
   std::lock_guard lk(g_peakM);
