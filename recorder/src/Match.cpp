@@ -34,6 +34,7 @@ bool MatchWriter::Open(const std::wstring& path, const std::vector<com_ptr<IMFMe
     std::lock_guard lk(m_);
     stop_ = false;
     writeError_ = S_OK;
+    cutShort_ = false;
     queuedBytes_ = 0;
     q_.clear();
     active_ = true;
@@ -53,11 +54,13 @@ void MatchWriter::Push(const PacketPtr& p) {
       base_ = p->pts;
     }
     if (p->pts < base_) return;
-    constexpr size_t maxQueuedBytes = 128ull << 20;
+    // ~90 s at the default 45 Mbps, ~27 s at 150 Mbps: rides out an antivirus scan or a busy hard drive
+    constexpr size_t maxQueuedBytes = 512ull << 20;
     const size_t size = p->Size();
     if (size > maxQueuedBytes - queuedBytes_) {
       // Finish the queued recording without growing memory indefinitely on a stalled drive.
       writeError_ = HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
+      cutShort_ = true;
       stop_ = true;
     } else {
       q_.push_back(p);
@@ -118,6 +121,7 @@ void MatchWriter::Loop() {
       {
         std::lock_guard lk(m_);
         writeError_ = hr;
+        cutShort_ = true;
         stop_ = true;
         queuedBytes_ = 0;
         abandoned.swap(q_);
@@ -139,9 +143,11 @@ bool MatchWriter::Close() {
   cv_.notify_one();
   if (th_.joinable()) th_.join();
   const HRESULT finalized = w_->Finalize();
-  const bool ok = SUCCEEDED(finalized) && SUCCEEDED(writeError_);
+  // A cut-short file is still finalized and plays up to where it stopped: report it as saved (callers check
+  // CutShort()) so the match / recording keeps its sidecar and shows in the app.
+  const bool ok = SUCCEEDED(finalized);
   w_ = nullptr;
-  Log("Match recording %s: %s", ok ? "saved" : "FAILED", Utf8(path_).c_str());
+  Log("Match recording %s: %s", !ok ? "FAILED" : cutShort_ ? "saved (cut short)" : "saved", Utf8(path_).c_str());
   return ok;
 }
 

@@ -12,8 +12,11 @@ class MatchWriter {
   // types[i] = media type for stream i (0 video, 1 game audio, 2 mic); null = skip
   bool Open(const std::wstring& path, const std::vector<com_ptr<IMFMediaType>>& types);
   void Push(const PacketPtr& p);  // starts at the next video keyframe
-  bool Close();                   // flush + finalize (blocks)
+  // flush + finalize (blocks). true = a playable file. It may still be cut short: see CutShort().
+  bool Close();
   bool Active() const { return active_; }
+  // the writer stopped taking packets early (drive too slow / write error); the file ends there
+  bool CutShort() const { return cutShort_; }
   int64_t Base() const { return base_; }  // QPC time of the first frame, -1 until it starts
   const std::wstring& Path() const { return path_; }
 
@@ -32,6 +35,7 @@ class MatchWriter {
   bool stop_ = false;
   size_t queuedBytes_ = 0;
   HRESULT writeError_ = S_OK;
+  std::atomic<bool> cutShort_{false};  // set with writeError_, readable without m_
 };
 
 // Follows CS2 game state: when a match starts/ends, rounds, and your stats.

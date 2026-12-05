@@ -157,6 +157,7 @@ class Recorder {
   MatchWriter recw_;
   std::atomic<bool> recClosing_{false};  // recw_ is being finalized (no new recording until it's done)
   std::atomic<int> finalizing_{0};       // recordings / matches being finalized on background threads
+  bool mwWarned_ = false, recWarned_ = false, swWarned_ = false;  // "stopped early" toast shown (main thread)
   bool manualPipeline_ = false;  // we started capture just for this recording
   int64_t manualStart_ = 0;
   std::atomic<bool> micMuted_{false};
@@ -908,7 +909,7 @@ void Recorder::EndSession() {
   const int64_t fileBase = sw_.Base(), sigBase = sig_.Base();
   const std::wstring path = sw_.Path();
   const double lenSec = double(QpcNow() - (fileBase < 0 ? sigBase : fileBase)) / 1e7;
-  if (!sw_.Close()) {
+  if (!sw_.Close() || sw_.CutShort()) {
     Log("Stream highlights skipped because the recording was incomplete");
     return;
   }
@@ -1133,10 +1134,11 @@ void Recorder::FinishManual(bool wait) {
   auto finish = [this, wait, base, end, path, inputs, cue, volume, notifyPos, side = js.str()]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (!wait) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    const bool ok = recw_.Close();
+    const bool ok = recw_.Close(), cutShort = ok && recw_.CutShort();
     recClosing_ = false;
     if (ok) {
       if (inputs) side += ",\n  \"inputs\": " + g_inputs.Json(base, end);
+      if (cutShort) side += ",\n  \"cutShort\": true";
       side += "\n}\n";
       if (FILE* f = _wfopen((path.substr(0, path.size() - 4) + L".json").c_str(), L"wb")) {
         fwrite(side.data(), 1, side.size(), f);
@@ -1145,7 +1147,8 @@ void Recorder::FinishManual(bool wait) {
       saved_++;
     }
     if (cue) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, volume);
-    g_toast.Show(ok ? L"Recording saved" : L"Recording failed", ok ? L"It's in your clip library" : L"See Logs", notifyPos);
+    g_toast.Show(!ok ? L"Recording failed" : cutShort ? L"Recording saved (cut short)" : L"Recording saved",
+                 !ok ? L"See Logs" : cutShort ? L"The drive couldn't keep up, it ends early" : L"It's in your clip library", notifyPos);
     finalizing_--;
     CoUninitialize();
   };
@@ -1226,17 +1229,25 @@ void Recorder::EndMatch(bool wait) {
       while (!json.empty() && (json.back() == '\n' || json.back() == ' ')) json.pop_back();
       json += ",\n  \"inputs\": " + g_inputs.Json(from, to) + "\n}\n";
     }
-    bool ok;
+    bool ok, cutShort;
     {
       std::lock_guard lk(mwLifeMtx_);
       ok = mw_.Close();
+      cutShort = ok && mw_.CutShort();
+    }
+    if (cutShort && json.size() > 3) {  // keep the match listed, but say it ends early
+      json.resize(json.rfind('}'));
+      while (!json.empty() && (json.back() == '\n' || json.back() == ' ')) json.pop_back();
+      json += ",\n  \"cutShort\": true\n}\n";
     }
     if (ok) {
       std::wstring js = path.substr(0, path.size() - 4) + L".json";
       if (FILE* f = _wfopen(js.c_str(), L"wb")) { fwrite(json.data(), 1, json.size(), f); fclose(f); }
       matchesSaved_++;
       EnforceStorage(matchDir, limitGB, days);
-      if (notify) g_toast.Show(L"Match saved", L"Open it in Matches", notifyPos);
+      if (notify || cutShort)
+        g_toast.Show(cutShort ? L"Match saved (cut short)" : L"Match saved",
+                     cutShort ? L"The drive couldn't keep up, it ends early" : L"Open it in Matches", notifyPos);
     }
     finalizing_--;
     CoUninitialize();
@@ -1280,6 +1291,16 @@ void Recorder::TickDeadlockKills() {
 
 void Recorder::Tick() {
   WatchGame();
+  // a recording to disk stopped early (drive too slow / full): say so right away, once
+  auto warn = [this](MatchWriter& w, bool& warned, const wchar_t* what) {
+    if (!w.Active()) { warned = false; return; }
+    if (warned || !w.CutShort()) return;
+    warned = true;
+    g_toast.Show(std::wstring(what) + L" stopped early", L"The drive couldn't keep up. It's saved up to now.", s_.notify.position);
+  };
+  warn(mw_, mwWarned_, L"Match recording");
+  warn(recw_, recWarned_, L"Recording");
+  warn(sw_, swWarned_, L"Stream recording");
   if (deadlockBadge_ || deadlockKills_) TickDeadlockKills();
   {
     bool due;
