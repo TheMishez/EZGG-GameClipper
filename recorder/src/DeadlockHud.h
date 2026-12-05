@@ -29,10 +29,11 @@ inline int CountKillBadges(const uint8_t* bgra, int stride, int width, int heigh
     const int horizontal = int(24 * scale) + 1;
     for (int y = int(9 * scale) + 1; y + int(26 * scale) + 1 < height; y += step) {
       for (int x = horizontal; x + horizontal < width; x += step) {
-        if (!isRed(pixel(x + int(23 * scale), y)) || !isRed(pixel(x - int(23 * scale), y))) continue;
+        if (!isRed(pixel(x + int(23 * scale), y)) && !isRed(pixel(x - int(23 * scale), y))) continue;
         int hits = 0;
         for (const auto [dx, dy] : red) hits += isRed(pixel(x + int(dx * scale), y + int(dy * scale)));
-        if (hits < 12) continue;
+        // Dark hero variants can obscure parts of the red outline.
+        if (hits < 7) continue;
         int reward = 0;
         for (const auto [dx, dy] : mint) reward += isMint(pixel(x + int(dx * scale), y + int(dy * scale)));
         if (reward >= 6) scores[x] = std::max(scores[x], hits + reward);

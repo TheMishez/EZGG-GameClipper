@@ -251,7 +251,8 @@ void VideoCapture::SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, i
   const LONG gameHeight = viewport.bottom - viewport.top;
   const LONG gameWidth = viewport.right - viewport.left;
   if (gameHeight < 360 || gameWidth < gameHeight) { badgeSamplePts_ = 0; return; }
-  const UINT width = gameHeight * 2 / 5, height = gameHeight * 17 / 72;
+  // The strip expands sideways when several hero notifications are visible.
+  const UINT width = gameHeight * 2 / 3, height = gameHeight * 17 / 72;
   const LONG left = viewport.left + (gameWidth - LONG(width)) / 2;
   const LONG top = viewport.top + gameHeight * 5 / 36;
   D3D11_TEXTURE2D_DESC source{};
