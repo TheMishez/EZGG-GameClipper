@@ -1,4 +1,5 @@
 #include "Extras.h"
+#include "Settings.h"
 
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -308,14 +309,15 @@ static uintmax_t CamSize(const fs::path& clip) {
 
 void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   if (!limitGB && !days) return;
-  struct Item { fs::path p; uintmax_t size; fs::file_time_type t; };
+  struct Item { fs::path p; uintmax_t size; uintmax_t mp4Size; fs::file_time_type t; };
   std::vector<Item> clips;
   uintmax_t total = 0;
   std::error_code ec;
   for (auto& e : fs::directory_iterator(dir, ec)) {
     if (!e.is_regular_file() || _wcsicmp(e.path().extension().c_str(), L".mp4")) continue;
     if (IsCamFile(e.path())) continue;  // a clip's webcam file goes with its clip
-    Item it{e.path(), e.file_size(ec), e.last_write_time(ec)};
+    const uintmax_t sz = e.file_size(ec);
+    Item it{e.path(), sz, sz, e.last_write_time(ec)};
     it.size += CamSize(it.p);
     total += it.size;
     clips.push_back(it);
@@ -323,9 +325,13 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   std::sort(clips.begin(), clips.end(), [](auto& a, auto& b) { return a.t < b.t; });  // oldest first
   const auto now = fs::file_time_type::clock::now();
   const uintmax_t limit = uintmax_t(limitGB) << 30;
-  for (auto& c : clips) {
+  const std::wstring thumbs = AppDataDir() + L"\\thumbs\\";
+  for (size_t i = 0; i < clips.size(); ++i) {
+    auto& c = clips[i];
     bool tooOld = days && (now - c.t) > std::chrono::hours(24) * days;
-    bool overSize = limitGB && total > limit;
+    // never size-evict the newest clip: it's the one that was just saved, and deleting it
+    // right after the "Clip saved" toast is worse than running a little over the limit
+    bool overSize = limitGB && total > limit && i + 1 < clips.size();
     if (!tooOld && !overSize) continue;
     if (IsStarred(c.p)) continue;
     fs::path js = c.p;
@@ -334,6 +340,7 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
       total -= c.size;
       fs::remove(js, ec);
       fs::remove(CamPath(c.p), ec);
+      fs::remove(thumbs + c.p.stem().wstring() + L"_" + std::to_wstring(c.mp4Size) + L".jpg", ec);
       Log("Storage cleanup: deleted %s", Utf8(c.p.filename().wstring()).c_str());
     }
   }

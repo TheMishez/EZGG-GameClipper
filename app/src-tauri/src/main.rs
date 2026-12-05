@@ -161,6 +161,19 @@ fn spawn_recorder(app: &tauri::AppHandle) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Write-then-rename, so a crash or a concurrent reader (the recorder reloading settings,
+/// the library reading a sidecar) never sees a half-written JSON file.
+fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    if let Err(e) = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn get_settings() -> Value {
     let mut s = default_settings();
@@ -194,7 +207,7 @@ fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), 
     let reload = recorder_settings_changed(get_settings(), settings.clone());
     fs::create_dir_all(app_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(settings_path(), text).map_err(|e| e.to_string())?;
+    write_atomic(&settings_path(), text.as_bytes()).map_err(|e| e.to_string())?;
     let autostart = settings
         .get("startWithWindows")
         .and_then(|v| v.as_bool())
@@ -387,7 +400,11 @@ fn start_recorder(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn output_dir() -> String {
+async fn output_dir() -> String {
+    tauri::async_runtime::spawn_blocking(output_dir_blocking).await.unwrap_or_default()
+}
+
+fn output_dir_blocking() -> String {
     if let Ok(s) = pipe_cmd("status") {
         if let Ok(v) = serde_json::from_str::<Value>(&s) {
             if let Some(d) = v.get("outputDir").and_then(|d| d.as_str()) {
@@ -553,15 +570,30 @@ fn delete_clip(path: String) -> Result<(), String> {
     if !path.to_lowercase().ends_with(".mp4") {
         return Err("not a clip".into());
     }
-    let _ = fs::remove_file(PathBuf::from(&path).with_extension("json"));
-    let _ = fs::remove_file(cam_path(&PathBuf::from(&path)));
-    fs::remove_file(path).map_err(|e| e.to_string())
+    let clip = PathBuf::from(&path);
+    // the library thumbnail is keyed by name + size, so look it up before the clip is gone
+    let thumb = fs::metadata(&clip).ok().and_then(|m| {
+        let stem = clip.file_stem()?.to_str()?.to_string();
+        Some(app_dir().join("thumbs").join(format!("{}_{}.jpg", stem, m.len())))
+    });
+    fs::remove_file(&clip).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(clip.with_extension("json"));
+    let _ = fs::remove_file(cam_path(&clip));
+    if let Some(t) = thumb { let _ = fs::remove_file(t); }
+    Ok(())
 }
 
 // ---------------- sharing ----------------
 /// Puts the clip file on the clipboard, so Ctrl+V in Discord / Explorer pastes it.
 #[tauri::command]
-fn copy_clip(path: String) -> Result<(), String> {
+async fn copy_clip(path: String) -> Result<(), String> {
+    // PowerShell takes about a second to start: never on the UI thread
+    tauri::async_runtime::spawn_blocking(move || copy_clip_blocking(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn copy_clip_blocking(path: String) -> Result<(), String> {
     let lit = path.replace('\'', "''");
     let mut cmd = std::process::Command::new("powershell");
     cmd.args([
@@ -719,7 +751,12 @@ fn app_version(app: tauri::AppHandle) -> String {
 
 /// Whole-match recordings: <clips folder>\Matches\*.mp4 + .json summary
 #[tauri::command]
-fn list_matches(dir: String) -> Vec<Value> {
+async fn list_matches(dir: String) -> Vec<Value> {
+    // every sidecar is read in full (long matches carry MBs of inputs): off the UI thread
+    tauri::async_runtime::spawn_blocking(move || list_matches_blocking(dir)).await.unwrap_or_default()
+}
+
+fn list_matches_blocking(dir: String) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mdir = PathBuf::from(&dir).join("Matches");
     if let Ok(rd) = fs::read_dir(&mdir) {
@@ -764,12 +801,17 @@ fn star_clip(path: String, starred: bool) -> Result<(), String> {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(json!({}));
     v["starred"] = json!(starred);
-    fs::write(js, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    write_atomic(&js, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Key/mouse timeline saved next to a clip (for the input overlay), or null
 #[tauri::command]
-fn clip_inputs(path: String) -> Value {
+async fn clip_inputs(path: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || clip_inputs_blocking(path)).await.unwrap_or(Value::Null)
+}
+
+fn clip_inputs_blocking(path: String) -> Value {
     fs::read_to_string(PathBuf::from(path).with_extension("json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -1192,14 +1234,27 @@ fn rename_clip(path: String, name: String) -> Result<String, String> {
         .chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    if clean.is_empty() {
+        return Err("enter a name".into());
+    }
     let p = PathBuf::from(&path);
-    let np = p.with_file_name(format!("{}.mp4", clean.trim()));
+    let np = p.with_file_name(format!("{clean}.mp4"));
     if np.exists() {
         return Err("a clip with that name already exists".into());
     }
     fs::rename(&p, &np).map_err(|e| e.to_string())?;
     let _ = fs::rename(p.with_extension("json"), np.with_extension("json"));
     let _ = fs::rename(cam_path(&p), cam_path(&np));
+    // carry the library thumbnail over instead of orphaning it and re-decoding the clip
+    if let (Ok(m), Some(old), Some(new)) = (
+        fs::metadata(&np),
+        p.file_stem().and_then(|s| s.to_str()),
+        np.file_stem().and_then(|s| s.to_str()),
+    ) {
+        let t = app_dir().join("thumbs");
+        let _ = fs::rename(t.join(format!("{old}_{}.jpg", m.len())), t.join(format!("{new}_{}.jpg", m.len())));
+    }
     Ok(np.display().to_string())
 }
 
