@@ -305,12 +305,9 @@ bool Recorder::StartPipeline(HWND window) {
       return false;
     }
   }
-  const bool deadlock = s_.deadlockAutoClip && window && window == game_.hwnd &&
-      (game_.exe == L"project8.exe" || game_.exe == L"deadlock.exe");
   std::function<void(int64_t)> badge;
-  if (deadlock) badge = [this](int64_t pts) { deadlockBadge_.store(pts); };
-  if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); }, deadlock ? window : nullptr,
-                  std::move(badge))) {
+  if (s_.deadlockAutoClip) badge = [this](int64_t pts) { deadlockBadge_.store(pts); };
+  if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); }, std::move(badge))) {
     error_ = "Capture pipeline failed";
     return false;
   }
@@ -1192,6 +1189,7 @@ void Recorder::TickDeadlockKills() {
     deadlockKills_ = 0;
   }
   if (!kill) return;
+  Log("Deadlock kill badge detected; queued auto-clip");
   {
     std::lock_guard lk(evMtx_);
     events_.push_back({kill, "kill"});

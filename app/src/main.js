@@ -398,7 +398,7 @@ const PAGES = [
       { title: "Games", rows: [
         { type: "custom", render: cs2Events },
         { k: "deadlockAutoClip", type: "toggle", label: "Deadlock kill clips (beta)",
-          desc: "Detect the red KILL badge in English gameplay. In Recording, use game detection and Game window capture. Uses the clip timing above." },
+          desc: "Detect the red KILL badge in English gameplay. Works with Game window and Whole monitor capture while Deadlock is in the foreground. Uses the clip timing above." },
       ] },
     ],
   },

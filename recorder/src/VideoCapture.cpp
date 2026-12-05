@@ -56,7 +56,9 @@ bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   HMONITOR mon = mons[std::min<size_t>(s.monitor, mons.size() - 1)];
 
   auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-  if (window && IsWindow(window)) {
+  captureWindow_ = window && IsWindow(window) ? window : nullptr;
+  captureMonitor_ = captureWindow_ ? nullptr : mon;
+  if (captureWindow_) {
     HR_CHECK(interop->CreateForWindow(window, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item_)),
              "CreateForWindow");
     Log("Capturing game window only");
@@ -79,8 +81,10 @@ bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   return true;
 }
 
-bool VideoCapture::Start(FrameCb cb, HWND badgeWindow, std::function<void(int64_t)> onBadge) {
-  badgeWindow_ = badgeWindow;
+bool VideoCapture::Start(FrameCb cb, std::function<void(int64_t)> onBadge) {
+  badgeForeground_ = nullptr;
+  badgePid_ = 0;
+  badgeIsDeadlock_ = badgeLogged_ = false;
   onBadge_ = std::move(onBadge);
   badgeEdge_ = {};
   badgeDue_ = badgeSamplePts_ = 0;
@@ -205,17 +209,59 @@ void VideoCapture::OnFrame(Direct3D11CaptureFramePool const& pool, winrt::Window
 }
 
 void VideoCapture::SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, int64_t pts) {
-  if (GetForegroundWindow() != badgeWindow_) { badgeSamplePts_ = 0; return; }
   if (pts < badgeDue_) return;
   badgeDue_ = pts + 2'000'000;  // 5 Hz, independent of capture FPS
+  const auto foreground = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
+  DWORD pid = 0;
+  if (foreground) GetWindowThreadProcessId(foreground, &pid);
+  if (foreground != badgeForeground_ || pid != badgePid_) {
+    badgeForeground_ = foreground;
+    badgePid_ = pid;
+    badgeSamplePts_ = 0;
+    badgeIsDeadlock_ = false;
+    if (pid && (!captureWindow_ || foreground == captureWindow_)) {
+      if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t path[MAX_PATH]{};
+        DWORD length = MAX_PATH;
+        if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+          const wchar_t* exe = wcsrchr(path, L'\\');
+          if (exe) badgeIsDeadlock_ = !_wcsicmp(exe + 1, L"project8.exe") || !_wcsicmp(exe + 1, L"deadlock.exe");
+        }
+        CloseHandle(process);
+      }
+    }
+  }
+  if (!badgeIsDeadlock_) return;
+
+  RECT viewport{0, 0, LONG(w), LONG(h)};
+  if (captureMonitor_) {
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT client{};
+    if (!GetMonitorInfoW(captureMonitor_, &monitor) || !GetClientRect(foreground, &client)) {
+      badgeSamplePts_ = 0;
+      return;
+    }
+    POINT origin{0, 0};
+    if (!ClientToScreen(foreground, &origin)) { badgeSamplePts_ = 0; return; }
+    viewport.left = origin.x - monitor.rcMonitor.left;
+    viewport.top = origin.y - monitor.rcMonitor.top;
+    viewport.right = viewport.left + client.right;
+    viewport.bottom = viewport.top + client.bottom;
+  }
+  const LONG gameHeight = viewport.bottom - viewport.top;
+  const LONG gameWidth = viewport.right - viewport.left;
+  if (gameHeight < 360 || gameWidth < gameHeight) { badgeSamplePts_ = 0; return; }
+  const UINT width = gameHeight * 2 / 9, height = gameHeight * 17 / 72;
+  const LONG left = viewport.left + (gameWidth - LONG(width)) / 2;
+  const LONG top = viewport.top + gameHeight * 5 / 36;
   D3D11_TEXTURE2D_DESC source{};
   frame->GetDesc(&source);
-  if (h < 360 || w < h || w > source.Width || h > source.Height) return;
-  const UINT width = h * 2 / 9, height = h * 17 / 72;
-  if (!badgeReadback_ || badgeFrameHeight_ != h) {
+  if (left < 0 || top < 0 || UINT(left) + width > std::min(w, source.Width) ||
+      UINT(top) + height > std::min(h, source.Height)) { badgeSamplePts_ = 0; return; }
+  if (!badgeReadback_ || badgeFrameHeight_ != UINT(gameHeight)) {
     badgeReadback_ = nullptr;
     badgeSamplePts_ = 0;
-    badgeFrameHeight_ = h;
+    badgeFrameHeight_ = gameHeight;
     D3D11_TEXTURE2D_DESC staging{};
     staging.Width = width;
     staging.Height = height;
@@ -230,12 +276,16 @@ void VideoCapture::SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, i
     // If the GPU is busy, keep encoding and try this sample on the next tick.
     const auto hr = ctx_->Map(badgeReadback_.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &data);
     if (FAILED(hr)) return;
-    const bool visible = DeadlockHud::HasKillBadge(static_cast<const uint8_t*>(data.pData), data.RowPitch, width, height, h);
+    const bool visible = DeadlockHud::HasKillBadge(static_cast<const uint8_t*>(data.pData), data.RowPitch, width, height, gameHeight);
     ctx_->Unmap(badgeReadback_.get(), 0);
+    if (!badgeLogged_) {
+      Log("Deadlock kill detection sampling %ldx%ld game area (%s capture)", gameWidth, gameHeight,
+          captureMonitor_ ? "monitor" : "window");
+      badgeLogged_ = true;
+    }
     if (badgeEdge_.Update(visible)) onBadge_(badgeSamplePts_);
   }
-  const UINT left = (w - width) / 2, top = h * 5 / 36;
-  const D3D11_BOX crop{left, top, 0, left + width, top + height, 1};
+  const D3D11_BOX crop{UINT(left), UINT(top), 0, UINT(left) + width, UINT(top) + height, 1};
   ctx_->CopySubresourceRegion(badgeReadback_.get(), 0, 0, 0, 0, frame, 0, &crop);
   badgeSamplePts_ = pts;
 }
