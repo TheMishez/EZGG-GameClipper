@@ -520,7 +520,7 @@ function stRenderBin() {
   if (!bin) return;
   bin.innerHTML = "";
   const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", "aria-pressed": String(stUi.binTab === id), onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
-  bin.append(h("nav", { class: "st-bin-nav", "aria-label": "Studio media and effects" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
+  bin.append(h("nav", { class: "st-bin-nav", "aria-label": "Studio media and effects" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Audio"), tab("titles", "Text")));
   const list = h("div", { class: "st-binlist" });
   bin.append(list);
   if (stUi.binTab === "clips") {
@@ -594,22 +594,29 @@ function stRenderBin() {
       } }, "Cross dissolve on every cut"),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); st.clips.forEach((c) => (c.tr = null)); if (stUi.sel?.kind === "trans") stUi.sel = null; stChanged(true); } }, "Remove all transitions"));
   } else if (stUi.binTab === "audio") {
-    list.append(h("button", { class: "btn ghost small", style: "width:100%", onclick: () => stAddViz("mirror") }, "🎵 Add a sound visualizer"));
+    const pick = (track) => async () => {
+      const p = await invoke("pick_media", { kind: "audio" });
+      if (p) stAddMusic(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), stUi.t, track);
+    };
+    const wide = { style: "width:100%" };
     list.append(
-      h("button", { class: "btn small", style: "width:100%", onclick: async () => {
-        const p = await invoke("pick_media", { kind: "audio" });
-        if (p) stAddMusic(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), stUi.t, "music");
-      } }, "♪ Add a music file…"),
-      h("button", { class: "btn ghost small", style: "width:100%", onclick: async () => {
-        const p = await invoke("pick_media", { kind: "audio" });
-        if (p) stAddMusic(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), stUi.t, "sfx");
-      } }, "🔊 Add a sound effect…"),
-      h("button", { class: "btn ghost small", style: "width:100%", title: "Talk over the video while it plays; the take goes on its own Voice track", onclick: () => stVoiceoverBar() }, "🎙 Record a voiceover…"),
-      h("p", { class: "muted small" }, "MP3, M4A, WAV or FLAC. It goes on the Music track at the playhead. You can also drag a clip onto the Music track to use its sound."),
-      h("p", { class: "muted small" }, "Only use music you have the rights to, or YouTube / TikTok may mute or block the video."));
+      h("h4", { class: "st-binh" }, "♪ Music"),
+      h("button", { class: "btn small", ...wide, onclick: pick("music") }, "Add a song…"),
+      h("p", { class: "muted small" }, "MP3, M4A, WAV or FLAC, placed at the playhead. Songs can drive beat cuts and beat effects. Only use music you have the rights to, or YouTube / TikTok may mute or block the video."),
+      h("h4", { class: "st-binh" }, "🔊 Sound effects"),
+      h("button", { class: "btn ghost small", ...wide, onclick: pick("sfx") }, "Add a sound effect…"),
+      h("p", { class: "muted small" }, "Short sounds like hits, whooshes or air horns. They go on their own SFX track and play at full length."),
+      h("h4", { class: "st-binh" }, "🎙 Voiceover"),
+      h("button", { class: "btn ghost small", ...wide, onclick: () => stVoiceoverBar() }, "Record a voiceover…"),
+      h("p", { class: "muted small" }, "Talk over the video while it plays. The game and music get quieter while you speak."),
+      h("h4", { class: "st-binh" }, "📊 Sound visualizer"),
+      h("button", { class: "btn ghost small", ...wide, onclick: () => stAddViz("mirror") }, "Add bars that move to the sound"),
+      h("p", { class: "muted small" }, "More styles are in the Effects tab. Tip: drag a video clip onto the Music track to use just its sound."));
+    const icon = { music: "♪", sfx: "🔊", voice: "🎙" };
     const used = [...new Map(st.music.map((m) => [m.src, m])).values()];
-    if (used.length) list.append(h("h4", {}, "In this project"));
-    for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", {}, "♪ " + m.name), h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t) }, "+")));
+    if (used.length) list.append(h("h4", { class: "st-binh" }, "In this project"));
+    for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", { title: m.name }, (icon[m.track] || "♪") + " " + m.name),
+      h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t, m.track || "music") }, "+")));
   } else {
     list.append(stSubPanel(),
       h("button", { class: "btn small", onclick: () => {
