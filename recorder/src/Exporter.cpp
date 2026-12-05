@@ -4217,7 +4217,7 @@ bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg) {
   com_ptr<IPropertyBag2> props;
   if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put())))) return false;
   if (FAILED(f->CreateBitmapFromMemory(tw, th, GUID_WICPixelFormat32bppBGR, tw * 4, tw * th * 4, p.bits, bmp.put()))) return false;
-  const std::wstring tmp = jpg + L".tmp";
+  const std::wstring tmp = jpg + L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
   if (FAILED(f->CreateStream(st.put())) || FAILED(st->InitializeFromFilename(tmp.c_str(), GENERIC_WRITE))) return false;
   ok = SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, enc.put())) &&
        SUCCEEDED(enc->Initialize(st.get(), WICBitmapEncoderNoCache)) &&
@@ -4228,8 +4228,52 @@ bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg) {
   enc = nullptr;
   st = nullptr;
   if (ok) ok = MoveFileExW(tmp.c_str(), jpg.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
-  else DeleteFileW(tmp.c_str());
+  if (!ok) DeleteFileW(tmp.c_str());
   return ok;
+}
+
+std::string ThumbnailRequest(const std::wstring& media) {
+  const auto out = ThumbPath(media);
+  if (out.empty()) return "{\"ok\":false}";
+
+  struct WorkerState {
+    std::mutex mutex;
+    bool busy = false;
+    std::deque<std::pair<std::wstring, ULONGLONG>> failures;
+  };
+  static const auto worker = std::make_shared<WorkerState>();
+  std::lock_guard lock(worker->mutex);
+  if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES)
+    return "{\"ok\":true,\"thumb\":\"" + JsonEscape(out) + "\"}";
+
+  const auto now = GetTickCount64();
+  auto& failures = worker->failures;
+  while (!failures.empty() && (failures.size() >= 16 || now - failures.front().second >= 15'000))
+    failures.pop_front();
+  if (std::any_of(failures.begin(), failures.end(), [&](const auto& entry) { return entry.first == out; }))
+    return "{\"ok\":false}";
+  if (worker->busy) return "{\"ok\":false,\"pending\":true}";
+  worker->busy = true;
+  try {
+    std::thread([state = worker, media, out] {
+      const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+      const auto started = QpcNow();
+      bool ok = false;
+      try {
+        if (SUCCEEDED(initialized)) ok = MakeThumbnail(media, out);
+      } catch (...) { Log("Thumbnail: %s", DescribeException().c_str()); }
+      if (SUCCEEDED(initialized)) CoUninitialize();
+      Log("Thumbnail generation: %.1f ms (%s)", double(QpcNow() - started) / 10'000, ok ? "saved" : "failed");
+      std::lock_guard lock(state->mutex);
+      state->busy = false;
+      if (!ok) state->failures.emplace_back(out, GetTickCount64());
+    }).detach();
+  } catch (...) {
+    worker->busy = false;
+    throw;
+  }
+  return "{\"ok\":false,\"pending\":true}";
 }
 
 std::string Exporter::Start(const std::string& json) {

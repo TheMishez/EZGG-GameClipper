@@ -1487,16 +1487,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("spectrum\t", 0) == 0) return SpectrumRequest(Wide(cmd.substr(9)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));
-    if (cmd.rfind("thumb\t", 0) == 0) {
-      std::wstring mp4 = Wide(cmd.substr(6)), jpg = ThumbPath(mp4);
-      bool ok = !jpg.empty() && GetFileAttributesW(jpg.c_str()) != INVALID_FILE_ATTRIBUTES;
-      if (!ok && !jpg.empty()) {
-        const auto started = QpcNow();
-        ok = MakeThumbnail(mp4, jpg);
-        Log("Thumbnail generation: %.1f ms (%s)", double(QpcNow() - started) / 10'000, ok ? "saved" : "failed");
-      }
-      return ok ? "{\"ok\":true,\"thumb\":\"" + JsonEscape(jpg) + "\"}" : "{\"ok\":false}";
-    }
+    if (cmd.rfind("thumb\t", 0) == 0) return ThumbnailRequest(Wide(cmd.substr(6)));
     if (cmd == "storage") return StorageJson(ResolveOutputDir(LoadSettings()));
     if (cmd.rfind("meter", 0) == 0) return g_meter.Poll(cmd.size() > 6 ? Wide(cmd.substr(6)) : L"");
     if (cmd.rfind("export\t", 0) == 0) return g_export.Start(cmd.substr(7));

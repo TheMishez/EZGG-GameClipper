@@ -1523,6 +1523,14 @@ function queueThumb(c, img) {
   thumbClips.set(img, c);
   thumbObserver.observe(img);
 }
+async function requestClipThumbnail(path, active) {
+  for (let attempt = 0; attempt < 100 && active(); attempt++) {
+    const result = await rec("thumb\t" + path);
+    if (!result.pending) return result;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return { ok: false };
+}
 async function nextThumb() {
   if (thumbBusy || !clipLibraryForeground()) return;
   let job;
@@ -1537,12 +1545,13 @@ async function nextThumb() {
   const [c, img] = job;
   thumbObserver?.unobserve(img);
   try {
-    const r = await rec("thumb\t" + c.path);
+    const r = await requestClipThumbnail(c.path, () => img.isConnected && clipLibraryForeground());
     if (r.ok) { c.thumb = r.thumb; img.src = convertFileSrc(r.thumb); img.classList.remove("ph"); }
   } catch {
     // Keep the default image if the clip can't be decoded.
   } finally {
     thumbBusy = false;
+    if (!c.thumb && img.isConnected && !clipLibraryForeground()) thumbObserver?.observe(img);
     nextThumb();
   }
 }
