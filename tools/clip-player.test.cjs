@@ -181,3 +181,24 @@ test("saved clips defer the library scan until focus and coalesce multiple saves
   await timers[1]();
   assert.deepEqual(calls, ["scan", "Last"]);
 });
+
+test("a pending thumbnail stops polling when its card leaves the active view", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../app/src/main.js"), "utf8");
+  const start = source.indexOf("async function requestClipThumbnail");
+  const end = source.indexOf("async function nextThumb", start);
+  const calls = [];
+  let timer, signal, active = true;
+  const scheduled = new Promise((resolve) => { signal = resolve; });
+  const context = vm.createContext({
+    async rec(command) { calls.push(command); return { pending: true }; },
+    setTimeout(cb) { timer = cb; signal(); },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const pending = context.requestClipThumbnail("clip.mp4", () => active);
+  await scheduled;
+  assert.deepEqual(calls, ["thumb\tclip.mp4"]);
+  active = false;
+  timer();
+  assert.equal((await pending).ok, false);
+  assert.equal(calls.length, 1);
+});

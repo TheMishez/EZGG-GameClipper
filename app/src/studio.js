@@ -3034,7 +3034,7 @@ function stThumb(src) {
   stUi.thumbs.set(src, "");
   session.thumbQueue = session.thumbQueue.then(async () => {
     if (stSession !== session) return;
-    const r = await rec("thumb\t" + src);
+    const r = await requestClipThumbnail(src, () => stSession === session);
     if (stSession === session && r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
   }).catch(() => {});
 }
