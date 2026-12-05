@@ -1,9 +1,11 @@
 #pragma once
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 // A temporary file on disk holding packet bytes (replay buffer on an SSD). Windows deletes it when the
@@ -43,10 +45,11 @@ struct ClipSnapshot {
   int64_t start = 0;
 };
 
-// RAM ring buffer of already-encoded packets. Saving a clip copies pointers,
-// so the hotkey never re-encodes and never stalls capture.
+// Ring buffer of already-encoded packets. Snapshots copy packet references.
+// Disk mode writes asynchronously and retains readable RAM packets until each write succeeds.
 class ReplayBuffer {
  public:
+  ~ReplayBuffer();
   // diskDir empty = keep everything in RAM (default); otherwise packet bytes go to temp files there
   void Configure(int seconds, size_t maxBytes, const std::wstring& diskDir = L"");
   bool OnDisk();
@@ -65,8 +68,21 @@ class ReplayBuffer {
   int64_t keep_ = 60LL * 10'000'000;
   size_t maxBytes_ = 2048ull << 20;
   // disk mode
+  struct DiskJob {
+    int stream;
+    uint64_t index;
+    size_t size;
+  };
+  uint64_t frontIndex_[kMaxStreams]{};
   std::wstring diskDir_, diskErr_;
-  std::shared_ptr<SpoolChunk> chunk_;
-  int chunkNo_ = 0;
-  PacketPtr ToDisk(const PacketPtr& p);
+  size_t ramMaxBytes_ = 2048ull << 20;
+  size_t pendingBytes_ = 0;
+  std::deque<DiskJob> diskJobs_;
+  std::condition_variable diskReady_;
+  std::thread diskThread_;
+  uint64_t chunkNo_ = 0;  // only touched by the disk worker
+  void WriteDisk(const std::wstring& dir);
+  void StopDiskLocked();
+  void StopDiskWorker();
+  PacketPtr ToDisk(const PacketPtr& p, const std::wstring& dir, std::shared_ptr<SpoolChunk>& chunk);
 };

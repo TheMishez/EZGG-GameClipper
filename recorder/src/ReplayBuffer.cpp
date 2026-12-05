@@ -22,59 +22,136 @@ bool SpoolChunk::Read(uint64_t off, uint32_t n, uint8_t* out) const {
   return ReadFile(static_cast<HANDLE>(file), out, n, &r, &o) && r == n;
 }
 
+ReplayBuffer::~ReplayBuffer() { StopDiskWorker(); }
+
+void ReplayBuffer::StopDiskLocked() {
+  diskDir_.clear();
+  diskJobs_.clear();
+  pendingBytes_ = 0;
+  maxBytes_ = ramMaxBytes_;
+  diskReady_.notify_one();
+}
+
+void ReplayBuffer::StopDiskWorker() {
+  {
+    std::lock_guard lk(m_);
+    StopDiskLocked();
+  }
+  if (diskThread_.joinable()) diskThread_.join();
+}
+
 void ReplayBuffer::Configure(int seconds, size_t maxBytes, const std::wstring& diskDir) {
+  StopDiskWorker();
   std::lock_guard lk(m_);
   keep_ = int64_t(seconds) * 10'000'000;
-  maxBytes_ = diskDir.empty() ? maxBytes : (64ull << 30);  // on disk, the replay length is the only limit
-  diskDir_ = diskDir;
+  ramMaxBytes_ = maxBytes_ = maxBytes;
   diskErr_.clear();
-  chunk_ = nullptr;
-  if (!diskDir_.empty()) {
-    CreateDirectoryW(diskDir_.c_str(), nullptr);
-    if (GetFileAttributesW(diskDir_.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      diskErr_ = L"can't use " + diskDir_;
-      diskDir_.clear();
-      maxBytes_ = maxBytes;
-    }
+  if (diskDir.empty()) return;
+  CreateDirectoryW(diskDir.c_str(), nullptr);
+  const auto attr = GetFileAttributesW(diskDir.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    diskErr_ = L"can't use " + diskDir;
+    return;
+  }
+
+  diskDir_ = diskDir;
+  maxBytes_ = 64ull << 30;
+  try {
+    diskThread_ = std::thread([this, dir = diskDir] { WriteDisk(dir); });
+  } catch (...) {
+    diskErr_ = L"couldn't start disk writer, using RAM";
+    StopDiskLocked();
   }
 }
 bool ReplayBuffer::OnDisk() { std::lock_guard lk(m_); return !diskDir_.empty(); }
 std::wstring ReplayBuffer::DiskError() { std::lock_guard lk(m_); return diskErr_; }
 
-// copy of p whose bytes live in the current chunk file (new chunk every 128 MB)
-PacketPtr ReplayBuffer::ToDisk(const PacketPtr& p) {
-  if (!chunk_ || chunk_->size > (128ull << 20)) {
+// Copy of p whose bytes live in the current chunk file (new chunk every 128 MB).
+PacketPtr ReplayBuffer::ToDisk(const PacketPtr& p, const std::wstring& dir, std::shared_ptr<SpoolChunk>& chunk) {
+  if (!chunk || chunk->size > (128ull << 20)) {
     auto c = std::make_shared<SpoolChunk>();
-    const std::wstring path = diskDir_ + L"\\replay_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(chunkNo_++) + L".tmp";
+    const std::wstring path = dir + L"\\replay_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(chunkNo_++) + L".tmp";
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h == INVALID_HANDLE_VALUE) return nullptr;
     c->file = h;
-    chunk_ = c;
+    chunk = std::move(c);
   }
+
   auto d = std::make_shared<Packet>();
   d->stream = p->stream; d->pts = p->pts; d->dur = p->dur; d->key = p->key;
-  if (!chunk_->Write(p->data.data(), uint32_t(p->data.size()), d->off)) return nullptr;
-  d->chunk = chunk_;
+  if (!chunk->Write(p->data.data(), uint32_t(p->data.size()), d->off)) return nullptr;
+  d->chunk = chunk;
   d->diskSize = uint32_t(p->data.size());
   return d;
+}
+
+void ReplayBuffer::WriteDisk(const std::wstring& dir) {
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  std::shared_ptr<SpoolChunk> chunk;
+  for (;;) {
+    DiskJob job;
+    PacketPtr packet;
+    {
+      std::unique_lock lk(m_);
+      diskReady_.wait(lk, [this] { return diskDir_.empty() || !diskJobs_.empty(); });
+      if (diskDir_.empty()) return;
+      job = std::move(diskJobs_.front());
+      diskJobs_.pop_front();
+      const auto& queue = q_[job.stream];
+      const uint64_t first = frontIndex_[job.stream];
+      if (job.index < first || job.index - first >= queue.size()) {
+        pendingBytes_ -= job.size;
+        continue;
+      }
+      packet = queue[job.index - first];
+    }
+
+    PacketPtr diskPacket;
+    try { diskPacket = ToDisk(packet, dir, chunk); }
+    catch (...) { /* The original packet stays readable in RAM. */ }
+    {
+      std::lock_guard lk(m_);
+      if (diskDir_.empty()) return;
+      pendingBytes_ -= job.size;
+      if (!diskPacket) {
+        diskErr_ = L"couldn't write to " + dir + L", using RAM";
+        StopDiskLocked();
+        TrimLocked();
+        return;
+      }
+      const int stream = packet->stream;
+      // Trimming can remove the packet during the write. Replace only its original slot.
+      auto& queue = q_[stream];
+      const uint64_t first = frontIndex_[stream];
+      if (job.index >= first && job.index - first < queue.size() && queue[job.index - first] == packet)
+        queue[job.index - first] = std::move(diskPacket);
+    }
+  }
 }
 
 void ReplayBuffer::Push(PacketPtr p) {
   if (!p || p->stream < 0 || p->stream >= kMaxStreams) return;
   std::lock_guard lk(m_);
-  // never start the video queue on a non-keyframe
-  if (p->stream == 0 && q_[0].empty() && !p->key) return;
+  const int stream = p->stream;
+  auto& queue = q_[stream];
+  // Never start the video queue on a non-keyframe.
+  if (stream == 0 && queue.empty() && !p->key) return;
+  const size_t size = p->Size();
   if (!diskDir_.empty() && !p->data.empty()) {
-    if (auto d = ToDisk(p)) p = std::move(d);
-    else {  // disk full / gone: go back to RAM for the rest of this session
-      diskErr_ = L"couldn't write to " + diskDir_ + L", using RAM";
-      diskDir_.clear();
-      chunk_ = nullptr;
+    constexpr size_t maxPendingBytes = 64ull << 20;
+    constexpr size_t maxPendingPackets = 8192;
+    if (size > maxPendingBytes - pendingBytes_ || diskJobs_.size() >= maxPendingPackets) {
+      diskErr_ = L"disk writer couldn't keep up, using RAM";
+      StopDiskLocked();
+    } else {
+      diskJobs_.push_back({stream, frontIndex_[stream] + queue.size(), size});
+      pendingBytes_ += size;
+      diskReady_.notify_one();
     }
   }
-  bytes_ += p->Size();
-  q_[p->stream].push_back(std::move(p));
+  bytes_ += size;
+  queue.push_back(std::move(p));
   TrimLocked();
 }
 
@@ -94,6 +171,7 @@ void ReplayBuffer::TrimLocked() {
       for (size_t i = 0; i < next; ++i) {
         bytes_ -= v.front()->Size();
         v.pop_front();
+        ++frontIndex_[0];
       }
     }
   }
@@ -103,6 +181,7 @@ void ReplayBuffer::TrimLocked() {
     while (!a.empty() && (a.front()->pts + a.front()->dur < cut || (v.empty() && a.size() > 4096))) {
       bytes_ -= a.front()->Size();
       a.pop_front();
+      ++frontIndex_[s];
     }
   }
 }
@@ -129,8 +208,12 @@ bool ReplayBuffer::Snapshot(int seconds, ClipSnapshot& out) {
 }
 
 void ReplayBuffer::Clear() {
+  StopDiskWorker();
   std::lock_guard lk(m_);
-  for (auto& q : q_) q.clear();
+  for (int stream = 0; stream < kMaxStreams; ++stream) {
+    q_[stream].clear();
+    frontIndex_[stream] = 0;
+  }
   bytes_ = 0;
 }
 
