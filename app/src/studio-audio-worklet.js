@@ -1,7 +1,10 @@
 // Linked stereo peak limiter and meter taps for the Studio preview.
 class StudioAudioMonitor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
-    return [{ name: "ceiling", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" }];
+    return [
+      { name: "ceiling", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+      { name: "master", defaultValue: 1, minValue: 0, maxValue: 2, automationRate: "k-rate" },
+    ];
   }
 
   constructor() {
@@ -15,6 +18,7 @@ class StudioAudioMonitor extends AudioWorkletProcessor {
   process(inputs, outputs, parameters) {
     const [left, right] = outputs[0];
     const ceiling = parameters.ceiling[0];
+    const master = parameters.master?.[0] ?? 1;
     for (let i = 0; i < left.length; i++) {
       let sumL = 0, sumR = 0;
       for (let bus = 0; bus < inputs.length; bus++) {
@@ -24,6 +28,7 @@ class StudioAudioMonitor extends AudioWorkletProcessor {
         sumL += l;
         sumR += r;
       }
+      sumL *= master; sumR *= master;
       const peak = Math.max(Math.abs(sumL), Math.abs(sumR));
       if (ceiling <= 0) this.gain = 1;
       else {

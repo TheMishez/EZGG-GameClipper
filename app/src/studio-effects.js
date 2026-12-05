@@ -1,5 +1,5 @@
 // Studio's editable effect settings and project file format.
-const ST_PROJECT_VERSION = 17;
+const ST_PROJECT_VERSION = 18;
 const ST_FXKEYS = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize", "motionBlur", "zoomBlur", "glitch", "vhs", "colorPop"];
 const ST_FILTER_DEFAULTS = Object.fromEntries(ST_FXKEYS.map((key) => [key, 0]));
 const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
@@ -38,7 +38,9 @@ function stTakeEffectParameters(item, keys) {
 function stWriteProject(project) {
   const snapshot = JSON.parse(JSON.stringify(project));
   const animated = [...snapshot.clips, ...(snapshot.overlays ?? []), ...(snapshot.fxr ?? []), ...(snapshot.titles ?? [])];
-  if (snapshot.fxr?.some((region) => region.audioCensor)) snapshot.v = 17;
+  if ((snapshot.masterVolume != null && snapshot.masterVolume !== 100) ||
+      Object.values(snapshot.mix || {}).some((bus) => bus.points?.length)) snapshot.v = 18;
+  else if (snapshot.fxr?.some((region) => region.audioCensor)) snapshot.v = 17;
   else if (snapshot.overlays?.some((overlay) => overlay.camUnlinked)) snapshot.v = 15;
   else if (snapshot.cameraCuts?.length) snapshot.v = 14;
   else if (snapshot.layoutWebcam !== undefined || snapshot.inputsPos || snapshot.showInputs !== undefined) snapshot.v = 13;

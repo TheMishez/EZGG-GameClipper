@@ -64,6 +64,16 @@ inline int CameraModeAt(const std::vector<CameraCut>& cuts, double time) {
   return next == cuts.begin() ? 3 : (next - 1)->mode;
 }
 
+inline double VolumeAt(const std::vector<std::pair<double, double>>& points, double time) {
+  if (points.empty()) return 1;
+  const auto next = std::upper_bound(points.begin(), points.end(), time,
+    [](double t, const auto& point) { return t < point.first; });
+  const auto from = next == points.begin() ? std::pair{0.0, 1.0} : *(next - 1);
+  if (next == points.end() || next->first <= from.first) return from.second;
+  const auto mix = std::clamp((time - from.first) / (next->first - from.first), 0.0, 1.0);
+  return from.second + (next->second - from.second) * mix;
+}
+
 struct AudioCensor {
   double start, end;
   unsigned mask;

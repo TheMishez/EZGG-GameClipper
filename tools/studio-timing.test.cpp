@@ -70,5 +70,11 @@ int main() {
     std::cerr << "A muted mic still produced a bleep\n";
     return 1;
   }
+  const std::vector<std::pair<double, double>> volume = {{2, 0.5}, {8, 2}};
+  if (studio::VolumeAt({}, 2) != 1 || studio::VolumeAt(volume, 1) != 0.75 ||
+      studio::VolumeAt(volume, range.TimelineAt(0)) != 1.5 || studio::VolumeAt(volume, 10) != 2) {
+    std::cerr << "Track automation did not interpolate in project time\n";
+    return 1;
+  }
   return 0;
 }
