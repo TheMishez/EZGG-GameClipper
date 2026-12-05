@@ -875,3 +875,45 @@ test("retracking a blur range replaces its position keys while retaining keys ou
   near(mask.box.w, 0.08);
   near(mask.box.h, 0.1);
 });
+
+test("Instant Replay keeps its source moment and shifts downstream edits by the added timeline time", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8, { type: "dissolve", dur: 0.5 }), clip("next", 4)] });
+  run(`
+    let undoCount = 0;
+    stPush = () => { undoCount++; };
+    stChanged = stFollow = toast = () => {};
+    st.titles = [{ id: "later", at: 7.5, dur: 1, text: "Next" }];
+    st.markers = [{ t: 3 }, { t: 9 }];
+    st.subWords = [{ T0: 8, T1: 8.5, w: "voice" }];
+    const oldTime = stTimes().total;
+    const inserted = stInsertReplay(st.clips[0], 3, 3, 0.5);
+    const replay = st.clips[1];
+  `);
+  assert.equal(run("inserted"), true);
+  assert.equal(run("undoCount"), 1);
+  near(run("replay.in"), 1.2);
+  near(run("replay.out"), 4.2);
+  near(run("cMap(replay).v(3)"), 0.5);
+  near(run("cMap(replay).v(2)"), 1);
+  near(run("stTimes().start[1]"), 8);
+  near(run("stTimes().tr[1]"), 0.5);
+  near(run("stTimes().total - oldTime"), run("cMap(replay).dur"));
+  near(run("st.titles[0].at"), run("stTimes().start[2]"));
+  near(run("st.markers[0].t"), 3);
+  near(run("st.markers[1].t"), run("9 + cMap(replay).dur"));
+  near(run("st.subWords[0].T1"), run("8.5 + cMap(replay).dur"));
+  assert.equal(run("st.titles[1].text"), "REPLAY");
+  const spec = run('stBuildSpec("replay", "yt1080")');
+  assert.ok(spec.titles.some((title) => title.text === "REPLAY"));
+  assert.equal(spec.segments[1].ramp.length, 6);
+});
+
+test("reverse replay slows at the visible moment and locked downstream tracks prevent insertion", () => {
+  const { run } = loadStudio({ clips: [{ ...clip("game", 8), reverse: true }, clip("next", 3)] });
+  const replay = run("stReplayWindow(st.clips[0], 6, 3, 0.5)");
+  near(replay.start + replay.end - 6, replay.ramp[2][0] + 0.18);
+  near(run("stReplaySource(2).source"), 6);
+  run('toast = () => {}; stPush = () => { throw Error("unexpected edit"); }; st.trackLocks.title = true;');
+  assert.equal(run("stInsertReplay(st.clips[0], 6, 3, 0.5)"), false);
+  assert.equal(run("st.clips.length"), 2);
+});
