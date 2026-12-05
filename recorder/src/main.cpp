@@ -486,6 +486,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
                         std::function<void(const std::wstring&)> done) {
   const bool quiet = !dir.empty();
   if (!running_) return;
+  const auto requestedAt = QpcNow();
   ClipSnapshot snap;
   if (!buf_.Snapshot(seconds, snap)) {
     Log("Save requested but buffer is empty");
@@ -540,12 +541,14 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
   js << "\n}\n";
   std::string sidecar = js.str();
 
+  const auto preparedAt = QpcNow();
   saving_++;
-  std::thread([this, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart, quiet,
+  std::thread([this, requestedAt, preparedAt, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart, quiet,
                done = std::move(done), tracks = std::move(tracks), camTracks = std::move(camTracks)]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // low priority: muxing must never steal frames from the game
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    const auto writeAt = QpcNow();
     bool ok = ClipWriter::Write(path, tracks, start);
     Log("%s %s", ok ? "Saved" : "FAILED to save", Utf8(path).c_str());
     if (ok && !camTracks.empty()) {
@@ -562,6 +565,8 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
         Log("Webcam file failed to save (the clip itself is fine)");
       }
     }
+    const auto mediaAt = QpcNow();
+    double cleanupMs = 0;
     if (ok) {
       std::wstring jsPath = path.substr(0, path.size() - 4) + L".json";
       if (FILE* f = _wfopen(jsPath.c_str(), L"wb")) {
@@ -574,7 +579,9 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
           lastClip_ = path;
           saved_++;
         }
+        const auto cleanupAt = QpcNow();
         EnforceStorage(outDir_, limitGB, days);
+        cleanupMs = double(QpcNow() - cleanupAt) / 10'000;
       }
       if (done) done(path);
     }
@@ -582,6 +589,10 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
       g_toast.Show(ok ? L"Clip saved" : L"Clip failed to save", ok ? (tag.empty() ? L"EZGG Game Clipper" : tag) : L"See logs",
                    notifyPos);
     if (beep || (!ok && !quiet)) PlayCue(ok ? Cue::ClipSaved : Cue::ClipFailed, soundVol);
+    if (!quiet)
+      Log("Clip save timing: prepare %.1f ms, worker start %.1f ms, media write %.1f ms, storage cleanup %.1f ms, total %.1f ms",
+          double(preparedAt - requestedAt) / 10'000, double(writeAt - preparedAt) / 10'000,
+          double(mediaAt - writeAt) / 10'000, cleanupMs, double(QpcNow() - requestedAt) / 10'000);
     saving_--;
     CoUninitialize();
   }).detach();
@@ -1477,7 +1488,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));
     if (cmd.rfind("thumb\t", 0) == 0) {
       std::wstring mp4 = Wide(cmd.substr(6)), jpg = ThumbPath(mp4);
-      bool ok = !jpg.empty() && (GetFileAttributesW(jpg.c_str()) != INVALID_FILE_ATTRIBUTES || MakeThumbnail(mp4, jpg));
+      bool ok = !jpg.empty() && GetFileAttributesW(jpg.c_str()) != INVALID_FILE_ATTRIBUTES;
+      if (!ok && !jpg.empty()) {
+        const auto started = QpcNow();
+        ok = MakeThumbnail(mp4, jpg);
+        Log("Thumbnail generation: %.1f ms (%s)", double(QpcNow() - started) / 10'000, ok ? "saved" : "failed");
+      }
       return ok ? "{\"ok\":true,\"thumb\":\"" + JsonEscape(jpg) + "\"}" : "{\"ok\":false}";
     }
     if (cmd == "storage") return StorageJson(ResolveOutputDir(LoadSettings()));

@@ -254,7 +254,7 @@ test("leaving Studio for Clips tears down preview before clearing the editor", (
     $: () => ({ set innerHTML(_) { calls.push("clear"); } }),
     stSuspend: () => { calls.push("suspend"); return true; },
     invoke: (command, { on }) => { calls.push([command, on]); return Promise.resolve(); },
-    stopMeter() {},
+    stopMeter() {}, resetClipThumbnails() {},
     renderLibrary: () => calls.push("clips"),
   });
   assert.deepEqual(calls, ["suspend", "clear", ["low_memory", true], "clips"]);
@@ -269,7 +269,7 @@ test("returning to Editor restores the normal WebView memory target", () => {
     $: () => ({ innerHTML: "" }),
     stSuspend: () => false,
     invoke: (command, { on }) => { calls.push([command, on]); return Promise.resolve(); },
-    stopMeter() {},
+    stopMeter() {}, resetClipThumbnails() {},
     renderEditor: () => calls.push("editor"),
   };
   vm.runInNewContext(renderPage + "\nrenderPage(); renderPage();", context);
