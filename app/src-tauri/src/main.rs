@@ -47,7 +47,7 @@ fn default_settings() -> Value {
         "video": {
             "codec": "hevc", "encoder": "auto", "rateControl": "vbr",
             "bitrateKbps": 45000, "maxBitrateKbps": 60000, "quality": 70, "speedQuality": 50,
-            "fps": 60, "outputHeight": 0, "keyframeSec": 1, "monitor": 0, "captureCursor": false
+            "fps": 60, "outputHeight": 0, "keyframeSec": 1, "monitor": 0, "captureCursor": false, "gpuPriority": 7
         },
         "audio": {
             "desktop": true, "mic": true, "bitrateKbps": 160,
@@ -1236,7 +1236,14 @@ fn cs2_cfg_file() -> Option<PathBuf> { None }
 
 /// For the Matches setup card: is CS2 installed, is our file there (with this port), is CS2 running right now?
 #[tauri::command]
-fn cs2_status(port: u16) -> Value {
+async fn cs2_status(port: u16) -> Value {
+    // runs tasklist: keep it off the window's main thread
+    tauri::async_runtime::spawn_blocking(move || cs2_status_blocking(port))
+        .await
+        .unwrap_or_else(|_| json!({ "found": false, "installed": false, "portOk": false, "running": false }))
+}
+
+fn cs2_status_blocking(port: u16) -> Value {
     let f = cs2_cfg_file();
     let text = f.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
     let mut running = false;

@@ -20,6 +20,7 @@ struct VideoSettings {
   uint32_t keyframeSec = 1;
   uint32_t monitor = 0;                // 0 = primary
   bool captureCursor = false;
+  uint32_t gpuPriority = 7;            // 0 = the game's GPU work goes first, 7 = capture goes first (smoothest recording)
 };
 
 struct ExtraOutput {

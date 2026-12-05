@@ -322,6 +322,11 @@ const PAGES = [
         { k: "video.speedQuality", type: "range", label: "Encoder preset", min: 0, max: 100, step: 10,
           fmt: (v) => (v <= 20 ? "Fastest" : v <= 60 ? "Balanced" : "Quality"), desc: "Slower presets trade GPU time for quality." },
         { k: "video.keyframeSec", type: "seg", label: "Keyframe every", desc: "1 s gives exact cuts.", options: [[1, "1 s"], [2, "2 s"], [4, "4 s"]] },
+        { k: "video.gpuPriority", type: "seg", label: "GPU priority", desc: () => ({
+            7: "Recording first: clips stay smooth even when the game maxes out your graphics card. Can cost a frame or two in GPU-heavy games.",
+            3: "Balanced: the game and the recording share the graphics card.",
+            0: "Game first: the game's frames always go first. If your GPU is at 100%, clips may drop frames (see Dropped frames above)." })[get("video.gpuPriority") ?? 7],
+          options: [[7, "Recording first"], [3, "Balanced"], [0, "Game first"]] },
         { k: "maxBufferMB", type: "select", label: "RAM cap", desc: "The buffer never grows past this.",
           options: [[1024, "1 GB"], [2048, "2 GB"], [4096, "4 GB"], [8192, "8 GB"]] },
       ] },
@@ -842,7 +847,7 @@ function cameraPreview() {
   const stop = () => { clearInterval(timer); timer = null; };
   const tick = async () => {
     if (!box.isConnected) return stop();
-    if (busy || !on) return;
+    if (busy || !on || document.hidden) return;  // minimized: no camera pictures nobody sees
     busy = true;
     try {
       const r = await rec("campreview\t" + (get("webcam.device") || ""));
@@ -1212,6 +1217,8 @@ function startMeter() {
   const bars = $$("#meter i");
   let busy = false, downUntil = 0;
   meterTimer = setInterval(async () => {
+    if (!bars.length || !bars[0].isConnected) return stopMeter();  // left the page: stop listening to the mic
+    if (document.hidden) return;  // minimized: don't keep the recorder's mic meter running
     if (busy || Date.now() < downUntil) return; // one call at a time; back off while the recorder is off
     busy = true;
     let lvl = 0, name = "";

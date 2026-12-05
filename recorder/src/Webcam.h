@@ -33,7 +33,11 @@ class Webcam {
   com_ptr<IMFSourceReader> reader_;
   com_ptr<ID3D11Device> dev_;
   com_ptr<ID3D11DeviceContext> ctx_;
-  com_ptr<ID3D11Texture2D> staging_;
+  // a few CPU-writable textures in turn: Map() on one the GPU is still copying from would stall the
+  // device the screen capture shares with us
+  static constexpr int kStaging = 3;
+  com_ptr<ID3D11Texture2D> staging_[kStaging];
+  int nextStaging_ = 0;
   static constexpr int kPool = 6;
   com_ptr<ID3D11Texture2D> tex_[kPool];
   int next_ = 0;

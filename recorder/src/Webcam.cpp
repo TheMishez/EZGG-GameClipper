@@ -131,11 +131,13 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_STAGING;
   td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  if (FAILED(dev_->CreateTexture2D(&td, nullptr, staging_.put()))) {
-    error_ = "Webcam texture setup failed";
-    Stop();
-    return false;
-  }
+  for (auto& st : staging_)
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, st.put()))) {
+      error_ = "Webcam texture setup failed";
+      Stop();
+      return false;
+    }
+  nextStaging_ = 0;
   td.Usage = D3D11_USAGE_DEFAULT;
   td.CPUAccessFlags = 0;
   td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER;
@@ -193,18 +195,20 @@ bool Webcam::Upload(IMFSample* s, ID3D11Texture2D*& out) {
     for (UINT y = 0; y < h_ * 3 / 2; ++y) memcpy(snap_.data() + size_t(y) * w_, src + size_t(y) * pitch, w_);
   }
 
+  ID3D11Texture2D* staging = staging_[nextStaging_].get();
+  nextStaging_ = (nextStaging_ + 1) % kStaging;
   D3D11_MAPPED_SUBRESOURCE m{};
-  bool ok = SUCCEEDED(ctx_->Map(staging_.get(), 0, D3D11_MAP_WRITE, 0, &m));
+  bool ok = SUCCEEDED(ctx_->Map(staging, 0, D3D11_MAP_WRITE, 0, &m));
   if (ok) {
     BYTE* dst = static_cast<BYTE*>(m.pData);
     for (UINT y = 0; y < h_; ++y) memcpy(dst + size_t(y) * m.RowPitch, src + size_t(y) * pitch, w_);  // Y
     const BYTE* uvSrc = src + size_t(pitch) * h_;
     BYTE* uvDst = dst + size_t(m.RowPitch) * h_;
     for (UINT y = 0; y < h_ / 2; ++y) memcpy(uvDst + size_t(y) * m.RowPitch, uvSrc + size_t(y) * pitch, w_);  // UV
-    ctx_->Unmap(staging_.get(), 0);
+    ctx_->Unmap(staging, 0);
     ID3D11Texture2D* t = tex_[next_].get();
     next_ = (next_ + 1) % kPool;
-    ctx_->CopyResource(t, staging_.get());
+    ctx_->CopyResource(t, staging);
     out = t;
   }
   locked2d ? b2->Unlock2D() : buf->Unlock();
@@ -266,7 +270,7 @@ void Webcam::Stop() {
   reader_ = nullptr;
   src_ = nullptr;
   for (auto& t : tex_) t = nullptr;
-  staging_ = nullptr;
+  for (auto& st : staging_) st = nullptr;
   ctx_ = nullptr;
   dev_ = nullptr;
 }

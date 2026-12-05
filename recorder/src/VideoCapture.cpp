@@ -27,7 +27,9 @@ bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   if (auto mt = dev_.try_as<ID3D11Multithread>()) mt->SetMultithreadProtected(TRUE);
 
   auto dxgiDev = dev_.as<IDXGIDevice>();
-  dxgiDev->SetGPUThreadPriority(7);  // best effort: keeps capture smooth when the GPU is pegged
+  // Settings > Recording > GPU priority. 7 keeps capture smooth when the game pegs the GPU; lower lets the game's
+  // GPU work go first (the capture's work is small, but at 7 it can cut in front of the game's frames).
+  if (FAILED(dxgiDev->SetGPUThreadPriority(INT(s.gpuPriority)))) Log("GPU priority %u not applied", s.gpuPriority);
   {
     com_ptr<IDXGIAdapter> ad;
     DXGI_ADAPTER_DESC d{};
@@ -148,6 +150,10 @@ bool VideoCapture::Start(FrameCb cb, std::function<bool()> canEncode, std::funct
   session_ = pool_.CreateCaptureSession(item_);
   try { session_.IsCursorCaptureEnabled(s_.captureCursor); } catch (...) {}
   try { session_.IsBorderRequired(false); } catch (...) {}
+  // Windows 11 24H2+: by default Windows copies out every refresh (240 on a 240 Hz screen) and OnFrame throws
+  // most away. Ask for at most ~2x the recording rate so the GPU skips those copies. Half a frame keeps enough
+  // frames coming on any refresh rate for the cap in OnFrame to hit every slot. Older Windows: no-op.
+  try { session_.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{frameDur_ / 2}); } catch (...) {}
   revoker_ = pool_.FrameArrived(winrt::auto_revoke, {this, &VideoCapture::OnFrame});
   nextDue_ = 0;
   session_.StartCapture();

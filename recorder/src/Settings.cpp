@@ -117,6 +117,7 @@ Settings LoadSettings() {
     o.keyframeSec = Num(v, L"keyframeSec", o.keyframeSec, 1, 10);
     o.monitor = Num(v, L"monitor", o.monitor, 0, 16);
     o.captureCursor = Bool(v, L"captureCursor", o.captureCursor);
+    o.gpuPriority = Num(v, L"gpuPriority", o.gpuPriority, 0, 7);
   }
   if (auto a = Obj(root, L"audio")) {
     s.audio.desktop = Bool(a, L"desktop", s.audio.desktop);

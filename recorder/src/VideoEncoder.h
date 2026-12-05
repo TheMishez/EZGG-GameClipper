@@ -39,6 +39,7 @@ class VideoEncoder {
   std::atomic<uint64_t> dropped_{0};
   bool providesSamples_ = false;
   DWORD outSize_ = 0;
+  com_ptr<IMFSample> ownSample_;  // output sample when the MFT doesn't provide its own
   GUID subtype_{};
   int64_t frameDur_ = 166666;
   PacketCb cb_;
