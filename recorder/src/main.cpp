@@ -885,7 +885,10 @@ void Recorder::EndSession() {
   const int64_t fileBase = sw_.Base(), sigBase = sig_.Base();
   const std::wstring path = sw_.Path();
   const double lenSec = double(QpcNow() - (fileBase < 0 ? sigBase : fileBase)) / 1e7;
-  sw_.Close();
+  if (!sw_.Close()) {
+    Log("Stream highlights skipped because the recording was incomplete");
+    return;
+  }
   auto picks = sig_.Highlights((int)s_.streamer.highlightCount, 45);
   std::sort(picks.begin(), picks.end(), [](auto& a, auto& b) { return a.second > b.second; });
   std::vector<std::pair<int64_t, std::string>> ev;
