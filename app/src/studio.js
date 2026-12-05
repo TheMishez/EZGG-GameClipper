@@ -1024,6 +1024,16 @@ function stRenderInspectorInner() {
         stSlider("Fade out", 0, 3, 0.05, () => c.fadeOut, (v) => (c.fadeOut = v), (v) => v.toFixed(2) + "s"),
         stSegBtns([["black", "To black"], ["white", "To white"]], c.fadeColor, (v) => (c.fadeColor = v)),
         h("p", { class: "muted small" }, "Tip: drag the small handles on the top corners of the clip on the timeline.")),
+      panel("Instant replay",
+        (() => {
+          stClipDefaults(c);
+          const events = stReplayEvents(c);
+          if (!events.length || c.freeze > 0) return h("p", { class: "muted small" }, "Use a timeline marker or right-click the clip to replay the playhead.");
+          const choice = h("select", { "aria-label": "Replay moment" }, events.map((t) =>
+            h("option", { value: t }, `${(c.kills || []).includes(t) ? "Kill" : "Mark"} · ${fmtT(t)}`)));
+          return h("div", { class: "st-row" }, choice,
+            h("button", { class: "btn small", onclick: () => stReplayDialog(c, Number(choice.value)) }, "Add replay"));
+        })()),
       panel("Audio",
         stSlider("Volume", 0, 200, 5, () => c.vol, (v) => (c.vol = v), (v) => v + "%"),
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: c.mute, onchange: (e) => { stPush(); c.mute = e.target.checked; stChanged(); } }), h("span", {}, "Mute this clip"))),
@@ -2483,7 +2493,7 @@ function stDrawTimeline() {
   for (const m of st.markers) ruler.append(h("div", {
     class: "st-marker", "data-marker": m.id, role: "button", tabindex: "0",
     "aria-label": `Jump to marker ${m.label || "unnamed"} at ${fmtT(m.t)}`,
-    title: (m.label || "Marker") + " · Enter/Space to jump · double-click to rename or delete",
+    title: (m.label || "Marker") + " · Enter/Space to jump · double-click for replay or marker options",
     style: `left:${ST_HEAD + m.t * pps}px`,
     onkeydown: (e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
@@ -2563,6 +2573,18 @@ function stDrawTimeline() {
       h("div", { class: "st-fh l", "data-edge": "fl", title: "Drag to fade in", style: `left:${c.fadeIn * pps}px` }),
       h("div", { class: "st-fh r", "data-edge": "fr", title: "Drag to fade out", style: `right:${c.fadeOut * pps}px` }));
     if (ramp) b.append(stRampSpark(c, L.dur[i] * pps));
+    if (!(c.freeze > 0) && !st.trackLocks?.clip && !st.trackLocks?.title) {
+      const map = cMap(c);
+      for (const moment of stReplayEvents(c)) {
+        const elapsed = map.out(stClipFrameTime(c, moment));
+        const event = (c.kills || []).includes(moment) ? "kill" : "mark";
+        b.append(h("button", { type: "button", class: "st-replay-marker",
+          style: `left:${clamp(elapsed * pps, 5, Math.max(5, L.dur[i] * pps - 5))}px`,
+          "aria-label": `Add replay for ${event} at ${fmtT(L.start[i] + elapsed)}`,
+          title: `Add replay · ${event} at ${fmtT(L.start[i] + elapsed)}`,
+          onclick: () => stReplayDialog(c, moment) }, event === "kill" ? "◆" : "•"));
+      }
+    }
     vKids.push(b);
   });
   st.clips.forEach((c, i) => {
@@ -2798,6 +2820,106 @@ function stAddMarker() {
   toast("Marker added (double-click it to name it)", 1500);
 }
 
+function stReplayEvents(clip) {
+  return [...new Set([...(clip.kills || []), ...(clip.marks || [])])]
+    .filter((t) => t >= clip.in && t <= clip.out).sort((a, b) => a - b);
+}
+function stReplayWindow(clip, moment, length, speed) {
+  const duration = Math.min(length, clip.out - clip.in);
+  const start = clip.reverse
+    ? clamp(moment - duration * 0.4, clip.in, clip.out - duration)
+    : clamp(moment - duration * 0.6, clip.in, clip.out - duration);
+  const end = start + duration;
+  const center = clip.reverse ? start + end - moment : moment;
+  const rate = (t) => speed + (1 - speed) * clamp((Math.abs(t - center) - 0.18) / 0.22, 0, 1);
+  const ramp = speed === 1 ? [] : [start, center - 0.4, center - 0.18, center + 0.18, center + 0.4, end]
+    .filter((t, i, keys) => i === 0 || i === keys.length - 1 || (t > start && t < end))
+    .map((t) => [t, rate(t)]);
+  return { start, end, ramp };
+}
+function stReplaySource(t) {
+  const layout = stTimes();
+  const i = layout.start.findLastIndex((start, index) => t >= start && t < start + layout.dur[index]);
+  const clip = st.clips[i];
+  return clip ? { clip, source: stClipFrameTime(clip, cMap(clip).src(t - layout.start[i])) } : null;
+}
+function stInsertReplay(clip, source, length, speed) {
+  const i = st.clips.indexOf(clip);
+  if (i < 0 || clip.freeze > 0 || clip.out - clip.in < 0.2 || !Number.isFinite(source) || source < clip.in || source > clip.out) {
+    toast("Choose a moment inside a video clip to replay.");
+    return false;
+  }
+  if (st.trackLocks?.clip || st.trackLocks?.title) {
+    toast("Unlock the Video and Text tracks to insert a replay.");
+    return false;
+  }
+  const layout = stTimes();
+  const at = layout.start[i] + layout.dur[i], boundary = at - layout.tr[i];
+  const link = new Map(st.clips.map((c, index) => [c.id, index]));
+  const affected = [];
+  for (const [kind, items] of [["title", st.titles], ["sub", st.subs], ["ov", st.overlays], ["fxr", st.fxr], ["music", st.music]]) {
+    for (const item of items) {
+      const moves = item.webcamOf && link.has(item.webcamOf) ? link.get(item.webcamOf) > i : item.at >= boundary - 0.0001;
+      if (!moves) continue;
+      if (stIsLocked(kind, item)) {
+        toast("Unlock the tracks with clips or effects after the replay insertion point.");
+        return false;
+      }
+      affected.push(item);
+    }
+  }
+  const { start, end, ramp } = stReplayWindow(clip, source, length, speed);
+  const replay = { ...structuredClone(clip), id: uid(), name: "Replay · " + stNiceName(clip.name || "Clip"),
+    in: start, out: end, speed: 1, ramp, freeze: 0, slowAudio: "stretch",
+    fadeIn: 0, fadeOut: 0, camDone: true, tr: null };
+  const duration = cMap(replay).dur;
+  if (layout.tr[i] > 0) replay.tr = { ...clip.tr };
+  const overlap = replay.tr ? Math.min(layout.tr[i], 0.45 * duration) : 0;
+  const shift = duration + layout.tr[i] - (overlap <= 0.02 ? 0 : overlap);
+  stPush();
+  stSyncWebcams(); // learn the alignment of linked webcams before moving their clips
+  clip.tr = null;
+  st.clips.splice(i + 1, 0, replay);
+  for (const item of affected) item.at += shift;
+  for (const marker of st.markers) if (marker.t >= boundary - 0.0001) marker.t += shift;
+  for (const word of st.subWords) {
+    if (word.T0 >= boundary - 0.0001) { word.T0 += shift; word.T1 += shift; }
+  }
+  st.titles.push({ id: uid(), text: "REPLAY", at, dur: duration, pos: "custom", x: 0.15, y: 0.12,
+    size: 4, style: "box", color: "#fcc800", font: "Segoe UI", bold: true, boxColor: "#000000", boxAlpha: 0.8,
+    animIn: "none", animOut: "none" });
+  stUi.sel = { kind: "clip", id: replay.id };
+  stUi.multi = [];
+  stUi.t = at;
+  stChanged(true);
+  stFollow();
+  toast("Replay inserted after the clip.");
+  return true;
+}
+function stReplayDialog(clip, source) {
+  if (!clip || clip.freeze > 0 || !Number.isFinite(source)) return toast("Choose a moment inside a video clip to replay.");
+  stStop();
+  const project = st, previousFocus = document.activeElement;
+  const dlg = h("dialog", { class: "st-modal st-replay-dialog", "aria-labelledby": "stReplayHeading" });
+  const select = (label, options, selected) => h("select", { "aria-label": label },
+    options.map(([v, text]) => h("option", { value: v, selected: v === selected }, text)));
+  const length = select("Length", [[2, "2 seconds"], [3, "3 seconds"], [5, "5 seconds"]], 3);
+  const speed = select("Speed", [[0.25, "25%"], [0.5, "50%"], [0.75, "75%"], [1, "Normal"]], 0.5);
+  dlg.append(h("h2", { id: "stReplayHeading" }, "Instant replay"),
+    h("p", { class: "muted small" }, "Insert a replay after this clip with a lead-in and a REPLAY label."),
+    h("label", { class: "st-row" }, "Length (source footage)", length),
+    h("label", { class: "st-row" }, "Speed at the highlight", speed),
+    h("div", { class: "st-row end" },
+      h("button", { class: "btn ghost small", onclick: () => dlg.close() }, "Cancel"),
+      h("button", { class: "btn small", onclick: () => {
+        if (project !== st) return dlg.close();
+        if (stInsertReplay(clip, source, Number(length.value), Number(speed.value))) dlg.close();
+      } }, "Add replay")));
+  dlg.addEventListener("close", () => { dlg.remove(); if (previousFocus?.isConnected) previousFocus.focus(); }, { once: true });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 function stMarkerDialog(marker) {
   const returnFocus = document.activeElement;
   let closed = false;
@@ -2839,6 +2961,12 @@ function stMarkerDialog(marker) {
     name,
     h("div", { class: "st-row", style: "justify-content:flex-end;gap:8px" },
       h("button", { class: "btn ghost small", onclick: close }, "Cancel"),
+      h("button", { class: "btn ghost small", onclick: () => {
+        const moment = stReplaySource(marker.t);
+        if (!moment) return toast("This marker is outside the video.");
+        close();
+        stReplayDialog(moment.clip, moment.source);
+      } }, "Add replay"),
       h("span", { class: "spacer" }),
       h("button", { class: "btn ghost small", style: "color:var(--danger)", onclick: remove }, "Delete"),
       h("button", { class: "btn small", onclick: save }, "Save"))));
@@ -2984,6 +3112,10 @@ function stBlockMenu(e, kind, id) {
     fxable ? ["⎘  Copy effects", () => stCopyFx(), { hint: "Ctrl+Shift+C" }] : null,
     fxable ? ["📋  Paste effects", () => stPasteFx(), { hint: "Ctrl+Shift+V", disabled: !stUi.fxClip }] : null,
     kind === "clip" ? "-" : null,
+    kind === "clip" ? ["Instant replay at playhead", () => {
+      const i = st.clips.indexOf(it), local = t - stTimes().start[i];
+      stReplayDialog(it, stClipFrameTime(it, cMap(it).src(local)));
+    }, { disabled: !inside || it.freeze > 0 }] : null,
     kind === "clip" ? ["❄  Freeze frame at playhead", () => stFreezeAt(it), { disabled: !inside || it.freeze > 0 }] : null,
     kind === "clip" ? ["🔲  Blur an area here", () => stAddCensor("blur", t)] : null,
     kind === "clip" && stSpedUp(it) ? ["⏱  Remove speed (back to normal)", () => stRemoveSpeed(it)] : null,
@@ -3100,7 +3232,7 @@ function stSetupTimelineInput() {
     stMarkerDialog(m);
   });
   tl.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.target.closest(".st-replay-marker")) return;
     // Track locks are project-level and protect every edit gesture on that lane.
     const lock = e.target.closest(".st-lock");
     if (lock) {
@@ -3742,7 +3874,7 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" && document.activeElement.type !== "range" && document.activeElement.type !== "checkbox" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (e.key === "Escape" && $("#stKeys")) { $("#stKeys").remove(); return; }
   if (e.key === "?") { e.preventDefault(); stShortcuts(); return; }
-  if (!stUi.active || document.querySelector(".st-modalbg")) return;
+  if (!stUi.active || document.querySelector(".st-modalbg, dialog[open]")) return;
   const k = e.key.toLowerCase();
   if (e.ctrlKey && e.shiftKey && k === "c") { e.preventDefault(); stCopyFx(); return; }
   if (e.ctrlKey && e.shiftKey && k === "v") { e.preventDefault(); stPasteFx(); return; }
@@ -5252,7 +5384,7 @@ const ST_FX_GROUPS = {
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
 const ST_TAB_EXTRA = { "st-fxhint": "fx", "st-fxfoot": "fx" };
-const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", "Vertical reframe": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Instant replay": "clip", "Zoom & position": "clip", "Vertical reframe": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
