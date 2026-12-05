@@ -1038,3 +1038,52 @@ test("multicam switches stay editable during playback and export with project-re
   assert.equal(spec.cameraCuts[1].t, 2.75);
   assert.equal(spec.overlays[0].webcam, true);
 });
+
+test("a linked webcam follows the source through reorder and trims without showing out-of-range footage", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8), clip("other", 4)] });
+  run(`
+    const game = st.clips[0];
+    const cam = { id: "camera", webcamOf: "game", srcDur: 5, camOff: 1, at: 1, from: 0, dur: 5,
+      kf: { x: [[2, 0.7]] }, layer: 2 };
+    st.overlays = [cam];
+    st.clips.reverse();
+    stSyncWebcams();
+  `);
+  near(run("cam.at"), 5);
+  run("game.in = 2; stSyncWebcams();");
+  near(run("cam.at"), 4);
+  near(run("cam.from"), 1);
+  near(run("cam.kf.x[0][0]"), 1);
+  run("game.in = 7; stSyncWebcams();");
+  near(run("cam.dur"), 0);
+  run("game.in = 0; stSyncWebcams();");
+  near(run("cam.dur"), 5);
+  near(run("cam.kf.x[0][0]"), 2);
+});
+
+test("webcam splits stay linked, while an unlinked webcam survives independent edits and relinks to its recorded offset", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    stPush = () => {};
+    stChanged = () => stSyncWebcams();
+    const cam = { id: "camera", webcamOf: "game", srcDur: 8, camOff: 0, at: 0, from: 0, dur: 8, layer: 2 };
+    st.overlays = [cam];
+    stSplitAt("clip", "game", 3);
+    const right = st.overlays[1];
+    stToggleWebcamLink(right);
+    right.at = 2;
+    st.clips[0].out = 2;
+    stSyncWebcams();
+    const independent = stWriteProject(st);
+  `);
+  near(run("cam.dur"), 2);
+  near(run("right.from"), 3);
+  near(run("right.at"), 2);
+  assert.equal(run("independent.v"), 15);
+  run("stToggleWebcamLink(right);");
+  assert.equal(run("stWebcamLinked(right)"), true);
+  near(run("right.at"), 2);
+  near(run("right.dur"), 5);
+  run("st.clips[0].out = 1; stSyncWebcams();");
+  near(run("right.at"), 1);
+});
