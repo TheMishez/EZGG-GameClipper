@@ -629,24 +629,44 @@ async function stAddClip(src, name, at = null) {
 // Runs whenever clips come into the Studio (added, opened from the Simple editor, auto-edit).
 // A clip's webcam overlay follows the clip: trim it, move it or split it and the face cam stays lined up.
 // o.camOff = where the webcam starts in the clip's own footage time; o.camSig = the clip as last lined up.
+const stWebcamLinked = (overlay) => !!overlay.webcamOf && !overlay.camUnlinked;
+const stWebcamCanSync = (clip) => !!clip && (clip.speed || 1) === 1 && !clip.ramp?.length && !clip.freeze && !clip.reverse;
+function stToggleWebcamLink(overlay) {
+  const clip = st.clips.find((c) => c.id === overlay.webcamOf);
+  if (!overlay.camUnlinked) {
+    stPush();
+    overlay.camUnlinked = true;
+  } else {
+    if (!stWebcamCanSync(clip)) return toast("Relinking needs the original clip at normal forward speed.");
+    stPush();
+    delete overlay.camUnlinked;
+    delete overlay.camSig;
+  }
+  stChanged(true);
+}
 function stSyncWebcams() {
-  if (!st?.overlays?.some((o) => o.webcamOf)) return;
+  if (!st?.overlays?.some(stWebcamLinked)) return;
   const L = stTimes();
   const gone = [];
   for (const o of st.overlays) {
-    if (!o.webcamOf) continue;
+    if (!stWebcamLinked(o) || stIsLocked("ov", o)) continue;
     const i = st.clips.findIndex((c) => c.id === o.webcamOf);
     if (i < 0) { if (!stUi.drag) gone.push(o); continue; }  // its clip was deleted
     const c = st.clips[i];
-    if ((c.speed || 1) !== 1 || c.ramp?.length || c.freeze || c.reverse) continue;  // only lines up at normal speed
+    if (!stWebcamCanSync(c)) continue;
     const sig = `${c.in}|${c.out}|${L.start[i]}`;
     if (o.camOff == null) o.camOff = c.in + (o.at - L.start[i]) - (o.from || 0);  // learn it from how it lines up now
     else if (o.camSig === sig) continue;  // clip unchanged: leave any move / trim you made to the webcam alone
     o.camSig = sig;
     const a = Math.max(c.in, o.camOff), b = Math.min(c.out, o.camOff + (o.srcDur || 1e9));
-    o.at = L.start[i] + (a - c.in);
-    o.from = a - o.camOff;
-    o.dur = Math.max(0.05, b - a);
+    const from = clamp(a - o.camOff, 0, o.srcDur || Infinity);
+    const shift = (o.from || 0) - from;
+    if (shift && o.kf) for (const keys of Object.values(o.kf)) {
+      for (const key of keys) key[0] += shift;
+    }
+    o.at = L.start[i] + clamp(a - c.in, 0, L.dur[i]);
+    o.from = from;
+    o.dur = Math.max(0, b - a);
   }
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
@@ -999,7 +1019,14 @@ function stRenderInspectorInner() {
   if (kind === "ov") {
     const o = it, vid = o.kind === "video";
     const pos = (x, y) => () => { stPush(); const hw = o.w / 2, hh = (o.w * o.aspect * stCanvasAr()) / 2; o.x = x < 0.5 ? 0.03 + hw : x > 0.5 ? 0.97 - hw : 0.5; o.y = y < 0.5 ? 0.04 + hh : y > 0.5 ? 0.96 - hh : 0.5; stChanged(true); };
+    const gameplay = o.webcamOf && st.clips.find((c) => c.id === o.webcamOf);
     box.append(
+      o.webcamOf ? panel("Gameplay link",
+        h("p", { class: "muted small" }, gameplay
+          ? o.camUnlinked ? "This webcam can be edited independently." : "The webcam follows moves, splits and trims on normal-speed gameplay."
+          : "The original gameplay clip has been removed."),
+        h("button", { class: "btn ghost small", disabled: !!o.camUnlinked && !stWebcamCanSync(gameplay),
+          onclick: () => stToggleWebcamLink(o) }, o.camUnlinked ? "Relink and sync" : "Unlink webcam")) : null,
       panel((vid ? "Picture-in-picture · " : "Image · ") + o.name,
         h("div", { class: "st-kv" }, h("span", {}, "Track"), h("b", {}, "V" + o.layer), h("span", {}, "Starts"), h("b", {}, fmtT(o.at)), h("span", {}, "Length"), h("b", {}, fmtT(o.dur))),
         h("span", { class: "muted small" }, "Position"),
@@ -2611,8 +2638,8 @@ function stDrawTimeline() {
   inner.append(track("sub", "CC  Subtitles", st.subs.map((x) => block("sub", x, x.at, x.dur, h("div", { class: "st-bbody" }, h("span", {}, x.words.map((w) => w.w).join(" ") || "…"))))));
   // V3 / V2: overlays
   for (const layer of [3, 2]) {
-    const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer).map((o) => {
-      const b = block("ov", o, o.at, o.dur, h("div", { class: "st-bbody" }, h("span", {}, (o.kind === "image" ? "🖼 " : "⧉ ") + o.name), h("small", {}, `${Math.round(o.w * 100)}%${o.kind === "video" && !o.mute ? " · 🔊" : ""}`)));
+    const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer && o.dur > 0).map((o) => {
+      const b = block("ov", o, o.at, o.dur, h("div", { class: "st-bbody" }, h("span", {}, (o.kind === "image" ? "🖼 " : "⧉ ") + o.name), h("small", {}, `${stWebcamLinked(o) ? "Linked · " : ""}${Math.round(o.w * 100)}%${o.kind === "video" && !o.mute ? " · 🔊" : ""}`)));
       if (o.webcamOf && st.layoutWebcam === false) {
         b.classList.add("st-layout-hidden");
         b.title = "Webcam hidden by the current layout";
@@ -2934,7 +2961,7 @@ function stInsertReplay(clip, source, length, speed) {
   const affected = [];
   for (const [kind, items] of [["title", st.titles], ["sub", st.subs], ["ov", st.overlays], ["fxr", st.fxr], ["music", st.music]]) {
     for (const item of items) {
-      const moves = item.webcamOf && link.has(item.webcamOf) ? link.get(item.webcamOf) > i : item.at >= boundary - 0.0001;
+      const moves = stWebcamLinked(item) && link.has(item.webcamOf) ? link.get(item.webcamOf) > i : item.at >= boundary - 0.0001;
       if (!moves) continue;
       if (stIsLocked(kind, item)) {
         toast("Unlock the tracks with clips or effects after the replay insertion point.");
@@ -3183,6 +3210,8 @@ function stBlockMenu(e, kind, id) {
   ctxMenu(e, [
     ["✂  Split at playhead", () => (kind === "clip" ? stSplit() : stSplitAt(kind, id, t)), { hint: "S", disabled: !inside }],
     ["⧉  Duplicate", stDuplicate, { hint: "Ctrl+D" }],
+    kind === "ov" && it?.webcamOf ? [it.camUnlinked ? "Relink and sync webcam" : "Unlink webcam",
+      () => stToggleWebcamLink(it)] : null,
     fxable ? "-" : null,
     fxable ? ["⎘  Copy effects", () => stCopyFx(), { hint: "Ctrl+Shift+C" }] : null,
     fxable ? ["📋  Paste effects", () => stPasteFx(), { hint: "Ctrl+Shift+V", disabled: !stUi.fxClip }] : null,
@@ -3252,6 +3281,7 @@ function stSplitAt(kind, id, t) {
     stPush();
     const a = t - x.at;
     const y = { ...JSON.parse(JSON.stringify(x)), id: uid(), at: t, dur: x.dur - a };
+    if (kind === "ov" && x.webcamOf) x.camUnlinked = y.camUnlinked = true;
     if (kind !== "title" && kind !== "fxr") y.from = (x.from || 0) + a;
     x.dur = a;
     arr.push(y);
@@ -3263,11 +3293,14 @@ function stSplitAt(kind, id, t) {
   if (!c) return false;
   const src = cMap(c).src(t - L.start[i]);
   if (src - c.in < 0.1 || c.out - src < 0.1) return false;
+  const linked = st.overlays.filter((o) => stWebcamLinked(o) && o.webcamOf === c.id);
+  if (linked.some((o) => stIsLocked("ov", o))) { toast("Unlock the webcam track before splitting its gameplay clip."); return false; }
   stPush();
   const b = { ...JSON.parse(JSON.stringify(c)), id: uid(), in: src, fadeIn: 0 };
   stSyncWebcams();
-  for (const o of st.overlays.filter((x) => x.webcamOf === c.id))  // the second half keeps its face cam too
-    st.overlays.push({ ...JSON.parse(JSON.stringify(o)), id: uid(), webcamOf: b.id, camSig: null });
+  if (stWebcamCanSync(c)) for (const o of linked) {
+    st.overlays.push({ ...structuredClone(o), id: uid(), webcamOf: b.id, camSig: null });
+  }
   c.out = src; c.fadeOut = 0; c.tr = null;
   st.clips.splice(i + 1, 0, b);
   stUi.sel = { kind: "clip", id: b.id };
@@ -3532,6 +3565,9 @@ function stDragMove(e) {
       for (const item of arr) if (originals.has(item.id)) {
         const original = originals.get(item.id);
         item.at = Math.max(0, original.at + shift);
+        if (d.kind === "ov" && item.webcamOf) {
+          item.camUnlinked = !!original.camUnlinked || Math.abs(item.at - original.at) > 0.0001;
+        }
       }
       const row = stRowAt(e.clientY);
       if (d.kind === "ov" && row?.dataset.kind === "ov") {
@@ -3561,6 +3597,7 @@ function stDragMove(e) {
     const k = clamp(dt, lo, hi);
     A.out = d.a.out + k * srcPer(A);
     B.in = d.b.in + k * srcPer(B);
+    stSyncWebcams();
     stDrawTimeline();
     stUi.t = clamp(stTimes().start[d.i + 1], 0, stTotal());
     stPlace(stUi.t);
@@ -3643,6 +3680,10 @@ function stDragMove(e) {
         else it.track = track;
       }
     }
+  }
+  if (d.type === "ov" && it.webcamOf) {
+    it.camUnlinked = !!o.camUnlinked || Math.abs(it.at - o.at) > 0.0001 || Math.abs(it.dur - o.dur) > 0.0001 ||
+      Math.abs((it.from || 0) - (o.from || 0)) > 0.0001;
   }
   if (d.type === "clip") stSyncWebcams();
   stDrawTimeline();
@@ -3731,7 +3772,7 @@ function stTrimGhost(it, o, d, e) {
     const shift = cut * pps, i = st.clips.indexOf(it);
     const ids = new Set(st.clips.slice(i).map((c) => c.id));
     const sel = [...ids].map((id) => `.st-block[data-id="${id}"]`);
-    for (const o of st.overlays) if (ids.has(o.webcamOf)) sel.push(`.st-block[data-id="${o.id}"]`);
+    for (const o of st.overlays) if (stWebcamLinked(o) && ids.has(o.webcamOf)) sel.push(`.st-block[data-id="${o.id}"]`);
     for (const c of st.clips.slice(Math.max(0, i - 1))) sel.push(`[data-cut="${c.id}"]`, `[data-trans="${c.id}"]`);
     document.querySelectorAll(sel.join(",")).forEach((x) => (x.style.transform = `translateX(${shift}px)`));
     blk.parentElement.append(h("div", { class: "st-trimghost l", style: `left:${blk.offsetLeft}px;top:${blk.offsetTop}px;height:${blk.offsetHeight}px;width:${shift}px` },
@@ -3844,7 +3885,7 @@ function stDelete(ripple = false) {
         const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
         for (const item of st.titles) if (!st.trackLocks?.title) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const item of st.subs) if (!st.trackLocks?.sub) item.at = Math.max(0, item.at - shiftAt(item.at));
-        for (const item of st.overlays) if (!st.trackLocks?.[`ov:${item.layer || 2}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.overlays) if (!stWebcamLinked(item) && !stIsLocked("ov", item)) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const item of st.music) if (!st.trackLocks?.[`music:${item.track || "music"}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const item of st.fxr) if (!st.trackLocks?.[`fxr:${item.layer || 1}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const m of [...st.markers, ...(st.cameraCuts || [])]) m.t = Math.max(0, m.t - shiftAt(m.t));
@@ -3902,13 +3943,13 @@ function stDelete(ripple = false) {
     const shiftLater = (arr, allowed = () => true) => { for (const x of arr) if (allowed(x) && x.at >= rippleAt - 0.001) x.at = Math.max(0, x.at - rippleBy); };
     if (s.kind === "clip") {
       shiftLater(st.titles, () => !st.trackLocks?.title);
-      shiftLater(st.overlays, (x) => !st.trackLocks?.[`ov:${x.layer || 2}`]);
+      shiftLater(st.overlays, (x) => !stWebcamLinked(x) && !stIsLocked("ov", x));
       shiftLater(st.subs, () => !st.trackLocks?.sub);
       shiftLater(st.music, (x) => !st.trackLocks?.[`music:${x.track || "music"}`]);
       shiftLater(st.fxr, (x) => !st.trackLocks?.[`fxr:${x.layer || 1}`]);
       for (const m of [...st.markers, ...(st.cameraCuts || [])]) if (m.t >= rippleAt - 0.001) m.t = Math.max(0, m.t - rippleBy);
     } else if (s.kind === "title") shiftLater(st.titles);
-    else if (s.kind === "ov") shiftLater(st.overlays, (x) => (x.layer || 2) === (item.layer || 2));
+    else if (s.kind === "ov") shiftLater(st.overlays, (x) => !stWebcamLinked(x) && (x.layer || 2) === (item.layer || 2));
     else if (s.kind === "sub") shiftLater(st.subs);
     else if (s.kind === "fxr") shiftLater(st.fxr, (x) => (x.layer || 1) === (item.layer || 1));
     else if (s.kind === "music") shiftLater(st.music, (x) => (x.track || "music") === (item.track || "music"));
@@ -3923,7 +3964,7 @@ function stDuplicate() {
   stPush();
   const y = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (s.kind === "clip") { y.tr = null; st.clips.splice(st.clips.indexOf(it) + 1, 0, y); }
-  else { y.at = it.at + it.dur; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music).push(y); }
+  else { y.at = it.at + it.dur; if (s.kind === "ov" && y.webcamOf) y.camUnlinked = true; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music).push(y); }
   stUi.sel = { kind: s.kind, id: y.id };
   stChanged(true);
 }
@@ -4411,7 +4452,7 @@ function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
     fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && !r.bypassed && r.at < total)
       .map((r) => stExportFxRegion(r, total, kfOut(r))),
     ...(st.cameraCuts?.length ? { cameraCuts: st.cameraCuts.filter((cut) => cut.t < total).map(({ t, mode }) => ({ t, mode })) } : {}),
-    overlays: stVisibleOverlays().filter((o) => o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, ...(o.webcamOf && o.kind === "video" ? { webcam: true } : {}), image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
+    overlays: stVisibleOverlays().filter((o) => o.dur > 0 && o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, ...(o.webcamOf && o.kind === "video" ? { webcam: true } : {}), image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
