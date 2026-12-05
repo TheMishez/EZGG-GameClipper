@@ -150,6 +150,7 @@ void ReplayBuffer::Push(PacketPtr p) {
       diskReady_.notify_one();
     }
   }
+  if (stream == 0 && p->key) videoKeyframes_.push_back(frontIndex_[0] + queue.size());
   bytes_ += size;
   queue.push_back(std::move(p));
   TrimLocked();
@@ -161,11 +162,8 @@ void ReplayBuffer::TrimLocked() {
     const int64_t horizon = v.back()->pts - keep_;
     // Drop whole GOPs from the front while they're older than the horizon
     // (or we're over the RAM cap). Always keep at least the newest GOP.
-    while (v.size() > 1 && (v.front()->pts < horizon || bytes_ > maxBytes_)) {
-      size_t next = 0;
-      for (size_t i = 1; i < v.size(); ++i)
-        if (v[i]->key) { next = i; break; }
-      if (next == 0) break;
+    while (videoKeyframes_.size() > 1 && (v.front()->pts < horizon || bytes_ > maxBytes_)) {
+      const auto next = size_t(videoKeyframes_[1] - frontIndex_[0]);
       // only drop if the GOP after it still covers the horizon, or we're over the cap
       if (bytes_ <= maxBytes_ && v[next]->pts > horizon) break;
       for (size_t i = 0; i < next; ++i) {
@@ -173,6 +171,7 @@ void ReplayBuffer::TrimLocked() {
         v.pop_front();
         ++frontIndex_[0];
       }
+      videoKeyframes_.pop_front();
     }
   }
   const int64_t cut = v.empty() ? INT64_MIN : v.front()->pts;
@@ -214,6 +213,7 @@ void ReplayBuffer::Clear() {
     q_[stream].clear();
     frontIndex_[stream] = 0;
   }
+  videoKeyframes_.clear();
   bytes_ = 0;
 }
 

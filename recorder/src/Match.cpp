@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <exception>
 #include <sstream>
 
 // ======================= MatchWriter =======================
@@ -29,60 +30,103 @@ bool MatchWriter::Open(const std::wstring& path, const std::vector<com_ptr<IMFMe
   HR_CHECK(w_->BeginWriting(), "Match: BeginWriting");
   path_ = path;
   base_ = -1;
-  lastVideo_ = -1;
-  stop_ = false;
-  q_.clear();
-  active_ = true;
+  {
+    std::lock_guard lk(m_);
+    stop_ = false;
+    writeError_ = S_OK;
+    queuedBytes_ = 0;
+    q_.clear();
+    active_ = true;
+  }
   th_ = std::thread([this] { Loop(); });
   Log("Match recording started: %s", Utf8(path).c_str());
   return true;
 }
 
 void MatchWriter::Push(const PacketPtr& p) {
-  if (!active_ || !p || p->stream >= kMaxStreams || map_[p->stream] == MAXDWORD) return;
+  if (!active_ || !p || p->stream < 0 || p->stream >= kMaxStreams) return;
   {
     std::lock_guard lk(m_);
+    if (!active_ || stop_ || map_[p->stream] == MAXDWORD) return;
     if (base_ < 0) {
       if (p->stream != 0 || !p->key) return;  // start on a keyframe
       base_ = p->pts;
     }
     if (p->pts < base_) return;
-    q_.push_back(p);
+    constexpr size_t maxQueuedBytes = 128ull << 20;
+    const size_t size = p->Size();
+    if (size > maxQueuedBytes - queuedBytes_) {
+      // Finish the queued recording without growing memory indefinitely on a stalled drive.
+      writeError_ = HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
+      stop_ = true;
+    } else {
+      q_.push_back(p);
+      queuedBytes_ += size;
+    }
   }
   cv_.notify_one();
+}
+
+HRESULT MatchWriter::WritePacket(const Packet& packet, std::vector<uint8_t>& scratch) {
+  const auto* bytes = packet.Bytes(scratch);
+  if (!bytes) return HRESULT_FROM_WIN32(ERROR_READ_FAULT);
+  const DWORD size = DWORD(packet.Size());
+  com_ptr<IMFMediaBuffer> buffer;
+  HRESULT hr = MFCreateMemoryBuffer(size, buffer.put());
+  if (FAILED(hr)) return hr;
+  BYTE* data = nullptr;
+  hr = buffer->Lock(&data, nullptr, nullptr);
+  if (FAILED(hr)) return hr;
+  memcpy(data, bytes, size);
+  hr = buffer->Unlock();
+  if (FAILED(hr)) return hr;
+  hr = buffer->SetCurrentLength(size);
+  if (FAILED(hr)) return hr;
+
+  com_ptr<IMFSample> sample;
+  hr = MFCreateSample(sample.put());
+  if (FAILED(hr)) return hr;
+  hr = sample->AddBuffer(buffer.get());
+  if (FAILED(hr)) return hr;
+  hr = sample->SetSampleTime(packet.pts - base_);
+  if (FAILED(hr)) return hr;
+  hr = sample->SetSampleDuration(packet.dur);
+  if (FAILED(hr)) return hr;
+  if (packet.key) sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+  return w_->WriteSample(map_[packet.stream], sample.get());
 }
 
 void MatchWriter::Loop() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   std::vector<uint8_t> scratch;
-  while (true) {
-    PacketPtr p;
+  for (;;) {
+    PacketPtr packet;
     {
       std::unique_lock lk(m_);
       cv_.wait(lk, [&] { return stop_ || !q_.empty(); });
       if (q_.empty() && stop_) break;
-      p = q_.front();
+      packet = std::move(q_.front());
       q_.pop_front();
+      queuedBytes_ -= packet->Size();
     }
-    com_ptr<IMFMediaBuffer> b;
-    com_ptr<IMFSample> s;
-    const uint8_t* bytes = p->Bytes(scratch);  // pre-roll may come from the SSD replay buffer
-    if (!bytes) continue;
-    const DWORD n = (DWORD)p->Size();
-    if (FAILED(MFCreateMemoryBuffer(n, b.put()))) continue;
-    BYTE* d = nullptr;
-    b->Lock(&d, nullptr, nullptr);
-    memcpy(d, bytes, n);
-    b->Unlock();
-    b->SetCurrentLength(n);
-    MFCreateSample(s.put());
-    s->AddBuffer(b.get());
-    s->SetSampleTime(p->pts - base_);
-    s->SetSampleDuration(p->dur);
-    if (p->key) s->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
-    w_->WriteSample(map_[p->stream], s.get());
+    HRESULT hr = E_FAIL;
+    try { hr = WritePacket(*packet, scratch); }
+    catch (const std::exception& error) { Log("Recording write: %s", error.what()); }
+    if (FAILED(hr)) {
+      std::deque<PacketPtr> abandoned;
+      {
+        std::lock_guard lk(m_);
+        writeError_ = hr;
+        stop_ = true;
+        queuedBytes_ = 0;
+        abandoned.swap(q_);
+      }
+      break;
+    }
   }
+  if (FAILED(writeError_))
+    Log("Recording stopped accepting packets (0x%08X): %s", (unsigned)writeError_, Utf8(path_).c_str());
   CoUninitialize();
 }
 
@@ -94,7 +138,8 @@ bool MatchWriter::Close() {
   }
   cv_.notify_one();
   if (th_.joinable()) th_.join();
-  bool ok = SUCCEEDED(w_->Finalize());
+  const HRESULT finalized = w_->Finalize();
+  const bool ok = SUCCEEDED(finalized) && SUCCEEDED(writeError_);
   w_ = nullptr;
   Log("Match recording %s: %s", ok ? "saved" : "FAILED", Utf8(path_).c_str());
   return ok;

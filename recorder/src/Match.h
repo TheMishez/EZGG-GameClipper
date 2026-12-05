@@ -19,6 +19,7 @@ class MatchWriter {
 
  private:
   void Loop();
+  HRESULT WritePacket(const Packet& packet, std::vector<uint8_t>& scratch);
   com_ptr<IMFSinkWriter> w_;
   DWORD map_[kMaxStreams] = {MAXDWORD, MAXDWORD, MAXDWORD};
   std::atomic<bool> active_{false};
@@ -29,7 +30,8 @@ class MatchWriter {
   std::condition_variable cv_;
   std::deque<PacketPtr> q_;
   bool stop_ = false;
-  int64_t lastVideo_ = -1;
+  size_t queuedBytes_ = 0;
+  HRESULT writeError_ = S_OK;
 };
 
 // Follows CS2 game state: when a match starts/ends, rounds, and your stats.
