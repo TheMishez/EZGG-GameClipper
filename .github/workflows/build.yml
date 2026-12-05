@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write  # publish releases for the in-app updater
+  contents: read
 
 jobs:
   windows:
@@ -125,13 +125,3 @@ jobs:
         with:
           name: ezgg-game-clipper-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
-
-      - name: Publish release (in-app updater picks this up)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $exe = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
-          $tag = "v$env:APP_VERSION"
-          gh release create $tag $exe.FullName --title "EZGG Game Clipper $tag" --generate-notes --target ${{ github.sha }}
