@@ -3612,6 +3612,16 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 // Peaks for the timeline: one byte per 1/50 s (1/10 s for long files) per audio stream, base64 in a JSON
 // cached at %APPDATA%\EZGGClipper\peaks\<name>_<bytes>.json. Built on a background thread.
 namespace {
+// a cache hit marks the file as recently used, so the startup size cap trims unused entries first
+void TouchCacheFile(const std::wstring& path) {
+  HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return;
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  SetFileTime(h, nullptr, nullptr, &now);
+  CloseHandle(h);
+}
 std::wstring CachePath(const std::wstring& media, const wchar_t* sub) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!GetFileAttributesExW(media.c_str(), GetFileExInfoStandard, &fa)) return {};
@@ -3870,7 +3880,10 @@ static std::string CacheRequest(const std::wstring& media, AnalysisKind kind) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
     if (kind == AnalysisKind::Mic && !fa.nFileSizeHigh && !fa.nFileSizeLow) return "{\"ok\":false}";
-    if (fa.nFileSizeHigh || fa.nFileSizeLow) return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+    if (fa.nFileSizeHigh || fa.nFileSizeLow) {
+      TouchCacheFile(path);
+      return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+    }
   }
   if (!g_peakBusy.count(path)) {
     g_peakBusy.insert(path);
@@ -4264,8 +4277,10 @@ std::string ThumbnailRequest(const std::wstring& media) {
   };
   static const auto worker = std::make_shared<WorkerState>();
   std::lock_guard lock(worker->mutex);
-  if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES)
+  if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    TouchCacheFile(out);
     return "{\"ok\":true,\"thumb\":\"" + JsonEscape(out) + "\"}";
+  }
 
   const auto now = GetTickCount64();
   auto& failures = worker->failures;

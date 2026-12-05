@@ -348,9 +348,12 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
 
 void PruneCaches() {
   struct Cache { const wchar_t* sub; int maxDays; uintmax_t capMB; };
-  // everything here is rebuilt on demand; transcripts (subs) are expensive to redo and stay
+  // Everything here is rebuilt on demand; transcripts (subs) are expensive to redo and stay.
+  // Thumbnails, waveforms and spectrums have no age limit, only a generous size cap (tens of
+  // thousands of clips), so big libraries keep them. Cache hits refresh a file's date, so the
+  // cap removes what hasn't been used the longest. Mic previews are throwaway renders.
   static const Cache kCaches[] = {
-      {L"thumbs", 120, 300}, {L"peaks", 120, 200}, {L"spectrum", 120, 200}, {L"mic-preview", 14, 1024}};
+      {L"thumbs", 0, 1024}, {L"peaks", 0, 512}, {L"spectrum", 0, 1024}, {L"mic-preview", 14, 1024}};
   const auto now = fs::file_time_type::clock::now();
   for (const auto& c : kCaches) {
     struct Item { fs::path p; uintmax_t size; fs::file_time_type t; };
@@ -372,7 +375,8 @@ void PruneCaches() {
       const auto age = now - it.t;
       // never touch a file written in the last hour: it may be in use or being built right now
       if (age < std::chrono::hours(1)) continue;
-      if (age <= std::chrono::hours(24) * c.maxDays && total <= cap) continue;
+      const bool tooOld = c.maxDays > 0 && age > std::chrono::hours(24) * c.maxDays;
+      if (!tooOld && total <= cap) continue;
       if (fs::remove(it.p, ec)) {
         total -= it.size;
         removed++;
