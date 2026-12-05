@@ -727,13 +727,50 @@ async fn install_update(app: tauri::AppHandle, url: String) -> Result<(), String
     let dest = std::env::temp_dir().join("EZGG-Game-Clipper-Setup.exe");
     let d2 = dest.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let bytes = http()
-            .get(&url)
-            .send()
-            .map_err(|e| e.to_string())?
-            .bytes()
+        // streamed with a per-read stall timeout (no cap on the total time, so a slow connection
+        // still finishes), checked, and only then put where it will be run
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("EZGG-Game-Clipper")
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(60))
+            .build()
             .map_err(|e| e.to_string())?;
-        fs::write(&d2, &bytes).map_err(|e| e.to_string())
+        let mut resp = client.get(&url).send().map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("download failed ({})", resp.status()));
+        }
+        let total = resp.content_length().unwrap_or(0);
+        let part = d2.with_extension("exe.part");
+        let res = (|| -> Result<(), String> {
+            let mut f = fs::File::create(&part).map_err(|e| e.to_string())?;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut done: u64 = 0;
+            let mut head = [0u8; 2];
+            loop {
+                let k = resp.read(&mut buf).map_err(|e| e.to_string())?;
+                if k == 0 {
+                    break;
+                }
+                if done == 0 && k >= 2 {
+                    head.copy_from_slice(&buf[..2]);
+                }
+                f.write_all(&buf[..k]).map_err(|e| e.to_string())?;
+                done += k as u64;
+            }
+            f.sync_all().map_err(|e| e.to_string())?;
+            if total > 0 && done != total {
+                return Err("the download was cut off, try again".into());
+            }
+            if &head != b"MZ" {
+                return Err("the download isn't an installer, try again later".into());
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+        fs::rename(&part, &d2).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;

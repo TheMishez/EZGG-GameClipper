@@ -114,6 +114,7 @@ impl StagedExport {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Missing export filename"));
         }
         fs::create_dir_all(parent)?;
+        Self::remove_abandoned(parent);
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -122,6 +123,28 @@ impl StagedExport {
                 Ok(()) => return Ok(Self { destination: destination.into(), directory }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// A crash or power cut mid-export leaves its staging folder behind. Remove ones from other
+    /// runs of the app that nothing has written to for a while (a live render writes constantly).
+    fn remove_abandoned(parent: &Path) {
+        let mine = format!(".ezgg-export-{}-", std::process::id());
+        let Ok(entries) = fs::read_dir(parent) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with(".ezgg-export-") || name.starts_with(&mine) {
+                continue;
+            }
+            let dir = entry.path();
+            let idle = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok()
+                .and_then(|t| t.elapsed().ok())
+                .map_or(true, |age| age > Duration::from_secs(15 * 60));
+            let render = dir.join("render.mp4");
+            if idle(&dir) && (!render.exists() || idle(&render)) {
+                let _ = fs::remove_file(&render);
+                let _ = fs::remove_dir(&dir);
             }
         }
     }

@@ -1543,6 +1543,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
   std::thread([dir = rec.OutDir()] {
     Sleep(5000);
     try { ClipWriter::RepairOldWebcamFiles(dir); } catch (...) {}
+    try { PruneCaches(); } catch (...) {}
   }).detach();
 
   PipeServer pipe;

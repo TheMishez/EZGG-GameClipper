@@ -328,6 +328,13 @@ static bool TranscodeRange(const std::wstring& in, const std::wstring& out, doub
   wa->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
   com_ptr<IMFSinkWriter> wr;
   HR_CHECK(MFCreateSinkWriterFromURL(out.c_str(), nullptr, wa.get(), wr.put()), "Create highlight file");
+  // the file exists from here on: no empty or cut-off highlight may stay in the clips folder
+  auto fail = [&](const char* what, HRESULT hr) {
+    Log("Twitch VOD: %s failed: 0x%08X", what, (unsigned)hr);
+    wr = nullptr;
+    DeleteFileW(out.c_str());
+    return false;
+  };
   com_ptr<IMFMediaType> vout;
   MFCreateMediaType(vout.put());
   vout->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -338,8 +345,8 @@ static bool TranscodeRange(const std::wstring& in, const std::wstring& out, doub
   MFSetAttributeRatio(vout.get(), MF_MT_FRAME_RATE, fn, fd ? fd : 1);
   MFSetAttributeRatio(vout.get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
   DWORD vs = 0, as = 0;
-  HR_CHECK(wr->AddStream(vout.get(), &vs), "Add video");
-  HR_CHECK(wr->SetInputMediaType(vs, vcur.get(), nullptr), "Video encoder input");
+  if (HRESULT hr = wr->AddStream(vout.get(), &vs); FAILED(hr)) return fail("Add video", hr);
+  if (HRESULT hr = wr->SetInputMediaType(vs, vcur.get(), nullptr); FAILED(hr)) return fail("Video encoder input", hr);
   if (haveAudio) {
     com_ptr<IMFMediaType> aout;
     MFCreateMediaType(aout.put());
@@ -354,18 +361,23 @@ static bool TranscodeRange(const std::wstring& in, const std::wstring& out, doub
       r->SetStreamSelection(A, FALSE);
     }
   }
-  HR_CHECK(wr->BeginWriting(), "BeginWriting(vod)");
+  if (HRESULT hr = wr->BeginWriting(); FAILED(hr)) return fail("BeginWriting(vod)", hr);
 
   // the piece is only ~30-40 s, so read it from the start: .ts timestamps rarely start at 0
   const int64_t ta = int64_t(a * 1e7), tb = int64_t(b * 1e7);
   bool vDone = false, aDone = !haveAudio;
   int64_t base = -1;  // first timestamp the reader gave us (TS files rarely start at 0)
+  bool wroteVideo = false;
   while (!(vDone && aDone)) {
-    if (cancel) { wr->Finalize(); DeleteFileW(out.c_str()); return false; }
+    if (cancel) { wr->Finalize(); wr = nullptr; DeleteFileW(out.c_str()); return false; }
     DWORD si = 0, flags = 0;
     LONGLONG ts = 0;
     com_ptr<IMFSample> s;
-    if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, s.put()))) break;
+    if (HRESULT hr = r->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, s.put());
+        FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+      wr->Finalize();
+      return fail("Reading the VOD piece", FAILED(hr) ? hr : E_FAIL);
+    }
     // the reader numbers streams by the file's order; find out which one this is
     com_ptr<IMFMediaType> mt;
     GUID major{};
@@ -384,9 +396,17 @@ static bool TranscodeRange(const std::wstring& in, const std::wstring& out, doub
       continue;
     }
     s->SetSampleTime(rel - ta);
-    if (FAILED(wr->WriteSample(video ? vs : as, s.get()))) break;
+    if (HRESULT hr = wr->WriteSample(video ? vs : as, s.get()); FAILED(hr)) {
+      wr->Finalize();
+      return fail("Writing the highlight", hr);
+    }
+    if (video) wroteVideo = true;
   }
-  HR_CHECK(wr->Finalize(), "Finalize(vod)");
+  if (!wroteVideo) {  // the piece didn't cover the moment: an empty clip is no highlight
+    wr->Finalize();
+    return fail("Highlight had no video", E_FAIL);
+  }
+  if (HRESULT hr = wr->Finalize(); FAILED(hr)) return fail("Finalize(vod)", hr);
   return true;
 }
 
@@ -595,7 +615,10 @@ void VodJob::Run(VodJobParams p) {
       if (!Download(vseg, s0, s1, piece, cancel_, nullptr)) { DeleteFileW(piece.c_str()); continue; }
       wchar_t name[200];
       swprintf_s(name, L"EZClip_%s_Twitch_%s_highlight_%d", Wide(day.empty() ? "vod" : day).c_str(), Wide(vod.id).c_str(), rank);
-      const std::wstring out = p.outDir + L"\\" + name + L".mp4";
+      std::wstring out = p.outDir + L"\\" + name + L".mp4";
+      // running the same VOD again must never replace highlights you already have (maybe starred)
+      for (int n = 2; GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES && n < 100; ++n)
+        out = p.outDir + L"\\" + name + L" (" + std::to_wstring(n) + L").mp4";
       const double off = vseg[s0].start;
       if (TranscodeRange(piece, out, a - off, b - off, cancel_)) {
         std::ostringstream js;
@@ -628,38 +651,50 @@ void VodJob::Run(VodJobParams p) {
 void LiveWatcher::Start(const std::string& channel, std::function<void()> onEnded) {
   Stop();
   if (channel.empty()) return;
-  running_ = true;
-  th_ = std::thread([this, channel, onEnded] {
+  auto st = std::make_shared<State>();
+  {
+    std::lock_guard lk(stMtx_);
+    st_ = st;
+  }
+  // detached: a Twitch request can take a minute to time out, and stopping (settings saves,
+  // recording start/stop) must not wait for it. The thread only touches its own State.
+  std::thread([st, channel, onEnded = std::move(onEnded)] {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool wasLive = false;
     int64_t endedAt = 0;
-    while (running_) {
+    for (;;) {
       bool live = false;
       if (IsLive(channel, live)) {
-        live_ = live;
+        st->live = live;
         if (live) { wasLive = true; endedAt = 0; }
         else if (wasLive && !endedAt) endedAt = QpcNow();
       }
+      std::unique_lock lk(st->m);
+      if (!st->running) break;
       // Twitch needs a few minutes to finish the VOD after you go offline
       if (endedAt && QpcNow() - endedAt > 4 * 60 * 10'000'000LL) {
         wasLive = false;
         endedAt = 0;
         Log("Twitch: %s's stream ended, making highlights from the VOD", channel.c_str());
-        onEnded();
+        onEnded();  // under the lock, so it can't run once Stop has returned
       }
-      std::unique_lock lk(m_);
-      cv_.wait_for(lk, std::chrono::seconds(60), [this] { return !running_; });
+      if (st->cv.wait_for(lk, std::chrono::seconds(60), [&] { return !st->running; })) break;
     }
+    st->live = false;
     CoUninitialize();
-  });
+  }).detach();
 }
 
 void LiveWatcher::Stop() {
+  std::shared_ptr<State> st;
   {
-    std::lock_guard lk(m_);
-    running_ = false;
+    std::lock_guard lk(stMtx_);
+    st.swap(st_);
   }
-  cv_.notify_all();
-  if (th_.joinable()) th_.join();
-  live_ = false;
+  if (!st) return;
+  {
+    std::lock_guard lk(st->m);
+    st->running = false;
+  }
+  st->cv.notify_all();
 }

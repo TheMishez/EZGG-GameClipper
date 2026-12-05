@@ -21,13 +21,14 @@ class TwitchChat {
   void Stop();
   bool Connected() const { return connected_; }
   int MessagesLastMinute();
-  const std::string& Channel() const { return channel_; }
+  std::string Channel() const { std::lock_guard lk(chMtx_); return channel_; }
 
  private:
   void Loop();
   void Handle(const std::string& line);
   bool SendRaw(const std::string& s);
   std::string channel_;
+  mutable std::mutex chMtx_;  // channel_ is read by status requests on other threads
   MsgCb cb_;
   std::thread th_;
   std::atomic<bool> running_{false}, connected_{false};

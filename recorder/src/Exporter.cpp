@@ -2699,7 +2699,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   vo->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
   vo->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
   DWORD vIdx = 0, aIdx = 0;
-  if (FAILED(w->AddStream(vo.get(), &vIdx))) { err = "H.264 encoder unavailable"; return false; }
+  if (FAILED(w->AddStream(vo.get(), &vIdx))) { err = "H.264 encoder unavailable"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   MFCreateMediaType(vi.put());
   vi->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
   vi->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
@@ -2721,7 +2721,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     vn->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     nv12 = SUCCEEDED(w->SetInputMediaType(vIdx, vn.get(), nullptr));
   }
-  if (!nv12 && FAILED(w->SetInputMediaType(vIdx, vi.get(), nullptr))) { err = "encoder rejected the frame format"; return false; }
+  if (!nv12 && FAILED(w->SetInputMediaType(vIdx, vi.get(), nullptr))) { err = "encoder rejected the frame format"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   Log("Export: frames go to the encoder as %s", nv12 ? "NV12 (converted on all cores)" : "RGB32");
   MFCreateMediaType(ao.put());
   ao->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
@@ -2732,10 +2732,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   ao->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16000);
   bool haveAudio = SUCCEEDED(w->AddStream(ao.get(), &aIdx));
   if (haveAudio) haveAudio = SUCCEEDED(w->SetInputMediaType(aIdx, PcmType().get(), nullptr));
-  if (FAILED(w->BeginWriting())) { err = "BeginWriting failed"; return false; }
+  if (FAILED(w->BeginWriting())) { err = "BeginWriting failed"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
 
   Painter painter;
-  if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; return false; }
+  if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   // heavy effects: on the graphics card unless the user picked CPU (or the GPU can't); everything else on all CPU cores
   g_multicore = true;
   g_gpuDecode = s.render != "cpu";
@@ -2752,24 +2752,33 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   Log("export renderer: %s", g_renderer.c_str());
 
   std::mutex writeM;  // the sink writer is used by this thread (audio) and the encode thread (video)
+  // first failed write (driver reset, disk full, out of memory): the export stops and reports it
+  // instead of finishing with frozen video or missing sound
+  std::atomic<long> writeFail{S_OK};
+  auto noteFail = [&](HRESULT hr) {
+    long ok = S_OK;
+    if (writeFail.compare_exchange_strong(ok, (long)hr)) Log("Export: writing the video failed: 0x%08X", (unsigned)hr);
+  };
   auto writeAudio = [&](const std::vector<int16_t>& pcm, int64_t t0) {
     const size_t frames = pcm.size() / 2;
-    for (size_t off = 0; off < frames; off += 4800) {
+    for (size_t off = 0; off < frames && writeFail == S_OK; off += 4800) {
       const size_t n = std::min<size_t>(4800, frames - off);
       com_ptr<IMFMediaBuffer> b;
       com_ptr<IMFSample> smp;
-      MFCreateMemoryBuffer(DWORD(n * 4), b.put());
       BYTE* d = nullptr;
-      b->Lock(&d, nullptr, nullptr);
+      if (FAILED(MFCreateMemoryBuffer(DWORD(n * 4), b.put())) || FAILED(b->Lock(&d, nullptr, nullptr)) ||
+          FAILED(MFCreateSample(smp.put()))) {
+        noteFail(E_OUTOFMEMORY);
+        return;
+      }
       memcpy(d, pcm.data() + off * 2, n * 4);
       b->Unlock();
       b->SetCurrentLength(DWORD(n * 4));
-      MFCreateSample(smp.put());
       smp->AddBuffer(b.get());
       smp->SetSampleTime(t0 + int64_t(off) * 10'000'000 / kRate);
       smp->SetSampleDuration(int64_t(n) * 10'000'000 / kRate);
       std::lock_guard wl(writeM);
-      w->WriteSample(aIdx, smp.get());
+      if (HRESULT hr = w->WriteSample(aIdx, smp.get()); FAILED(hr)) noteFail(hr);
     }
   };
 
@@ -3429,9 +3438,14 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       com_ptr<IMFMediaBuffer> ob;
       com_ptr<IMFSample> os;
       const DWORD len = nv12 ? DWORD(nvBytes) : bytes;
-      MFCreateMemoryBuffer(len, ob.put());
       BYTE* d = nullptr;
-      ob->Lock(&d, nullptr, nullptr);
+      if (writeFail != S_OK || FAILED(MFCreateMemoryBuffer(len, ob.put())) || FAILED(ob->Lock(&d, nullptr, nullptr)) ||
+          FAILED(MFCreateSample(os.put()))) {
+        if (writeFail == S_OK) noteFail(E_OUTOFMEMORY);
+        std::lock_guard lk(qm);  // keep draining so the drawing thread never waits on a dead encoder
+        pool.push_back(std::move(fr));
+        continue;
+      }
       if (nv12) {
         // BGRA -> NV12, BT.709 TV range: Y per pixel, Cb/Cr per 2x2 block
         const uint8_t* src = fr->px.data();
@@ -3462,13 +3476,12 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       ob->Unlock();
       ob->SetCurrentLength(len);
-      MFCreateSample(os.put());
       os->AddBuffer(ob.get());
       os->SetSampleTime(fr->index * frameDur);
       os->SetSampleDuration(frameDur);
       {
         std::lock_guard wl(writeM);
-        w->WriteSample(vIdx, os.get());
+        if (HRESULT hr = w->WriteSample(vIdx, os.get()); FAILED(hr)) noteFail(hr);
       }
       encNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count();
       std::lock_guard lk(qm);
@@ -3483,7 +3496,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   struct EncoderGuard { std::function<void()> f; ~EncoderGuard() { f(); } } encGuard{stopEncoder};
   const auto t0 = std::chrono::steady_clock::now();
 
-  for (int64_t f = 0; f < totalFrames && !cancel; ++f) {
+  for (int64_t f = 0; f < totalFrames && !cancel && writeFail == S_OK; ++f) {
     const auto d0 = std::chrono::steady_clock::now();
     const double outputTime = double(f) / ofps;
     const double t = renderRange.TimelineAt(outputTime);
@@ -3580,7 +3593,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     Log("Export stats: %s", buf);
   }
 
-  if (FAILED(w->Finalize())) { err = "finalize failed"; return false; }
+  if (writeFail != S_OK && !cancel) {
+    w->Finalize();
+    DeleteFileW(s.out.c_str());
+    char m[96];
+    snprintf(m, sizeof(m), "the video encoder stopped working (0x%08X), try again or switch encoder", (unsigned)writeFail.load());
+    err = m;
+    return false;
+  }
+  if (FAILED(w->Finalize())) { err = "finalize failed"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   if (cancel) { DeleteFileW(s.out.c_str()); err = "cancelled"; return false; }
   return true;
 }

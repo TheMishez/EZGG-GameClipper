@@ -29,7 +29,10 @@ void TwitchChat::Start(const std::string& channel, MsgCb cb) {
   if (auto p = c.find("twitch.tv/"); p != std::string::npos) c = c.substr(p + 10);
   c.erase(std::remove_if(c.begin(), c.end(), [](char ch) { return !(isalnum((unsigned char)ch) || ch == '_'); }), c.end());
   if (c.empty()) return;
-  channel_ = c;
+  {
+    std::lock_guard lk(chMtx_);
+    channel_ = c;
+  }
   cb_ = std::move(cb);
   running_ = true;
   th_ = std::thread([this] { Loop(); });
@@ -70,24 +73,55 @@ void TwitchChat::Loop() {
     hints.ai_socktype = SOCK_STREAM;
     SOCKET s = INVALID_SOCKET;
     if (getaddrinfo("irc.chat.twitch.tv", "6667", &hints, &res) == 0) {
-      for (auto* a = res; a && s == INVALID_SOCKET; a = a->ai_next) {
+      for (auto* a = res; a && s == INVALID_SOCKET && running_; a = a->ai_next) {
         s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (s != INVALID_SOCKET && connect(s, a->ai_addr, (int)a->ai_addrlen) != 0) {
+        if (s == INVALID_SOCKET) continue;
+        // non-blocking connect, so Stop (settings saves, recording start/stop) never waits
+        // ~20 s on an unreachable Twitch
+        u_long nb = 1;
+        ioctlsocket(s, FIONBIO, &nb);
+        bool ok = connect(s, a->ai_addr, (int)a->ai_addrlen) == 0;
+        if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+          for (int waited = 0; running_ && waited < 10000 && !ok; waited += 200) {
+            fd_set wr, ex;
+            FD_ZERO(&wr);
+            FD_ZERO(&ex);
+            FD_SET(s, &wr);
+            FD_SET(s, &ex);
+            timeval tv{0, 200000};
+            const int n = select(0, nullptr, &wr, &ex, &tv);
+            if (n < 0 || FD_ISSET(s, &ex)) break;
+            if (n > 0 && FD_ISSET(s, &wr)) ok = true;
+          }
+        }
+        nb = 0;
+        if (ok) ioctlsocket(s, FIONBIO, &nb);
+        if (!ok) {
           closesocket(s);
           s = INVALID_SOCKET;
         }
       }
       freeaddrinfo(res);
     }
+    if (s != INVALID_SOCKET) sock_ = (uintptr_t)s;
+    // Stop may have run between the connect and publishing the socket: then it's ours to close
     if (s != INVALID_SOCKET && running_) {
-      sock_ = (uintptr_t)s;
       const std::string nick = "justinfan" + std::to_string(10000 + rng() % 89999);
       SendRaw("CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS SCHMOOPIIE\r\nNICK " + nick + "\r\nJOIN #" + channel_ + "\r\n");
       std::string buf;
       char tmp[4096];
-      for (;;) {
+      while (running_) {
+        // wake up regularly so a stop is noticed even when chat is quiet
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(s, &rd);
+        timeval tv{0, 250000};
+        const int ready = select(0, &rd, nullptr, nullptr, &tv);
+        if (ready < 0) break;
+        if (ready == 0) continue;
         const int n = recv(s, tmp, sizeof(tmp), 0);
         if (n <= 0) break;
+        if (buf.size() > (1 << 20)) buf.clear();  // never a real IRC line
         buf.append(tmp, n);
         size_t p;
         while ((p = buf.find("\r\n")) != std::string::npos) {
@@ -99,7 +133,9 @@ void TwitchChat::Loop() {
       const uintptr_t mine = sock_.exchange(~uintptr_t(0));
       if (mine != ~uintptr_t(0)) closesocket((SOCKET)mine);
     } else if (s != INVALID_SOCKET) {
-      closesocket(s);
+      // whoever takes it out of sock_ (this thread or Stop) closes it, exactly once
+      const uintptr_t mine = sock_.exchange(~uintptr_t(0));
+      if (mine != ~uintptr_t(0)) closesocket((SOCKET)mine);
     }
     if (connected_) Log("Twitch chat disconnected, reconnecting");
     connected_ = false;
@@ -358,7 +394,10 @@ bool AudioLoudnessPerSecond(const std::wstring& path, std::vector<float>& out, s
     const auto* pcm = reinterpret_cast<const int16_t*>(p);
     const size_t frames = len / (2 * ch);
     for (size_t f = 0; f < frames; ++f) {
-      const size_t sec = size_t((ts / 1e7) + double(f) / rate);
+      // AAC priming can put the first samples slightly before 0; a bad timestamp mustn't allocate gigabytes
+      const double at = ts / 1e7 + double(f) / rate;
+      if (!(at >= 0) || at > 48 * 3600.0) continue;
+      const size_t sec = size_t(at);
       if (sec >= sum.size()) { sum.resize(sec + 1, 0); cnt.resize(sec + 1, 0); }
       double v = 0;
       for (UINT32 c = 0; c < ch; ++c) v += pcm[f * ch + c];

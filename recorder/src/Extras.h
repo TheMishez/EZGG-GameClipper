@@ -46,5 +46,8 @@ std::string ListMonitorsJson();
 // Delete oldest clips over the size limit / older than N days. Starred clips
 // (sidecar json with "starred": true) are never deleted.
 void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days);
+// Trims the regenerable caches in %APPDATA% (thumbnails, waveforms, spectrums, mic previews):
+// old entries and anything over a per-folder size cap, oldest first. Run once in the background.
+void PruneCaches();
 // {"usedBytes":..,"freeBytes":..,"clips":..}
 std::string StorageJson(const std::wstring& dir);

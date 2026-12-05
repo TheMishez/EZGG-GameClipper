@@ -346,6 +346,42 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   }
 }
 
+void PruneCaches() {
+  struct Cache { const wchar_t* sub; int maxDays; uintmax_t capMB; };
+  // everything here is rebuilt on demand; transcripts (subs) are expensive to redo and stay
+  static const Cache kCaches[] = {
+      {L"thumbs", 120, 300}, {L"peaks", 120, 200}, {L"spectrum", 120, 200}, {L"mic-preview", 14, 1024}};
+  const auto now = fs::file_time_type::clock::now();
+  for (const auto& c : kCaches) {
+    struct Item { fs::path p; uintmax_t size; fs::file_time_type t; };
+    std::vector<Item> items;
+    uintmax_t total = 0;
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(AppDataDir() + L"\\" + c.sub, ec)) {
+      std::error_code ec2;
+      if (!e.is_regular_file(ec2)) continue;
+      Item it{e.path(), e.file_size(ec2), e.last_write_time(ec2)};
+      if (ec2) continue;
+      total += it.size;
+      items.push_back(std::move(it));
+    }
+    std::sort(items.begin(), items.end(), [](auto& a, auto& b) { return a.t < b.t; });  // oldest first
+    const uintmax_t cap = c.capMB << 20;
+    int removed = 0;
+    for (auto& it : items) {
+      const auto age = now - it.t;
+      // never touch a file written in the last hour: it may be in use or being built right now
+      if (age < std::chrono::hours(1)) continue;
+      if (age <= std::chrono::hours(24) * c.maxDays && total <= cap) continue;
+      if (fs::remove(it.p, ec)) {
+        total -= it.size;
+        removed++;
+      }
+    }
+    if (removed) Log("Cache cleanup: removed %d old file(s) from %s", removed, Utf8(c.sub).c_str());
+  }
+}
+
 std::string StorageJson(const std::wstring& dir) {
   uintmax_t used = 0, count = 0;
   std::error_code ec;

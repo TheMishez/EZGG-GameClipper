@@ -48,12 +48,23 @@ class LiveWatcher {
  public:
   ~LiveWatcher() { Stop(); }
   void Start(const std::string& channel, std::function<void()> onEnded);
+  // returns right away: a check still waiting on Twitch finishes on its own and is then ignored
   void Stop();
-  bool Live() const { return live_; }
+  bool Live() const {
+    std::lock_guard lk(stMtx_);
+    return st_ && st_->live;
+  }
 
  private:
-  std::thread th_;
-  std::atomic<bool> running_{false}, live_{false};
+  struct State {
+    std::mutex m;
+    std::condition_variable cv;
+    bool running = true;
+    std::atomic<bool> live{false};
+  };
+  std::shared_ptr<State> st_;
+  mutable std::mutex stMtx_;
+};
   std::mutex m_;
   std::condition_variable cv_;
 };
