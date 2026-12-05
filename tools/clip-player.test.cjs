@@ -58,26 +58,40 @@ test("thumbnails drain one at a time only while the library is focused", async (
   const end = source.indexOf("function renderGrid()", start);
   const handlers = {};
   const pending = [];
-  let focused = false;
+  let observer, focused = false;
   const document = {
     hidden: false,
     hasFocus: () => focused,
     addEventListener(name, handler) { handlers[name] = handler; },
   };
   const context = vm.createContext({
-    document, window: document, convertFileSrc: (file) => file,
+    document, window: { ...document, innerWidth: 640, innerHeight: 480 },
+    clipLibraryForeground: () => focused && !document.hidden,
+    IntersectionObserver: class {
+      constructor(callback) { this.callback = callback; observer = this; }
+      observe() {}
+      unobserve() {}
+    },
+    convertFileSrc: (file) => file,
     rec(cmd) { return new Promise((resolve) => pending.push({ cmd, resolve })); },
   });
   vm.runInContext(source.slice(start, end), context);
 
-  const image = () => ({ isConnected: true, classList: { remove() {} } });
+  const image = (top = 0) => ({
+    isConnected: true,
+    classList: { remove() {} },
+    getBoundingClientRect: () => ({ left: 0, right: 100, top, bottom: top + 100 }),
+  });
   const stale = image();
   stale.isConnected = false;
   const first = image();
   const second = image();
+  const offscreen = image(600);
   context.queueThumb({ path: "stale.mp4" }, stale);
   context.queueThumb({ path: "first.mp4" }, first);
   context.queueThumb({ path: "second.mp4" }, second);
+  context.queueThumb({ path: "below-fold.mp4" }, offscreen);
+  observer.callback([stale, first, offscreen, second].map((target) => ({ target, isIntersecting: true })), observer);
   await context.nextThumb();
   assert.equal(pending.length, 0);
 
@@ -97,6 +111,7 @@ test("thumbnails drain one at a time only while the library is focused", async (
   pending[1].resolve({ ok: true, thumb: "second.jpg" });
   await secondDecode;
   assert.equal(second.src, "second.jpg");
+  assert.equal(pending.length, 2);
 });
 
 test("Refresh rescans the active folder and prunes stale selections", async () => {
@@ -134,4 +149,35 @@ test("Refresh rescans the active folder and prunes stale selections", async () =
   await context.refreshLibrary({ currentTarget: button });
   assert.match(messages.at(-1), /Folder unavailable/);
   assert.deepEqual([...context.clips].map((c) => c.path), ["kept", "new"]);
+});
+
+test("saved clips defer the library scan until focus and coalesce multiple saves", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../app/src/main.js"), "utf8");
+  const start = source.indexOf("let savedClipPending");
+  const end = source.indexOf("let clipLoadId =", start);
+  const calls = [], timers = [];
+  let focused = false;
+  const context = vm.createContext({
+    document: { hidden: false, hasFocus: () => focused, addEventListener() {} },
+    window: { addEventListener() {} },
+    setTimeout(cb) { return timers.push(cb); },
+    clips: [{ path: "first.mp4", name: "First", modified: Date.now() / 1000 },
+      { path: "last.mp4", name: "Last", modified: Date.now() / 1000 }],
+    async loadClips() { calls.push("scan"); },
+    actionToast(_, name) { calls.push(name); },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  context.queueSavedClipRefresh("first.mp4");
+  context.queueSavedClipRefresh("last.mp4");
+  assert.equal(timers.length, 0);
+  assert.deepEqual(calls, []);
+  focused = true;
+  context.queueSavedClipRefresh();
+  focused = false;
+  await timers[0]();
+  assert.deepEqual(calls, []);
+  focused = true;
+  context.queueSavedClipRefresh();
+  await timers[1]();
+  assert.deepEqual(calls, ["scan", "Last"]);
 });

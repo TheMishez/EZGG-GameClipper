@@ -1157,6 +1157,7 @@ function go(id) {
 function renderPage() {
   const view = $("#view");
   const leftStudio = typeof stSuspend === "function" && stSuspend();
+  resetClipThumbnails();
   view.innerHTML = "";
   if (page === "library" && leftStudio) {
     clipsMemoryMode = true;
@@ -1184,6 +1185,7 @@ $("#search").addEventListener("input", (e) => {
   if (!q) return renderPage();
   const view = $("#view");
   if (typeof stSuspend === "function") stSuspend();
+  resetClipThumbnails();
   view.innerHTML = "";
   stopMeter();
   const pageEl = h("div", { class: "page" }, h("h1", {}, "Search"), h("p", { class: "sub" }, `Settings matching "${q}"`));
@@ -1276,13 +1278,7 @@ async function pollStatus() {
     }
     if (status.clipsSaved !== pollStatus.last) {
       if (pollStatus.last !== undefined && status.clipsSaved > pollStatus.last) {
-        // a new clip: say so in the app, with quick actions
-        setTimeout(async () => {
-          await loadClips().catch(() => {});
-          const c = clips.filter((x) => !x.exported).sort((a, b) => b.modified - a.modified)[0];
-          if (c && Date.now() / 1000 - c.modified < 60)
-            actionToast("Clip saved", c.name, [["▶ Play", () => openPlayer(c)], ["✂ Edit", () => openEditor([c])], ["📋 Copy", () => copyClip(c)]], { ms: 7000 });
-        }, 1200);
+        queueSavedClipRefresh(status.lastClip);
       }
       pollStatus.last = status.clipsSaved;
     }
@@ -1299,7 +1295,7 @@ async function pollStatus() {
   }
 }
 $("#recBtn").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("record"); setTimeout(pollStatus, 400); } catch (e) { toast(String(e)); } };
-$("#clipNow").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("save"); toast("Clip saved"); setTimeout(loadClips, 1500); } catch (e) { toast(String(e)); } };
+$("#clipNow").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("save"); toast("Saving clip…"); } catch (e) { toast(String(e)); } };
 $(".nav-item.lib").onclick = () => go("library");
 $(".nav-item.exp").onclick = () => go("exports");
 $(".nav-item.edit").onclick = () => go("editor");
@@ -1308,6 +1304,38 @@ $(".nav-item.matches").onclick = () => go("matches");
 
 // ---------------- library ----------------
 let filterText = "", filterKind = "";
+let savedClipPending = "", savedClipTimer = 0, savedClipRefreshing = false;
+function clipLibraryForeground() {
+  return !document.hidden && document.hasFocus();
+}
+function queueSavedClipRefresh(path) {
+  if (path) savedClipPending = path;
+  if (!savedClipPending || savedClipTimer || savedClipRefreshing || !clipLibraryForeground()) return;
+  savedClipTimer = setTimeout(refreshSavedClip, 600);
+}
+async function refreshSavedClip() {
+  savedClipTimer = 0;
+  if (!savedClipPending || !clipLibraryForeground()) return;
+  const path = savedClipPending;
+  savedClipPending = "";
+  savedClipRefreshing = true;
+  try {
+    await loadClips();
+    if (!clipLibraryForeground()) { savedClipPending ||= path; return; }
+    if (savedClipPending) return; // the next scan handles the newest save
+    const c = clips.find((clip) => clip.path.toLowerCase() === path.toLowerCase());
+    if (c && !c.exported && Date.now() / 1000 - c.modified < 60)
+      actionToast("Clip saved", c.name, [["▶ Play", () => openPlayer(c)], ["✂ Edit", () => openEditor([c])], ["📋 Copy", () => copyClip(c)]], { ms: 7000 });
+  } catch {
+    // Explicit Refresh and navigation can retry if the folder was unavailable.
+  } finally {
+    savedClipRefreshing = false;
+    queueSavedClipRefresh();
+  }
+}
+window.addEventListener("focus", () => queueSavedClipRefresh());
+document.addEventListener("visibilitychange", () => queueSavedClipRefresh());
+
 let clipLoadId = 0;
 async function loadClips(resolveFolder = false) {
   const request = ++clipLoadId;
@@ -1469,17 +1497,40 @@ async function libStorageBar() {
 }
 let gridShown = 60;
 const thumbQueue = [];
-let thumbBusy = false;
+let thumbBusy = false, thumbObserver = null;
+let thumbClips = new WeakMap();
+function resetClipThumbnails() {
+  thumbObserver?.disconnect();
+  thumbObserver = null;
+  thumbClips = new WeakMap();
+  thumbQueue.length = 0;
+}
 function queueThumb(c, img) {
-  thumbQueue.push([c, img]);
+  thumbObserver ??= new IntersectionObserver((entries, observer) => {
+    if (observer !== thumbObserver) return;
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const img = entry.target, clip = thumbClips.get(img);
+      if (clip && !thumbQueue.some(([, queued]) => queued === img)) thumbQueue.push([clip, img]);
+    }
+    nextThumb();
+  });
+  thumbClips.set(img, c);
+  thumbObserver.observe(img);
 }
 async function nextThumb() {
-  if (thumbBusy || document.hidden || !document.hasFocus()) return;
+  if (thumbBusy || !clipLibraryForeground()) return;
   let job;
-  while ((job = thumbQueue.shift()) && !job[1].isConnected) {}
+  while ((job = thumbQueue.shift())) {
+    const img = job[1];
+    if (!img.isConnected) continue;
+    const bounds = img.getBoundingClientRect();
+    if (bounds.bottom > 0 && bounds.top < window.innerHeight && bounds.right > 0 && bounds.left < window.innerWidth) break;
+  }
   if (!job) return;
   thumbBusy = true;
   const [c, img] = job;
+  thumbObserver?.unobserve(img);
   try {
     const r = await rec("thumb\t" + c.path);
     if (r.ok) { c.thumb = r.thumb; img.src = convertFileSrc(r.thumb); img.classList.remove("ph"); }
@@ -1495,7 +1546,7 @@ document.addEventListener("visibilitychange", nextThumb);
 function renderGrid() {
   const grid = $("#grid");
   if (!grid) return;
-  thumbQueue.length = 0;
+  resetClipThumbnails();
   const shown = libShown();
   libSelUpdate();
   $("#clipCount").textContent = `${shown.length} clip${shown.length === 1 ? "" : "s"}`;
@@ -2010,6 +2061,7 @@ let lightTimer = 0, wentLight = false, resumeStudio = false;
 function goLight() {
   if (!document.hidden) return;
   wentLight = true;
+  resetClipThumbnails();
   try { if (playerOpening || ($("#player") && !$("#player").classList.contains("hidden"))) closePlayer(); } catch {}
   document.querySelectorAll("video, audio").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} });
   $("#view").innerHTML = "";
