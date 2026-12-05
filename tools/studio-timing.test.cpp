@@ -45,5 +45,12 @@ int main() {
     std::cerr << "Linear opacity keyframe did not combine with the fade envelope\n";
     return 1;
   }
+  webcam.linear = false;
+  webcam.bezier = std::array<double, 4>{0.42, 0, 0.58, 1};
+  if (std::abs(webcam.At("opacity", 1, 0) - 0.1291619) > 1e-6 ||
+      webcam.At("opacity", -1, 0) != 0 || webcam.At("opacity", 5, 0) != 1) {
+    std::cerr << "Custom easing differed from Studio preview or changed an endpoint\n";
+    return 1;
+  }
   return 0;
 }
