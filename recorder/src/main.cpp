@@ -1459,6 +1459,42 @@ std::string Recorder::Trim(const std::string& args) {
 }
 
 // If the recorder ever crashes: log where, save crash.dmp next to the log.
+// After a crash, start a fresh recorder so clipping keeps working while you play (the app,
+// which also restarts it, is usually closed then). Everything is prepared at startup so the
+// crash handler only calls CreateProcess. A second crash within 2 minutes of a restart isn't
+// restarted again, so a crash on startup can't loop.
+static wchar_t g_restartCmd[MAX_PATH + 64];
+static wchar_t g_restartStamp[MAX_PATH];
+static void PrepareCrashRestart() {
+  wchar_t exe[MAX_PATH]{};
+  if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return;
+  swprintf_s(g_restartCmd, L"\"%s\" --after-crash %lu", exe, GetCurrentProcessId());
+  wcsncpy_s(g_restartStamp, (AppDataDir() + L"\\crash_restart").c_str(), _TRUNCATE);
+}
+static void RestartAfterCrash() {
+  if (!g_restartCmd[0] || !g_restartStamp[0]) return;
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  if (GetFileAttributesExW(g_restartStamp, GetFileExInfoStandard, &fa)) {
+    const auto t = [](FILETIME f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+    if (t(now) - t(fa.ftLastWriteTime) < 2ull * 60 * 10'000'000) {
+      Log("Crashed again right after a restart: not restarting automatically");
+      return;
+    }
+  }
+  HANDLE f = CreateFileW(g_restartStamp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  STARTUPINFOW si{sizeof(si)};
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(nullptr, g_restartCmd, nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr,
+                     &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    Log("Restarting the recorder after the crash");
+  }
+}
+
 static LONG WINAPI OnCrash(EXCEPTION_POINTERS* ep) {
   HMODULE mod = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1474,6 +1510,7 @@ static LONG WINAPI OnCrash(EXCEPTION_POINTERS* ep) {
     MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpNormal, &mi, nullptr, nullptr);
     CloseHandle(f);
   }
+  RestartAfterCrash();
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -1488,6 +1525,7 @@ static void OnTerminate() {
     MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpNormal, nullptr, nullptr, nullptr);
     CloseHandle(f);
   }
+  RestartAfterCrash();
   ExitProcess(3);
 }
 
@@ -1521,6 +1559,13 @@ static int RunStudioExportWorker() {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
   if (std::wstring_view(args) == L"--studio-export-worker") return RunStudioExportWorker();
   std::set_terminate(OnTerminate);
+  // started by a crashed recorder: wait for it to be gone (it still holds the single-instance mutex)
+  if (std::wstring_view(args).rfind(L"--after-crash ", 0) == 0) {
+    if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(args + 14, nullptr, 10))) {
+      WaitForSingleObject(old, 20000);
+      CloseHandle(old);
+    }
+  }
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\EZGGGameClipperRecorder");
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
@@ -1532,6 +1577,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
   MoveFileExW((AppDataDir() + L"\\recorder.log").c_str(), (AppDataDir() + L"\\recorder.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
   DeleteFileW((AppDataDir() + L"\\user_quit").c_str());
   LogInit(AppDataDir() + L"\\recorder.log");
+  PrepareCrashRestart();
   StartAudioDeviceWatcher();
   g_toast.Start();
   Log("EZGG Game Clipper recorder starting");
