@@ -200,9 +200,9 @@ function changed(path) {
     try {
       await invoke("save_settings", { settings: S });
       const n = $("#savedNote");
-      n.textContent = status.matchRecording ? "✓ Saved · applies when the recording stops" : "✓ Saved";
+      n.textContent = status.matchRecording || status.manualRecording ? "✓ Saved · applies when the recording stops" : "✓ Saved";
       n.style.opacity = 1;
-      setTimeout(() => (n.style.opacity = 0), status.matchRecording ? 3500 : 1500);
+      setTimeout(() => (n.style.opacity = 0), status.matchRecording || status.manualRecording ? 3500 : 1500);
       updateChips();
     } catch (e) { toast("Couldn't save: " + e); }
   }, 700);
