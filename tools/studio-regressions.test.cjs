@@ -1087,3 +1087,48 @@ test("webcam splits stay linked, while an unlinked webcam survives independent e
   run("st.clips[0].out = 1; stSyncWebcams();");
   near(run("right.at"), 1);
 });
+
+test("attached captions follow the gameplay source, trim words and restore them when re-extended", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8), clip("other", 4)] });
+  run(`
+    stPush = () => {};
+    stChanged = stSyncLinkedText;
+    const game = st.clips[0];
+    const cue = { id: "cue", at: 2, dur: 4, words: [{ a: 0, b: 0.5, w: "First" }, { a: 0.5, b: 1, w: "second" }] };
+    st.subs = [cue];
+    stToggleTextLink(cue, "sub");
+    st.clips.reverse();
+    stSyncLinkedText();
+  `);
+  near(run("cue.at"), 6);
+  run("game.in = 4; stSyncLinkedText();");
+  near(run("cue.at"), 4);
+  near(run("cue.dur"), 2);
+  assert.equal(run("stCueText(cue)"), "second");
+  assert.match(run("stFormatSrt(st.subs, null, stTotal())"), /00:00:04,000 --> 00:00:06,000\nsecond/);
+  run("game.in = 0; stSyncLinkedText();");
+  assert.equal(run("stCueText(cue)"), "First second");
+  const original = run("cue.at");
+  run("stToggleTextLink(cue, 'sub'); st.clips.reverse(); stSyncLinkedText();");
+  near(run("cue.at"), original);
+});
+
+test("a tracked callout splits with its clip and keeps its keyframe source timing", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    stPush = () => {};
+    stChanged = stSyncLinkedText;
+    const title = { id: "label", at: 2, dur: 4, text: "Player", kf: { x: [[0, 0.2], [4, 0.8]] }, kfEase: "linear" };
+    st.titles = [title];
+    stToggleTextLink(title, "title");
+    stSplitAt("clip", "game", 4);
+    const right = st.titles[1];
+    const saved = stWriteProject(st);
+  `);
+  near(run("title.dur"), 2);
+  near(run("right.at"), 4);
+  near(run("right.dur"), 2);
+  near(run("kfAt(right, 'x', 0)"), 0.5);
+  assert.equal(run("right.clipLink.id === st.clips[1].id"), true);
+  assert.equal(run("saved.v"), 16);
+});

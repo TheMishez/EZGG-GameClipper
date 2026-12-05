@@ -232,6 +232,7 @@ function stChanged(full = false) {
   stUpdateHistoryButtons();
   stStop();
   stSyncWebcams();
+  stSyncLinkedText();
   stSyncInputs();
   stScheduleSave();
   if (full) { stRenderInspector(); stRenderBin(); }
@@ -346,6 +347,7 @@ function renderStudio(view) {
   stMigrate(st);
   stStop();
   stSyncWebcams();  // (learns how existing webcams line up before anything is edited)
+  stSyncLinkedText();
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", "aria-label": "Project name", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
@@ -670,6 +672,83 @@ function stSyncWebcams() {
   }
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
+function stSyncLinkedText() {
+  if (!st.titles.some((item) => item.clipLink) && !st.subs.some((item) => item.clipLink)) return;
+  const layout = stTimes(), clipsById = new Map(st.clips.map((clip, i) => [clip.id, i]));
+  for (const [kind, list] of [["title", st.titles], ["sub", st.subs]]) {
+    if (st.trackLocks?.[kind]) continue;
+    for (const item of list) {
+      const link = item.clipLink;
+      if (!link) continue;
+      const i = clipsById.get(link.id), clip = st.clips[i];
+      if (!clip) { stDetachText(item); continue; }
+      if (!stWebcamCanSync(clip)) continue;
+      const source = Math.max(clip.in, link.start, link.min ?? -Infinity);
+      const end = Math.min(clip.out, link.start + link.duration, link.max ?? Infinity);
+      const offset = clamp(source - link.start, 0, link.duration);
+      const shift = (link.offset || 0) - offset;
+      if (shift && item.kf) for (const keys of Object.values(item.kf)) {
+        for (const key of keys) key[0] += shift;
+      }
+      item.at = layout.start[i] + clamp(source - clip.in, 0, layout.dur[i]);
+      item.dur = Math.max(0, end - source);
+      link.offset = offset;
+    }
+  }
+}
+function stCaptionWords(cue) {
+  if (!cue.clipLink || cue.plain) return cue.words;
+  if (!(cue.dur > 0)) return [];
+  const { duration, offset = 0 } = cue.clipLink;
+  return cue.words.flatMap(({ a, b, w }) => {
+    const start = (a * duration - offset) / cue.dur, end = (b * duration - offset) / cue.dur;
+    return end > 0 && start < 1 ? [{ w, a: clamp(start, 0, 1), b: clamp(end, 0, 1) }] : [];
+  });
+}
+function stDetachText(item) {
+  if (!item.clipLink) return;
+  if (item.words) item.words = stCaptionWords(item);
+  delete item.clipLink;
+}
+function stToggleTextLink(item, kind) {
+  if (stIsLocked(kind, item)) return;
+  if (item.clipLink) {
+    stPush();
+    stDetachText(item);
+    stChanged(true);
+    return;
+  }
+  const layout = stTimes();
+  let index = -1, most = 0;
+  st.clips.forEach((clip, i) => {
+    const overlap = Math.min(item.at + item.dur, layout.start[i] + layout.dur[i]) - Math.max(item.at, layout.start[i]);
+    if (overlap > most) { most = overlap; index = i; }
+  });
+  const clip = st.clips[index];
+  if (!stWebcamCanSync(clip)) return toast("Place the text over a normal-speed gameplay clip first.");
+  stPush();
+  item.clipLink = { id: clip.id, start: clip.in + item.at - layout.start[index], duration: item.dur };
+  stChanged(true);
+}
+function stSplitLinkedText(clip, right, source) {
+  for (const [kind, list] of [["title", st.titles], ["sub", st.subs]]) {
+    if (st.trackLocks?.[kind]) continue;
+    for (const item of [...list]) {
+      const link = item.clipLink;
+      if (link?.id !== clip.id) continue;
+      const start = Math.max(link.start, link.min ?? -Infinity);
+      const end = Math.min(link.start + link.duration, link.max ?? Infinity);
+      if (start >= source) link.id = right.id;
+      else if (end > source) {
+        const copy = { ...structuredClone(item), id: uid() };
+        Object.assign(copy.clipLink, { id: right.id, min: source });
+        item.clipLink.max = source;
+        list.push(copy);
+      }
+    }
+  }
+}
+
 async function stAttachWebcams() {
   const session = stSession;
   if (!session || !st || st.layoutWebcam === false || typeof clips === "undefined") return;
@@ -999,6 +1078,7 @@ function stRenderInspectorInner() {
   if (kind === "sub") {
     const x = it;
     box.append(panel("Subtitle line",
+      h("button", { class: "btn ghost small", onclick: () => stToggleTextLink(x, "sub") }, x.clipLink ? "Detach from clip" : "Attach to clip"),
       h("textarea", { rows: 2, onfocus: stPush, onchange: (e) => {
         if (x.plain) {
           x.words = [{ w: e.target.value.trim(), a: 0, b: 1 }];
@@ -1148,6 +1228,7 @@ function stRenderInspectorInner() {
       h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
     const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
     box.append(panel("Text",
+      h("button", { class: "btn ghost small", onclick: () => stToggleTextLink(t, "title") }, t.clipLink ? "Detach from clip" : "Attach to clip"),
       h("textarea", { rows: 3, onfocus: stPush, oninput: (e) => { t.text = e.target.value; stUi.revision++; stDrawTimeline(); stPaint(); stScheduleSave(); } }, t.text),
       t.style === "killfeed" ? h("p", { class: "muted small" }, "Tip: write it like  Mishez  ▸  AK-47  ▸  enemy. Several kill-feed lines on screen stack up like in game.") : null,
       h("span", { class: "muted small" }, "Style"),
@@ -2626,8 +2707,8 @@ function stDrawTimeline() {
     lanesEnd[ln] = t.at + t.dur;
     laneOf.set(t.id, ln);
   }
-  const tRow = track("title", "T  Text", st.titles.map((t) => {
-    const b = block("title", t, t.at, t.dur, h("div", { class: "st-bbody" }, h("span", {}, (t.style === "killfeed" ? "☠ " : t.style === "card" ? "▣ " : "") + (t.text.split("\n")[0] || "(empty)"))));
+  const tRow = track("title", "T  Text", st.titles.filter((item) => item.dur > 0).map((t) => {
+    const b = block("title", t, t.at, t.dur, h("div", { class: "st-bbody" }, h("span", {}, (t.style === "killfeed" ? "☠ " : t.style === "card" ? "▣ " : "") + (t.clipLink ? "↳ " : "") + (t.text.split("\n")[0] || "(empty)"))));
     b.style.top = 3 + laneOf.get(t.id) * 26 + "px";
     b.style.bottom = "auto";
     b.style.height = "23px";
@@ -2635,7 +2716,7 @@ function stDrawTimeline() {
   }));
   tRow.style.height = Math.max(36, 6 + Math.max(1, lanesEnd.length) * 26) + "px";
   inner.append(tRow);
-  inner.append(track("sub", "CC  Subtitles", st.subs.map((x) => block("sub", x, x.at, x.dur, h("div", { class: "st-bbody" }, h("span", {}, x.words.map((w) => w.w).join(" ") || "…"))))));
+  inner.append(track("sub", "CC  Subtitles", st.subs.filter((item) => item.dur > 0).map((x) => block("sub", x, x.at, x.dur, h("div", { class: "st-bbody" }, h("span", {}, (x.clipLink ? "↳ " : "") + (stCueText(x) || "…")))))));
   // V3 / V2: overlays
   for (const layer of [3, 2]) {
     const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer && o.dur > 0).map((o) => {
@@ -2961,6 +3042,7 @@ function stInsertReplay(clip, source, length, speed) {
   const affected = [];
   for (const [kind, items] of [["title", st.titles], ["sub", st.subs], ["ov", st.overlays], ["fxr", st.fxr], ["music", st.music]]) {
     for (const item of items) {
+      if (item.clipLink) continue;
       const moves = stWebcamLinked(item) && link.has(item.webcamOf) ? link.get(item.webcamOf) > i : item.at >= boundary - 0.0001;
       if (!moves) continue;
       if (stIsLocked(kind, item)) {
@@ -3210,6 +3292,7 @@ function stBlockMenu(e, kind, id) {
   ctxMenu(e, [
     ["✂  Split at playhead", () => (kind === "clip" ? stSplit() : stSplitAt(kind, id, t)), { hint: "S", disabled: !inside }],
     ["⧉  Duplicate", stDuplicate, { hint: "Ctrl+D" }],
+    (kind === "sub" || kind === "title") && it ? [it.clipLink ? "Detach from clip" : "Attach to clip", () => stToggleTextLink(it, kind)] : null,
     kind === "ov" && it?.webcamOf ? [it.camUnlinked ? "Relink and sync webcam" : "Unlink webcam",
       () => stToggleWebcamLink(it)] : null,
     fxable ? "-" : null,
@@ -3257,6 +3340,7 @@ function stSplitAt(kind, id, t) {
     const x = st.subs.find((y) => y.id === id);
     if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
     stPush();
+    stDetachText(x);
     const f = (t - x.at) / x.dur;
     const y = { id: uid(), at: t, dur: x.at + x.dur - t, words: [] };
     if (x.plain) {
@@ -3279,6 +3363,7 @@ function stSplitAt(kind, id, t) {
     const x = arr.find((y) => y.id === id);
     if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
     stPush();
+    if (kind === "title") stDetachText(x);
     const a = t - x.at;
     const y = { ...JSON.parse(JSON.stringify(x)), id: uid(), at: t, dur: x.dur - a };
     if (kind === "ov" && x.webcamOf) x.camUnlinked = y.camUnlinked = true;
@@ -3301,6 +3386,7 @@ function stSplitAt(kind, id, t) {
   if (stWebcamCanSync(c)) for (const o of linked) {
     st.overlays.push({ ...structuredClone(o), id: uid(), webcamOf: b.id, camSig: null });
   }
+  if (stWebcamCanSync(c)) stSplitLinkedText(c, b, src);
   c.out = src; c.fadeOut = 0; c.tr = null;
   st.clips.splice(i + 1, 0, b);
   stUi.sel = { kind: "clip", id: b.id };
@@ -3542,6 +3628,11 @@ function stDragMove(e) {
     return;
   }
   if (d.type === "multi") {
+    if (d.originals.some((item) => item.clipLink)) {
+      if (!d.linkWarned) { d.linkWarned = true; toast("Detach the text before moving it on its own."); }
+      d.moved = false;
+      return;
+    }
     if (d.kind === "clip") {
       const selected = new Set(d.ids), group = d.originals.map((x) => ({ ...x }));
       const rest = d.order0.filter((x) => !selected.has(x.id));
@@ -3556,6 +3647,7 @@ function stDragMove(e) {
       }
       st.clips = [...rest.slice(0, insertAt), ...group, ...rest.slice(insertAt)];
       stSyncWebcams();
+      stSyncLinkedText();
     } else {
       const arr = d.kind === "title" ? st.titles : d.kind === "ov" ? st.overlays : d.kind === "sub" ? st.subs : d.kind === "fxr" ? st.fxr : st.music;
       const originals = new Map(d.originals.map((x) => [x.id, x]));
@@ -3598,6 +3690,7 @@ function stDragMove(e) {
     A.out = d.a.out + k * srcPer(A);
     B.in = d.b.in + k * srcPer(B);
     stSyncWebcams();
+    stSyncLinkedText();
     stDrawTimeline();
     stUi.t = clamp(stTimes().start[d.i + 1], 0, stTotal());
     stPlace(stUi.t);
@@ -3605,6 +3698,11 @@ function stDragMove(e) {
   }
   const it = stSelItem(), o = d.orig;
   if (!it) return;
+  if (it.clipLink) {
+    if (!d.linkWarned) { d.linkWarned = true; toast("Detach the text before trimming or moving it on its own."); }
+    d.moved = false;
+    return;
+  }
   if (d.type === "clip") {
     const len = cOut(it);
     if (d.edge === "fl") it.fadeIn = Math.round(clamp(o.fadeIn + dt, 0, len / 2) * 20) / 20;
@@ -3685,7 +3783,7 @@ function stDragMove(e) {
     it.camUnlinked = !!o.camUnlinked || Math.abs(it.at - o.at) > 0.0001 || Math.abs(it.dur - o.dur) > 0.0001 ||
       Math.abs((it.from || 0) - (o.from || 0)) > 0.0001;
   }
-  if (d.type === "clip") stSyncWebcams();
+  if (d.type === "clip") { stSyncWebcams(); stSyncLinkedText(); }
   stDrawTimeline();
   if (d.type === "clip" && (d.edge === "l" || d.edge === "r") && !d.roll) stTrimGhost(it, o, d, e);
   if (d.roll) {
@@ -3883,8 +3981,8 @@ function stDelete(ripple = false) {
       if (kind === "clip") {
         st.clips = st.clips.filter((v) => !removed.has(v.id));
         const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
-        for (const item of st.titles) if (!st.trackLocks?.title) item.at = Math.max(0, item.at - shiftAt(item.at));
-        for (const item of st.subs) if (!st.trackLocks?.sub) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.titles) if (!item.clipLink && !st.trackLocks?.title) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.subs) if (!item.clipLink && !st.trackLocks?.sub) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const item of st.overlays) if (!stWebcamLinked(item) && !stIsLocked("ov", item)) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const item of st.music) if (!st.trackLocks?.[`music:${item.track || "music"}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
         for (const item of st.fxr) if (!st.trackLocks?.[`fxr:${item.layer || 1}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
@@ -3892,7 +3990,7 @@ function stDelete(ripple = false) {
       } else {
         const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
         const lane = laneKey(chosen[0]);
-        for (const item of arr) if (!removed.has(item.id) && laneKey({ kind, id: item.id }) === lane && !stIsLocked(kind, item)) {
+        for (const item of arr) if (!item.clipLink && !removed.has(item.id) && laneKey({ kind, id: item.id }) === lane && !stIsLocked(kind, item)) {
           item.at = Math.max(0, item.at - shiftAt(item.at));
         }
         const kept = arr.filter((v) => !removed.has(v.id));
@@ -3942,15 +4040,15 @@ function stDelete(ripple = false) {
   if (rippleBy > 0) {
     const shiftLater = (arr, allowed = () => true) => { for (const x of arr) if (allowed(x) && x.at >= rippleAt - 0.001) x.at = Math.max(0, x.at - rippleBy); };
     if (s.kind === "clip") {
-      shiftLater(st.titles, () => !st.trackLocks?.title);
+      shiftLater(st.titles, (item) => !item.clipLink && !st.trackLocks?.title);
       shiftLater(st.overlays, (x) => !stWebcamLinked(x) && !stIsLocked("ov", x));
-      shiftLater(st.subs, () => !st.trackLocks?.sub);
+      shiftLater(st.subs, (item) => !item.clipLink && !st.trackLocks?.sub);
       shiftLater(st.music, (x) => !st.trackLocks?.[`music:${x.track || "music"}`]);
       shiftLater(st.fxr, (x) => !st.trackLocks?.[`fxr:${x.layer || 1}`]);
       for (const m of [...st.markers, ...(st.cameraCuts || [])]) if (m.t >= rippleAt - 0.001) m.t = Math.max(0, m.t - rippleBy);
-    } else if (s.kind === "title") shiftLater(st.titles);
+    } else if (s.kind === "title") shiftLater(st.titles, (item) => !item.clipLink);
     else if (s.kind === "ov") shiftLater(st.overlays, (x) => !stWebcamLinked(x) && (x.layer || 2) === (item.layer || 2));
-    else if (s.kind === "sub") shiftLater(st.subs);
+    else if (s.kind === "sub") shiftLater(st.subs, (item) => !item.clipLink);
     else if (s.kind === "fxr") shiftLater(st.fxr, (x) => (x.layer || 1) === (item.layer || 1));
     else if (s.kind === "music") shiftLater(st.music, (x) => (x.track || "music") === (item.track || "music"));
   }
@@ -3964,7 +4062,7 @@ function stDuplicate() {
   stPush();
   const y = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (s.kind === "clip") { y.tr = null; st.clips.splice(st.clips.indexOf(it) + 1, 0, y); }
-  else { y.at = it.at + it.dur; if (s.kind === "ov" && y.webcamOf) y.camUnlinked = true; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music).push(y); }
+  else { stDetachText(y); y.at = it.at + it.dur; if (s.kind === "ov" && y.webcamOf) y.camUnlinked = true; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music).push(y); }
   stUi.sel = { kind: s.kind, id: y.id };
   stChanged(true);
 }
@@ -4055,7 +4153,7 @@ function stMakeTemplate(parts) {
   // times are kept from the start (after the intro) or from the end (before the outro)
   const pin = (it) => {
     const x = structuredClone(it);
-    delete x.id; delete x.webcamOf;
+    delete x.id; delete x.webcamOf; stDetachText(x);
     if (it.at >= outroAt - 0.01 && outroLen) { x.anchor = "outro"; x.at = it.at - outroAt; }
     else if (it.at < introLen) { x.anchor = "intro"; }
     else if (it.at > (introLen + outroAt) / 2) { x.anchor = "end"; x.at = outroAt - it.at; }
@@ -4094,7 +4192,7 @@ function stApplyTemplate(t) {
     return x;
   };
   for (const k of ["titles", "overlays", "fxr", "music"]) if (t[k]) st[k].push(...t[k].map(place).filter(Boolean));
-  if (t.subStyle) { st.subStyle = { ...ST_SUBSTYLE0, ...structuredClone(t.subStyle) }; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }
+  if (t.subStyle) { st.subStyle = { ...ST_SUBSTYLE0, ...structuredClone(t.subStyle) }; if (st.subWords?.length && !st.subs.some((cue) => cue.clipLink)) st.subs = stGroupSubs(st.subWords); }
   stUi.sel = null;
   stChanged(true);
   if (t.shape) stLayout();
@@ -4457,7 +4555,7 @@ function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
     ...(subtitles !== "burn" ? { subtitleSrt: stFormatSrt(st.subs, range, total) } : {}),
-    titles: [...(subtitles === "srt" ? [] : stSubsToTitles(total)), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
+    titles: [...(subtitles === "srt" ? [] : stSubsToTitles(total)), ...st.titles.filter((t) => t.dur > 0 && t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
     inputs: stInputsVisible(), exact: true, ...inputsPlacement(st.inputsPos), render: get("export.render") || "auto",
@@ -6001,7 +6099,7 @@ async function stGenerateSubs(source) {
 }
 const ST_SRT_LIMIT = 8 * 1024 * 1024;
 function stCueText(cue) {
-  return cue.words.map((word) => word.w).join(" ").trim();
+  return stCaptionWords(cue).map((word) => word.w).join(" ").trim();
 }
 function stParseSrt(text) {
   const timestamp = (value) => {
@@ -6088,9 +6186,9 @@ function stSubStylePanel() {
   return panel("Subtitle style (all)",
     h("span", { class: "muted small" }, "Quick looks"),
     h("div", { class: "st-subpresets" }, ...ST_SUB_PRESETS.map(([name, p]) => h("button", { class: "btn ghost small", onclick: () => {
-      stPush(); Object.assign(ss, p); if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); stChanged(true); } }, name))),
-    stSegBtns([["phrase", "Lines"], ["chunk", "2–4 words"], ["word", "1 word"]], ss.mode, (v) => { ss.mode = v; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }),
-    ss.mode === "chunk" ? stSlider("Words", 2, 4, 1, () => ss.chunk || 3, (v) => { ss.chunk = v; if (st.subWords?.length) st.subs = stGroupSubs(st.subWords); }, (v) => v + " at a time") : null,
+      stPush(); Object.assign(ss, p); if (st.subWords?.length && !st.subs.some((cue) => cue.clipLink)) st.subs = stGroupSubs(st.subWords); stChanged(true); } }, name))),
+    stSegBtns([["phrase", "Lines"], ["chunk", "2–4 words"], ["word", "1 word"]], ss.mode, (v) => { ss.mode = v; if (st.subWords?.length && !st.subs.some((cue) => cue.clipLink)) st.subs = stGroupSubs(st.subWords); }),
+    ss.mode === "chunk" ? stSlider("Words", 2, 4, 1, () => ss.chunk || 3, (v) => { ss.chunk = v; if (st.subWords?.length && !st.subs.some((cue) => cue.clipLink)) st.subs = stGroupSubs(st.subWords); }, (v) => v + " at a time") : null,
     stSegBtns([["outline", "Outline"], ["box", "Box"], ["shadow", "Shadow"]], ss.style, (v) => (ss.style = v)),
     h("div", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:52px" }, "Font"), sel(ST_FONTS.map((f) => [f, f]), ss.font, (v) => (ss.font = v)),
       h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: ss.upper, onchange: (e) => { stPush(); ss.upper = e.target.checked; stChanged(true); } }), h("span", {}, "CAPS"))),
@@ -6104,13 +6202,14 @@ function stSubStylePanel() {
     ss.mode !== "word" && ss.hlKind !== "none" ? swatches(() => (ss.hlKind === "box" ? ss.hlText : ss.hl), (v) => (ss.hlKind === "box" ? (ss.hlText = v) : (ss.hl = v))) : null,
     stSlider("Pop", 0, 0.5, 0.05, () => ss.pop || 0, (v) => (ss.pop = v), (v) => (v ? "+" + Math.round(v * 100) + "%" : "Off")),
     ss.mode === "phrase" ? stSlider("Line length", 10, 60, 1, () => ss.maxChars, (v) => (ss.maxChars = v), (v) => v + " chars") : null,
-    st.subWords?.length ? h("button", { class: "btn ghost small", onclick: async () => { if (!(await askConfirm("Re-split the lines? Word fixes you made are lost."))) return; stPush(); st.subs = stGroupSubs(st.subWords); stChanged(true); } }, "Re-split lines") : null,
+    st.subWords?.length && !st.subs.some((cue) => cue.clipLink) ? h("button", { class: "btn ghost small", onclick: async () => { if (!(await askConfirm("Re-split the lines? Word fixes you made are lost."))) return; stPush(); st.subs = stGroupSubs(st.subWords); stChanged(true); } }, "Re-split lines") : null,
     h("p", { class: "muted small" }, "Drag the subtitles in the preview to move them (for Shorts, a bit above the middle works best)."));
 }
 // preview: the line at time t, current word highlighted
 function stSubEl(t, SH) {
-  const sb = st.subs.find((x) => t >= x.at && t < x.at + x.dur);
-  if (!sb) return null;
+  const cue = st.subs.find((x) => t >= x.at && t < x.at + x.dur && stCaptionWords(x).length);
+  if (!cue) return null;
+  const sb = { ...cue, words: stCaptionWords(cue) };
   const ss = st.subStyle, rel = (t - sb.at) / sb.dur;
   let cur = sb.words.findIndex((w) => rel >= w.a && rel < w.b);
   if (cur < 0) cur = sb.words.reduce((k, w, i) => (w.a <= rel ? i : k), -1);
@@ -6134,8 +6233,9 @@ function stSubEl(t, SH) {
 // export: one title per word-slice so the spoken word lights up
 function stSubsToTitles(total) {
   const ss = st.subStyle, out = [];
-  for (const sb of st.subs) {
-    if (sb.at >= total) continue;
+  for (const cue of st.subs) {
+    if (cue.at >= total || cue.dur <= 0) continue;
+    const sb = { ...cue, words: stCaptionWords(cue) };
     const ws = sb.words.map((w) => subText(w.w));
     const full = ws.join(" ");
     let off = 0;
