@@ -16,10 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set version (0.1.<build number>)
+      - name: Set installer version
         shell: pwsh
         run: |
           $v = "0.1.${{ github.run_number }}"
+          if ($env:GITHUB_REF -match '^refs/heads/release/v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            $v = $Matches[1]
+          }
           $c = Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $c.version = $v
           $c | ConvertTo-Json -Depth 20 | Set-Content app/src-tauri/tauri.conf.json -Encoding utf8
