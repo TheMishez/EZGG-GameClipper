@@ -64,6 +64,37 @@ inline int CameraModeAt(const std::vector<CameraCut>& cuts, double time) {
   return next == cuts.begin() ? 3 : (next - 1)->mode;
 }
 
+struct AudioCensor {
+  double start, end;
+  unsigned mask;
+  double level;
+};
+struct AudioCensorFrame { unsigned mask = 0; float tone = 0; };
+
+inline std::vector<AudioCensorFrame> AudioCensorFrames(
+    const std::vector<AudioCensor>& regions, double start, unsigned rate, std::size_t frames, unsigned audible) {
+  std::vector<AudioCensorFrame> out;
+  const double end = start + double(frames) / rate;
+  for (const auto& r : regions) {
+    if (r.end <= start || r.start >= end) continue;
+    if (out.empty()) out.resize(frames);
+    const auto index = [&](double time) {
+      return std::size_t(std::clamp(std::ceil((time - start) * rate - 1e-8), 0.0, double(frames)));
+    };
+    const std::size_t first = index(r.start), last = index(r.end);
+    for (std::size_t i = first; i < last; ++i) {
+      auto& frame = out[i];
+      frame.mask |= r.mask;
+      if (r.level > 0 && (r.mask & audible)) {
+        const double t = start + double(i) / rate;
+        const double edge = std::clamp(std::min(t - r.start, r.end - t) / 0.005, 0.0, 1.0);
+        frame.tone = std::max(frame.tone, float(r.level * edge));
+      }
+    }
+  }
+  return out;
+}
+
 struct ExportWindow {
   double start, end;
   double Duration() const { return end - start; }

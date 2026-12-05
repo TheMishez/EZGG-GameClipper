@@ -1087,3 +1087,28 @@ test("webcam splits stay linked, while an unlinked webcam survives independent e
   run("st.clips[0].out = 1; stSyncWebcams();");
   near(run("right.at"), 1);
 });
+
+test("audio censors stack per bus and export independently of visual effects", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    stPush = stChanged = toast = () => {};
+    stUi.reviewRange = { start: 1, end: 3 };
+    stUi.rangeProject = st;
+    stAddAudioCensor("bleep");
+    st.fxr.push({ at: 2, dur: 0.5, audioCensor: { mode: "mute", bus: "music", level: 50 } });
+    st.fxr.push({ at: 2, dur: 1, bypassed: true, audioCensor: { mode: "mute", bus: "game", level: 0 } });
+    const saved = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(saved));
+  `);
+  near(run("stAudioCensorAt(0.99).mask"), 0);
+  near(run("stAudioCensorAt(2.25).mask"), 6);
+  near(run("stAudioCensorAt(2.25).tone"), 0.18);
+  near(run("stAudioCensorAt(3).mask"), 0);
+  assert.equal(run("saved.v"), 17);
+  const spec = run("stBuildSpec('censor', 'yt1080', { start: 2, end: 5 })");
+  assert.equal(spec.fxRegions.length, 0);
+  assert.equal(spec.audioCensors.length, 2);
+  assert.equal(spec.audioCensors[0].bus, "mic");
+  near(spec.audioCensors[0].start, 1);
+  near(spec.audioCensors[0].end, 3);
+});

@@ -308,6 +308,7 @@ function stSuspend() {
     monitor.context.close().catch(() => {});
     monitor.routes.clear();
   }
+  session.bleep?.context.close().catch(() => {});
   session.controller.abort();
   stStop();
   cancelAnimationFrame(stUi.refreshFrame);
@@ -411,6 +412,10 @@ function renderStudio(view) {
           h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: Math.min(4, stUi.pps), max: 300, step: "any", value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
           h("button", { class: "btn ghost small", title: "Zoom in (+)", "aria-label": "Zoom in timeline", onclick: () => stZoomAt(1.25) }, "+"),
           h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", "aria-label": "Fit timeline to project", onclick: stZoomFit }, "⤢"),
+          h("button", { class: "btn ghost small", onclick: (e) => stMoreMenu(e.currentTarget, [
+            ["♪", "Mute range", "Select an audio track in the inspector", () => stAddAudioCensor("mute")],
+            ["♪", "Bleep range", "Select an audio track in the inspector", () => stAddAudioCensor("bleep")],
+          ]) }, "Audio censor"),
           h("button", { class: "btn ghost small", title: "Set a preview or export range", onclick: (e) => stRangeMenu(e.currentTarget) }, "Range"),
           h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
           h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"))),
@@ -1542,6 +1547,9 @@ function stResetFx(slot) {
 // put the timeline at time t on screen (both players, effects, sound)
 function stPlace(t) {
   if (!stSession || !st) return;
+  const censor = stAudioCensorAt(t);
+  stUi.audioCensorMask = censor.mask;
+  stSyncBleep(censor.tone * (1 - stGlobalFade(t)));
   const L = stTimes();
   const slots = stSlots();
   let a = -1, b = -1;
@@ -1589,7 +1597,7 @@ function stPlace(t) {
     const sa = c.slowAudio || "tape";
     slot.v.preservesPitch = sa === "stretch";
     slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1 || still;
-    stPreviewVolume(slot.v, stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0);
+    stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0);
     if (fwd && !still && slot.v.paused && slot.v.readyState >= 2) slot.v.play().catch(() => {});
     if ((!fwd || still) && !slot.v.paused) slot.v.pause();
     slot.box.style.zIndex = i === b ? 2 : 1;
@@ -2423,7 +2431,7 @@ function stSyncMusic() {
       let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * duckGain);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
-      stPreviewVolume(el, g, sfx ? 2 : 1);
+      stPreviewVolume(el, stUi.audioCensorMask & (sfx ? 8 : 4) ? 0 : g, sfx ? 2 : 1);
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
       // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
       else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
@@ -2517,6 +2525,7 @@ function stToggle() {
   if (!stUi.loopRange && stUi.t >= stTotal() - 0.05) stUi.t = 0;
   stUi.rate = 1;
   stUi.playing = true;
+  stStartBleep();
   stUi.clock0 = performance.now();
   stUi.t0 = stUi.t;
   stSession?.audioMonitor?.context.resume().catch(() => {});
@@ -2532,10 +2541,18 @@ function stShuttle(dir) {
   const next = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
   stUi.t0 = stUi.t; stUi.clock0 = performance.now();
   stUi.rate = next;
-  if (!stUi.playing) { stUi.playing = true; stSession?.audioMonitor?.context.resume().catch(() => {}); $("#stPlay").textContent = "⏸"; stTick(); }
+  if (!stUi.playing) { stUi.playing = true; stStartBleep(); stSession?.audioMonitor?.context.resume().catch(() => {}); $("#stPlay").textContent = "⏸"; stTick(); }
   toast(next === 1 ? "Play" : `${next > 0 ? "▶▶" : "◀◀"} ${Math.abs(next)}×`, 900);
 }
 function stStop() {
+  const bleep = stSession?.bleep;
+  if (bleep) {
+    const now = bleep.context.currentTime;
+    bleep.gain.gain.cancelScheduledValues(now);
+    bleep.gain.gain.setValueAtTime(0, now);
+    bleep.level = 0;
+    bleep.context.suspend().catch(() => {});
+  }
   stSession?.audioMonitor?.context.suspend().catch(() => {});
   if (stSession?.audioMonitor?.node) stPaintAudioMeters([0, 0, 0, 0, 0]);
   stUi.loopRange = false;
@@ -4449,7 +4466,10 @@ function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
         thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
         shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
     }),
-    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && !r.bypassed && r.at < total)
+    audioCensors: st.fxr.filter((r) => r.audioCensor && !r.bypassed && r.at < total).map((r) => ({
+      start: r.at, end: Math.min(total, r.at + r.dur), ...r.audioCensor,
+    })),
+    fxRegions: st.fxr.filter((r) => !r.audioCensor && !r.censor && !r.viz && !r.bypassed && r.at < total)
       .map((r) => stExportFxRegion(r, total, kfOut(r))),
     ...(st.cameraCuts?.length ? { cameraCuts: st.cameraCuts.filter((cut) => cut.t < total).map(({ t, mode }) => ({ t, mode })) } : {}),
     overlays: stVisibleOverlays().filter((o) => o.dur > 0 && o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, ...(o.webcamOf && o.kind === "video" ? { webcam: true } : {}), image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
@@ -5262,7 +5282,7 @@ function stSyncOverlays(t, gf, mode, camera) {
       if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
       v.playbackRate = fwd ? clamp(stUi.rate, 0.0625, 16) : 1;
       v.muted = o.mute || stUi.rate !== 1;
-      stPreviewVolume(v, (o.vol / 100) * fade * stBus("game") * (1 - gf), 0);
+      stPreviewVolume(v, (stUi.audioCensorMask & 1) ? 0 : (o.vol / 100) * fade * stBus("game") * (1 - gf), 0);
       if (fwd && v.paused) v.play().catch(() => {});
       if (!fwd && !v.paused) v.pause();
     }
@@ -5512,6 +5532,10 @@ function stMicDuckCurve() {
     }
   }
 
+  for (const r of st.fxr) {
+    if (!r.audioCensor || r.bypassed || !["mic", "all"].includes(r.audioCensor.bus)) continue;
+    levels.fill(0, Math.ceil(r.at / step), Math.ceil((r.at + r.dur) / step));
+  }
   const floor = st.duckLevel / 100;
   const down = step * 1000 * (1 - floor) / st.duckAttack;
   const up = step * 1000 * (1 - floor) / st.duckRelease;
@@ -6512,7 +6536,7 @@ function stRegionValue(region, key, localTime) {
   return clamp(kfAt(region, key, localTime, region[key] ?? ST_FXR0[key]), min, max);
 }
 function stEffClip(c, t, targetOverlay = "") {
-  const rs = st.fxr.filter((r) => !r.censor && !r.viz && !r.bypassed && (r.targetOverlay || "") === targetOverlay && t >= r.at && t < r.at + r.dur);
+  const rs = st.fxr.filter((r) => !r.audioCensor && !r.censor && !r.viz && !r.bypassed && (r.targetOverlay || "") === targetOverlay && t >= r.at && t < r.at + r.dur);
   if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
   const e = { ...c, color: { ...c.color }, fx: { ...c.fx } };
   let zoom = 1, panX = 0, panY = 0;
@@ -6553,7 +6577,81 @@ function stFxrSummary(r) {
   return h("div", { class: "st-fxsum" }, h("small", { class: "muted" }, on.length ? "In this region:" : "Nothing set yet. Pick a preset or move the sliders below."),
     on.map(([n, v]) => h("span", { class: "st-chip" }, n, " ", h("b", {}, v))));
 }
+const ST_CENSOR_BUSES = [["game", "Game", 1], ["mic", "Mic", 2], ["music", "Music", 4], ["sfx", "SFX", 8], ["all", "All audio", 15]];
+function stAudioCensorAt(t) {
+  let mask = 0, tone = 0;
+  for (const r of st.fxr) {
+    const c = r.audioCensor, elapsed = t - r.at;
+    if (!c || r.bypassed || elapsed < 0 || elapsed >= r.dur) continue;
+    const target = ST_CENSOR_BUSES.find(([id]) => id === c.bus)?.[2] || 0;
+    mask |= target;
+    if (c.mode === "bleep" && ST_CENSOR_BUSES.some(([key, , bit]) => key !== "all" && (bit & target) && stBus(key) > 0)) {
+      const edge = Math.min(1, elapsed / 0.005, (r.dur - elapsed) / 0.005);
+      tone = Math.max(tone, clamp(c.level, 0, 100) / 100 * edge);
+    }
+  }
+  return { mask, tone };
+}
+function stStartBleep() {
+  const session = stSession;
+  if (!session || !st.fxr.some((r) => r.audioCensor?.mode === "bleep" && !r.bypassed)) return;
+  try {
+    if (!session.bleep) {
+      const context = new AudioContext();
+      const gain = context.createGain(), oscillator = context.createOscillator();
+      gain.gain.value = 0;
+      oscillator.frequency.value = 1000;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      session.bleep = { context, gain, level: 0 };
+    }
+    session.bleep.context.resume().catch(() => {});
+  } catch { /* The export renderer still generates the bleep. */ }
+}
+function stSyncBleep(tone) {
+  const bleep = stSession?.bleep;
+  if (!bleep) return;
+  const level = stUi.playing && stUi.rate === 1 ? tone : 0;
+  if (level === bleep.level) return;
+  bleep.level = level;
+  const now = bleep.context.currentTime;
+  bleep.gain.gain.cancelScheduledValues(now);
+  bleep.gain.gain.setTargetAtTime(level, now, 0.002);
+}
+function stAddAudioCensor(mode) {
+  const range = stSelectedRange() || (stUi.markA != null && stUi.markB != null ? { start: stUi.markA, end: stUi.markB } : null);
+  if (!range || range.end - range.start < 0.02) return toast("Select a timeline range or mark it with I and O first.");
+  const a = clamp(range.start, 0, stTotal()), b = clamp(range.end, 0, stTotal());
+  if (b - a < 0.02) return toast("Select a range inside the video.");
+  const layers = [1, 2].filter((n) => !st.trackLocks?.["fxr:" + n]);
+  if (!layers.length) return toast("Unlock an Effects track to add an audio censor.");
+  const layer = layers.find((n) => !st.fxr.some((r) => (r.layer || 1) === n && r.at < b && r.at + r.dur > a)) || layers[0];
+  stPush();
+  const region = { ...ST_FXR0, id: uid(), at: a, dur: b - a, layer, rampIn: 0, rampOut: 0,
+    audioCensor: { mode, bus: "mic", level: 18 } };
+  st.fxr.push(region);
+  stUi.sel = { kind: "fxr", id: region.id };
+  stUi.multi = [];
+  stChanged(true);
+}
+function stAudioCensorPanel(r) {
+  const c = r.audioCensor;
+  return [panel("Audio censor",
+    stSegBtns([["mute", "Mute"], ["bleep", "Bleep"]], c.mode, (mode) => { c.mode = mode; }),
+    h("label", { class: "st-row" }, "Track",
+      h("select", { "aria-label": "Audio censor track", onchange: (e) => {
+        stPush(); c.bus = e.target.value; stChanged(true);
+      } }, ST_CENSOR_BUSES.map(([key, name]) => h("option", { value: key, selected: c.bus === key }, name)))),
+    c.mode === "bleep" ? stSlider("Bleep volume", 1, 100, 1, () => c.level, (value) => { c.level = value; }, (value) => value + "%") : null,
+    h("p", { class: "muted small" }, `${fmtT(r.at)} → ${fmtT(r.at + r.dur)} · Drag the block edges to adjust its timing.`),
+    c.bus === "mic" ? h("p", { class: "muted small" }, "Mic censoring uses the separate recorded mic track in the export. Preview plays the bleep with your game audio.") : null,
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !r.bypassed, onchange: (e) => {
+      stPush(); r.bypassed = !e.target.checked; stChanged(true);
+    } }), "Enable censor"))];
+}
+
 function stFxrPanel(r) {
+  if (r.audioCensor) return stAudioCensorPanel(r);
   if (r.viz) return stVizPanel(r);
   if (r.censor) return stCensorPanel(r);
   const S2 = (label, min, max, step, key, fmt = (v) => Math.round(v * 100)) =>
@@ -6646,6 +6744,8 @@ function stFxrPanel(r) {
 }
 
 function stFxrName(r) {
+  if (r.audioCensor) return (r.audioCensor.mode === "bleep" ? "Bleep" : "Mute") + " · " +
+    (ST_CENSOR_BUSES.find(([id]) => id === r.audioCensor.bus)?.[1] || "Audio");
   if (r.viz) return "Sound visualizer";
   if (r.censor) return ST_CENSOR_NAMES[r.censor] || "Censor";
   const p = ST_FXR_PRESETS.find(([, settings, category]) => {

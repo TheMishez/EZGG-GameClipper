@@ -58,5 +58,17 @@ int main() {
     std::cerr << "Camera cuts did not respect project time and selected-range offsets\n";
     return 1;
   }
+  const std::vector<studio::AudioCensor> censors = {{4, 6.2, 2, 0.18}, {6.1, 6.3, 4, 0}};
+  const auto frames = studio::AudioCensorFrames(censors, range.TimelineAt(0), 1000, 400, 15);
+  if (frames[0].mask != 2 || frames[100].mask != 6 || frames[200].mask != 4 ||
+      frames[300].mask != 0 || std::abs(frames[120].tone - 0.18) > 1e-6 || frames[201].tone != 0) {
+    std::cerr << "Audio censors did not isolate the buses at selected-range sample boundaries\n";
+    return 1;
+  }
+  const auto mutedMic = studio::AudioCensorFrames(censors, 6, 1000, 400, 13);
+  if (mutedMic[120].mask != 6 || mutedMic[120].tone != 0) {
+    std::cerr << "A muted mic still produced a bleep\n";
+    return 1;
+  }
   return 0;
 }
