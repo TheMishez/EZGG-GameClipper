@@ -1978,13 +1978,26 @@ async function showWhatsNew(force) {
   if (!force && !S.ui?.welcomed && !last) return remember();  // brand-new install: the setup is enough
   const items = WHATS_NEW.filter(([ver]) => force ? true : verNum(ver) > verNum(last || "0.1.69") && verNum(ver) <= verNum(v));
   if (!items.length) return remember();
+  const previousFocus = document.activeElement;
+  const notes = h("div", { class: "wn-notes", tabindex: 0, role: "region", "aria-label": "Release notes" },
+    items.map(([, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))));
+  const done = h("button", { class: "btn", onclick: close }, "Nice!");
   const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) close(); } },
-    h("div", { class: "cf-box wn-box" },
-      h("div", { class: "wn-top" }, h("img", { src: "assets/ezgg-logo.png", alt: "EZGG", height: 22 }), h("span", { class: "wl-tag" }, "WHAT'S NEW · v" + v)),
-      items.map(([ver, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))),
-      h("div", { class: "cf-btns" }, h("button", { class: "btn", onclick: () => close() }, "Nice!"))));
-  const close = () => { bg.remove(); remember(); };
+    h("div", { class: "cf-box wn-box", role: "dialog", "aria-modal": "true", "aria-labelledby": "wnTitle",
+      onkeydown: (e) => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+        else if (e.key === "Tab") { e.preventDefault(); (document.activeElement === notes ? done : notes).focus(); }
+      } },
+      h("div", { class: "wn-top" }, h("img", { src: "assets/ezgg-logo.png", alt: "EZGG", height: 22 }),
+        h("span", { class: "wl-tag", id: "wnTitle" }, "WHAT'S NEW · v" + v)),
+      notes, h("div", { class: "cf-btns" }, done)));
+  function close() {
+    bg.remove();
+    remember();
+    if (previousFocus?.isConnected) previousFocus.focus();
+  }
   document.body.append(bg);
+  notes.focus();
 }
 
 // ---------------- light mode while minimized ----------------
