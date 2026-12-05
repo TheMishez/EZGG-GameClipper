@@ -125,3 +125,42 @@ jobs:
         with:
           name: ezgg-game-clipper-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
+
+  publish-1-0-2:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.2'
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      RELEASE_ID: "470187700"
+      MERGED_SHA: "0b4c799f1336421d1b9a3ccb06dfcc431e84844a"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ezgg-game-clipper-installer
+          path: installer
+
+      - name: Upload the verified installer and publish
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem installer -Recurse -File -Filter "*1.0.2*x64*setup.exe")
+          if ($assets.Count -ne 1 -or $assets[0].Length -le 0) { throw "Expected one Windows 1.0.2 installer" }
+          $endpoint = "repos/$env:REPO/releases/$env:RELEASE_ID"
+          $draft = gh api $endpoint | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.draft -or $draft.tag_name -ne "v1.0.2" -or
+              $draft.target_commitish -ne $env:MERGED_SHA) { throw "Expected the v1.0.2 draft for the merged commit" }
+          if ($draft.assets.Count -eq 0) {
+            $upload = $draft.upload_url.Split("{")[0] + "?name=" + [uri]::EscapeDataString($assets[0].Name)
+            gh api --method POST $upload -H "Content-Type: application/octet-stream" --input $assets[0].FullName --jq '.name'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $draft = gh api $endpoint | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $draft.assets.Count -ne 1 -or $draft.assets[0].name -ne $assets[0].Name -or
+              $draft.assets[0].state -ne "uploaded" -or $draft.assets[0].size -ne $assets[0].Length) {
+            throw "The uploaded installer does not match the Windows build"
+          }
+          gh api --method PATCH $endpoint -F draft=false -f make_latest=true --jq '.html_url'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
