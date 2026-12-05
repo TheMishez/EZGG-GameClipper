@@ -184,6 +184,7 @@ struct AudioItem {  // music / sound effects, placed on the output timeline
   std::wstring src;
   double at = 0, from = 0, dur = 0, vol = 1, fadeIn = 0, fadeOut = 0;
   bool sfx = false;  // SFX bus (never ducked) instead of the music bus
+  bool voice = false;  // a recorded voiceover: mic bus level, never ducked, lowers game + music
 };
 
 struct OverlayLook {
@@ -261,6 +262,8 @@ struct Spec {
   double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
   double micDuckStep = 0;
   std::vector<uint8_t> micDuckGains;
+  double voiceDuckStep = 0;
+  std::vector<uint8_t> voiceDuckGains;  // game + music level under the voiceover (255 = full)
   bool duck = false;
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
@@ -519,6 +522,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       a.fadeIn = std::clamp(Num(ao, L"fadeIn", 0), 0.0, 30.0);
       a.fadeOut = std::clamp(Num(ao, L"fadeOut", 0), 0.0, 30.0);
       a.sfx = Str(ao, L"track") == L"sfx";
+      a.voice = Str(ao, L"track") == L"voice";
       if (!a.src.empty() && a.dur > 0.05) s.audio.push_back(a);
     }
   auto boolOf = [&](JsonObject const& x, const wchar_t* k) {
@@ -720,6 +724,18 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       for (const auto gain : gains) {
         const double value = gain.ValueType() == JsonValueType::Number ? gain.GetNumber() : 255;
         s.micDuckGains.push_back(uint8_t(std::clamp(value, 0.0, 255.0)));
+      }
+    }
+  }
+  s.voiceDuckStep = Num(o, L"voiceDuckStep", 0);
+  if (std::isfinite(s.voiceDuckStep) && s.voiceDuckStep >= 0.02 &&
+      o.HasKey(L"voiceDuckGains") && o.GetNamedValue(L"voiceDuckGains").ValueType() == JsonValueType::Array) {
+    const auto gains = o.GetNamedArray(L"voiceDuckGains");
+    if (gains.Size() <= 90002) {
+      s.voiceDuckGains.reserve(gains.Size());
+      for (const auto gain : gains) {
+        const double value = gain.ValueType() == JsonValueType::Number ? gain.GetNumber() : 255;
+        s.voiceDuckGains.push_back(uint8_t(std::clamp(value, 0.0, 255.0)));
       }
     }
   }
@@ -3186,7 +3202,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         in->Drop(int64_t((x.from + std::max(0.0, w1 - x.at)) * in->rate) - 64);
       }
       // music and sound effects (kept apart so they can skip the whole-video fade / ducking)
-      std::vector<float> mus(n * 2, 0.f), sfx(n * 2, 0.f);
+      std::vector<float> mus(n * 2, 0.f), sfx(n * 2, 0.f), vox(n * 2, 0.f);
       for (size_t k = 0; k < s.audio.size(); ++k) {
         auto& a = s.audio[k];
         auto& in = audioIn[k];
@@ -3201,10 +3217,12 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (a.fadeOut > 0 && a.dur - tl < a.fadeOut) gain *= std::max(0.0, (a.dur - tl) / a.fadeOut);
           float l, r2;
           in->At(a.from + tl, l, r2);
-          auto& bus = a.sfx ? sfx : mus;
-          const bool muted = !censor.empty() && (censor[i].mask & (a.sfx ? 8u : 4u));
-          gain *= muted ? 0 : (a.sfx ? s.sfxVol : s.musicVol) *
-            studio::VolumeAt(s.audioAutomation[a.sfx ? 3 : 2], w0 + double(i) / kRate);
+          auto& bus = a.voice ? vox : a.sfx ? sfx : mus;
+          // a voiceover is your mic: it follows the Mic bus (level, automation, mic censoring)
+          const unsigned censorBit = a.voice ? 2u : a.sfx ? 8u : 4u;
+          const bool muted = !censor.empty() && (censor[i].mask & censorBit);
+          gain *= muted ? 0 : (a.voice ? s.micVol : a.sfx ? s.sfxVol : s.musicVol) *
+            studio::VolumeAt(s.audioAutomation[a.voice ? 1 : a.sfx ? 3 : 2], w0 + double(i) / kRate);
           bus[i * 2] += float(l * gain);
           bus[i * 2 + 1] += float(r2 * gain);
         }
@@ -3224,10 +3242,19 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           const float target = duckEnv > 0.02f ? float(s.duckLevel) : 1.f;
           duckGain += (target - duckGain) * (target < duckGain ? duckDown : duckUp);
         }
+        float voiceGain = 1.f;
+        if (!s.voiceDuckGains.empty()) {
+          const size_t last = s.voiceDuckGains.size() - 1;
+          const double f = std::clamp((w0 + double(i) / kRate) / s.voiceDuckStep, 0.0, double(last));
+          const size_t j = size_t(f);
+          const double a = s.voiceDuckGains[j], b = s.voiceDuckGains[std::min(j + 1, last)];
+          voiceGain = float((a + (b - a) * (f - j)) / 255);
+        }
         const float bleep = censor.empty() || censor[i].tone == 0 ? 0.f :
           float(32768 * censor[i].tone * gf * std::sin(6.283185307179586 * 1000 * (w0 + double(i) / kRate)));
-        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf + bleep;
-        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf + bleep;
+        out[i * 2] = out[i * 2] * gf * voiceGain + mus[i * 2] * gm * duckGain * voiceGain + sfx[i * 2] * gf + vox[i * 2] * gf + bleep;
+        out[i * 2 + 1] = out[i * 2 + 1] * gf * voiceGain + mus[i * 2 + 1] * gm * duckGain * voiceGain + sfx[i * 2 + 1] * gf +
+                         vox[i * 2 + 1] * gf + bleep;
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); i += 2) {

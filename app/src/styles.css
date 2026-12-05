@@ -1067,3 +1067,14 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-volume-lane { position: absolute; top: 0; height: 100%; z-index: 3; touch-action: none; cursor: crosshair; }
 .st-track-locked .st-volume-lane { cursor: not-allowed; }
 .st-volume-lane:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+
+/* Studio voiceover recorder: a small bar over the bottom of the Studio, so the timeline stays usable */
+.st-vo { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: flex; flex-direction: column; gap: 6px; min-width: min(560px, 92vw); }
+.st-vo .st-row { align-items: center; gap: 10px; flex-wrap: wrap; }
+.st-vo select { max-width: 220px; }
+.st-vo-meter { width: 90px; height: 8px; border-radius: 4px; background: var(--panel2); overflow: hidden; display: inline-block; }
+.st-vo-meter i { display: block; height: 100%; width: 0; background: #3ddc84; transition: width 60ms linear; }
+.st-vo-meter i.hot { background: var(--danger); }
+.st-vo-count { font-size: 20px; min-width: 14px; color: var(--accent); }
+.st-vo-time { color: var(--danger); font-variant-numeric: tabular-nums; min-width: 52px; }

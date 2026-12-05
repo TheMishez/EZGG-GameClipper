@@ -365,6 +365,43 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
     Ok(value.to_string())
 }
 
+/// Saves a Studio voiceover take (a WAV sent as the raw request body) to <clips folder>\Voiceovers.
+#[tauri::command]
+async fn save_voiceover(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("no audio received".into());
+    };
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" || bytes.len() > 1 << 30 {
+        return Err("that isn't a WAV recording".into());
+    }
+    let name: String = request
+        .headers()
+        .get("x-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("Voiceover")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " -_".contains(*c))
+        .take(80)
+        .collect();
+    let name = if name.trim().is_empty() { "Voiceover".to_string() } else { name.trim().to_string() };
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let dir = PathBuf::from(output_dir_blocking()).join("Voiceovers");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut path = dir.join(format!("{name}.wav"));
+        for n in 2..1000 {
+            if !path.exists() {
+                break;
+            }
+            path = dir.join(format!("{name} ({n}).wav"));
+        }
+        write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn studio_export(app: tauri::AppHandle, cmd: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || studio_export_command(&app, cmd))
@@ -1442,6 +1479,7 @@ fn main() {
             recorder,
             clip_player_open,
             studio_export,
+            save_voiceover,
             start_recorder,
             output_dir,
             list_clips,
