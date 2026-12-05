@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <exception>
 #include <sstream>
 
 // ======================= MatchWriter =======================
@@ -111,7 +112,7 @@ void MatchWriter::Loop() {
     }
     HRESULT hr = E_FAIL;
     try { hr = WritePacket(*packet, scratch); }
-    catch (...) { Log("Recording write: %s", DescribeException().c_str()); }
+    catch (const std::exception& error) { Log("Recording write: %s", error.what()); }
     if (FAILED(hr)) {
       std::deque<PacketPtr> abandoned;
       {
