@@ -6,19 +6,22 @@
 
 <p align="center">
   A lightweight game clipper and video editor for Windows from <a href="https://ezggco.com">EZGGco</a>.<br>
-  Press a key to save the last 30 seconds. CS2 kills and whole matches are saved automatically.<br>
+  Save recent gameplay with a hotkey, or turn on automatic clips and match recording for CS2.<br>
   Then cut a montage in the built-in Studio and export it for YouTube, Shorts, TikTok or Discord.
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><b>⬇ Download the latest version</b></a>
+  <a href="https://github.com/TheMishez/EZGG-GameClipper/releases/latest"><b>Download for Windows x64</b></a>
 </p>
+
+**EZGG Game Clipper 1.0 is available for Windows 10 and 11.** Download the x64 setup file from the latest release, or use the in-app update prompt if you already have EZGG installed. [Read the 1.0 release notes](https://github.com/TheMishez/EZGG-GameClipper/releases/tag/v1.0.0)
 
 ![Studio editor](docs/screenshots/studio-2026-12.jpg)
 
 ---
 
 ## Contents
+- [Quick start](#quick-start)
 - [Why it's light](#why-its-light)
 - [Clip library](#clip-library)
 - [Studio editor](#studio-editor)
@@ -30,9 +33,15 @@
 
 ---
 
+## Quick start
+
+1. Run the installer and follow the first-run setup to choose what to capture, check your mic, and set your clip key and replay length.
+2. Use the clip key while playing, then open your recording in the **Clip Library**. Use the player to trim it quickly, or choose **Open in editor** for Studio.
+3. In Studio, add effects, music, subtitles, or a webcam overlay. Choose a format and select **Export**.
+
 ## Why it's light
 
-The clipper is built to cost you no FPS.
+Capture uses Windows Graphics Capture and hardware encoding. The rolling replay buffer holds compressed video in memory, and saving a replay copies the existing packets into an MP4.
 
 | | EZGG Game Clipper | Typical Electron / OBS-based clipper |
 |---|---|---|
@@ -84,6 +93,18 @@ A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gam
 - **Music:** beat detection, snap cuts to the beat, a zoom pulse on every beat, auto-ducking under your voice, and a volume line you drag right on the timeline.
 - **Auto-edit:** builds a highlight reel from your kills.
 
+### Gameplay and webcam
+
+- Apply timeline effects to **Gameplay** or a **Webcam** overlay using the effect block’s **Apply to** menu. The 1.0 effects include Double Take, Pixel Dissolve, 8-bit Palette, and Golden Hour.
+- Linked webcam overlays follow gameplay clips through moves, trims, and splits. Unlink an overlay to edit its timing independently.
+- Turn on safe-zone guides in vertical projects to see where Shorts, TikTok, and Reels controls can cover overlays or text.
+
+### Audio mixer
+
+- Adjust Game, Mic, Music, and SFX separately. Use **Volume** on the timeline to add volume points, and adjust the full mix with **Master volume** in the Mixer.
+- Preview a separately recorded mic in Studio. Enable **Audio scrubbing** in the Mixer to hear short previews as you move the playhead.
+- Add a timed mute or bleep to individual audio tracks, and use the master limiter to control peaks.
+
 <table>
 <tr>
 <td width="50%"><img src="docs/screenshots/studio-fx.jpg" alt="FX blocks"><br><b>Effects on part of the video:</b> drag an effect from the Effects tab onto the FX track, then drag its ends. Click it any time to change it.</td>
@@ -116,7 +137,7 @@ A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gam
 - **Auto-clips.** Every kill starts a clip. Multi-kills a few seconds apart merge into one clip, named like `EZClip_..._CS2_mirage_3K.mp4`.
 - **Whole matches.** Recorded from warmup to the final scoreboard, with a round-by-round timeline, your score and the result.
 
-This uses Valve's official **Game State Integration**, the same feature HUD and stats tools use. Nothing reads game memory and nothing is injected, so it's anti-cheat safe.
+CS2 auto-clipping and match recording use Valve’s official **Game State Integration**. The integration receives match events from CS2 without reading game memory or injecting code.
 
 ---
 
@@ -185,7 +206,7 @@ npm run dev        # dev window; starts the recorder automatically
 npm run build      # NSIS installer, bundles ezgg-recorder.exe
 ```
 
-Every push builds on GitHub Actions. Pushes to `main` publish a release with the installer and auto-update.
+GitHub Actions builds and tests the Windows installer. Published installers are available on the [Releases page](https://github.com/TheMishez/EZGG-GameClipper/releases), which also supplies the in-app update.
 
 - **Logs:** `%APPDATA%\EZGGClipper\recorder.log`
 - **Clips:** `Videos\EZGG Clips` (exports in `Exports` inside it; you can change the folder in Settings)
