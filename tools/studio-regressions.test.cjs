@@ -1135,3 +1135,55 @@ test("track volume automation is independent of the master and keeps project tim
   assert.equal(spec.audioAutomation.game[0][0], 2);
   assert.equal(spec.audioAutomation.mic[0][1], 0.25);
 });
+
+test("mic preview follows its own gain and source time, and pauses with the source video", () => {
+  const { run } = loadStudio();
+  run(`
+    stSession = {};
+    stMicPreviewFile = (source) => source === 'two.mp4' ? 'mic.mp4' : null;
+    globalThis.convertFileSrc = (src) => src;
+    globalThis.Audio = class {
+      dataset = {};
+      readyState = 1;
+      paused = true;
+      duration = 9;
+      play() { this.paused = false; return Promise.resolve(); }
+      pause() { this.paused = true; }
+      load() {}
+      removeAttribute() {}
+    };
+    const videoSlot = { k: 0, v: { playbackRate: 0.5, preservesPitch: true } };
+    st.masterVolume = 50;
+    stSyncMicPreview(videoSlot, 'two.mp4', 2, 0.6, true);
+    const micPlayer = stSession.micPlayers[0];
+  `);
+  near(run("micPlayer.currentTime"), 2);
+  near(run("micPlayer.playbackRate"), 0.5);
+  near(run("micPlayer.volume"), 0.3);
+  assert.equal(run("micPlayer.paused"), false);
+  run("stSyncMicPreview(videoSlot, 'two.mp4', 4, 0, false)");
+  assert.equal(run("micPlayer.paused"), true);
+  run("stSyncMicPreview(videoSlot, 'game-only.mp4', 0, 1, true)");
+  assert.equal(run("stSession.micPlayers[0]"), null);
+});
+
+test("audio scrub bursts stop at the latest requested pointer position", () => {
+  const { run } = loadStudio({ clips: [clip("voice", 8)] });
+  run(`
+    let now = 1000;
+    globalThis.performance = { now: () => now };
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
+    stSession = {};
+    stPlace = stKfRefresh = () => {};
+    stUi.scrubAudioEnabled = true;
+    stScrubTo(2);
+    now = 1020;
+    stScrubTo(3);
+  `);
+  assert.equal(run("stUi.playing"), true);
+  near(run("stUi.audioScrub.at"), 3);
+  run("now = 1140; stTick()");
+  assert.equal(run("stUi.playing"), false);
+  near(run("stUi.t"), 3);
+});

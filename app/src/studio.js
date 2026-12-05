@@ -303,6 +303,7 @@ function stSuspend() {
   const session = stSession;
   if (!session) return false;
   if (stUi.drag) stDragCancel();
+  stReleaseMicPreview(session);
   stSession = null;
   const monitor = session.audioMonitor;
   if (monitor) {
@@ -1606,9 +1607,13 @@ function stPlace(t) {
   for (const slot of slots) {
     const i = [...active].find((x) => x % 2 === slot.k);
     if (i === undefined) {
+      stSession.micPlayers?.[slot.k]?.pause();
       // preload the next clip into the idle player
       const n = a + 1;
-      if (n < st.clips.length && n % 2 === slot.k && L.start[n] - t < 2.5) stLoadSlot(slot, st.clips[n], st.clips[n].in, false);
+      if (n < st.clips.length && n % 2 === slot.k && L.start[n] - t < 2.5) {
+        stLoadSlot(slot, st.clips[n], st.clips[n].in, false);
+        stMicPreviewFile(st.clips[n].src);
+      }
       slot.v.pause();
       slot.box.classList.add("hidden");
       $("#stSplit" + slot.k)?.classList.add("hidden");
@@ -1637,7 +1642,10 @@ function stPlace(t) {
     const sa = c.slowAudio || "tape";
     slot.v.preservesPitch = sa === "stretch";
     slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1 || still;
-    stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : stClipGain(L, i, lt) * (1 - gf) * stBusAt("game", t), 0);
+    const clipGain = stClipGain(L, i, lt) * (1 - gf);
+    stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : clipGain * stBusAt("game", t), 0);
+    stSyncMicPreview(slot, c.src, src, (stUi.audioCensorMask & 2) ? 0 : clipGain * stBusAt("mic", t),
+      fwd && !slot.v.muted && !slot.v.paused);
     if (fwd && !still && slot.v.paused && slot.v.readyState >= 2) slot.v.play().catch(() => {});
     if ((!fwd || still) && !slot.v.paused) slot.v.pause();
     slot.box.style.zIndex = i === b ? 2 : 1;
@@ -2480,6 +2488,47 @@ function stSyncMusic() {
   for (const [id, el] of stUi.audio) if (!live.has(id)) { stReleaseMedia(el); stUi.audio.delete(id); }
 }
 
+function stMicPreviewFile(src) {
+  const session = stSession;
+  if (!session) return null;
+  session.micFiles ??= new Map();
+  return stAudioAnalysis(session.micFiles, "mic_preview", src, 120, 500, (file) => file,
+    () => stPlace(stUi.t), false, true);
+}
+function stReleaseMicPreview(session) {
+  for (const player of session.micPlayers || []) stReleaseMedia(player);
+  session.micPlayers = [];
+}
+function stSyncMicPreview(slot, src, time, gain, audible) {
+  const session = stSession;
+  const players = session.micPlayers ??= [];
+  let player = players[slot.k];
+  const file = stMicPreviewFile(src);
+  if (player && player.dataset.src !== file) {
+    stReleaseMedia(player);
+    players[slot.k] = player = null;
+  }
+  if (!file) return;
+  if (!player) {
+    player = players[slot.k] = new Audio();
+    if (session.audioMonitor?.node) {
+      player.crossOrigin = "anonymous";
+      stPreviewAudioFallback(player, file);
+    }
+    player.src = convertFileSrc(file);
+    player.dataset.src = file;
+  }
+  player.playbackRate = slot.v.playbackRate;
+  player.preservesPitch = slot.v.preservesPitch;
+  stPreviewVolume(player, gain, 3);
+  if (!audible || player.readyState < 1 || time >= player.duration) {
+    player.pause();
+    return;
+  }
+  if (!player.seeking && (player.paused || Math.abs(player.currentTime - time) > 0.1)) player.currentTime = time;
+  if (player.paused) player.play().catch(() => {});
+}
+
 // ---------------- playback ----------------
 function stSeek(t) {
   if (!st) return;
@@ -2487,6 +2536,29 @@ function stSeek(t) {
   if (stUi.playing) { stUi.clock0 = performance.now(); stUi.t0 = stUi.t; }
   stPlace(stUi.t);
   stKfRefresh();
+}
+function stScrubTo(time) {
+  const at = clamp(time, 0, stTotal());
+  if (!stUi.scrubAudioEnabled || at >= stTotal()) {
+    if (stUi.audioScrub) stStop();
+    stSeek(at);
+    return;
+  }
+  const now = performance.now();
+  const previous = stUi.audioScrub;
+  if (previous && now - previous.started < 55) {
+    previous.at = at;
+    return;
+  }
+  if (!previous) {
+    stUi.playing = true;
+    stUi.rate = 1;
+    stStartBleep();
+    stSession?.audioMonitor?.context.resume().catch(() => {});
+  }
+  stUi.audioScrub = { at, started: now, until: now + 140 };
+  stSeek(at);
+  if (!previous) stTick();
 }
 // sliders of an animated item show the value at the playhead, so refresh them when it moves
 function stKfRefresh() {
@@ -2545,6 +2617,12 @@ function stTick() {
   if (!stSession) return stStop();
   const now = performance.now();
   stUi.t = stUi.t0 + ((now - stUi.clock0) / 1000) * stUi.rate;
+  const scrub = stUi.audioScrub;
+  if (scrub && (now >= scrub.until || stUi.t >= stTotal())) {
+    stStop();
+    stSeek(scrub.at);
+    return;
+  }
   const range = stUi.loopRange ? stSelectedRange() : null;
   if (range && (stUi.t >= range.end || stUi.t < range.start)) {
     const length = range.end - range.start;
@@ -2555,12 +2633,16 @@ function stTick() {
   if (stUi.t >= stTotal()) { stStop(); stSeek(stUi.rate === 1 ? 0 : stTotal()); return; }
   if (stUi.t <= 0 && stUi.rate < 0) { stStop(); stSeek(0); return; }
   stPlace(stUi.t);
-  stFollow();
+  if (!scrub) stFollow();
   stUi.raf = requestAnimationFrame(stTick);
 }
 function stToggle() {
   if (stUi.tracking) return;
-  if (stUi.playing) return stStop();
+  if (stUi.audioScrub) {
+    const { at } = stUi.audioScrub;
+    stStop();
+    stSeek(at);
+  } else if (stUi.playing) return stStop();
   if (!st.clips.length) return;
   if (!stUi.loopRange && stUi.t >= stTotal() - 0.05) stUi.t = 0;
   stUi.rate = 1;
@@ -2580,11 +2662,14 @@ function stShuttle(dir) {
   const cur = stUi.playing ? stUi.rate : 0;
   const next = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
   stUi.t0 = stUi.t; stUi.clock0 = performance.now();
+  stUi.audioScrub = null;
   stUi.rate = next;
   if (!stUi.playing) { stUi.playing = true; stStartBleep(); stSession?.audioMonitor?.context.resume().catch(() => {}); $("#stPlay").textContent = "⏸"; stTick(); }
   toast(next === 1 ? "Play" : `${next > 0 ? "▶▶" : "◀◀"} ${Math.abs(next)}×`, 900);
 }
 function stStop() {
+  stUi.audioScrub = null;
+  for (const player of stSession?.micPlayers || []) player?.pause();
   const bleep = stSession?.bleep;
   if (bleep) {
     const now = bleep.context.currentTime;
@@ -2594,7 +2679,7 @@ function stStop() {
     bleep.context.suspend().catch(() => {});
   }
   stSession?.audioMonitor?.context.suspend().catch(() => {});
-  if (stSession?.audioMonitor?.node) stPaintAudioMeters([0, 0, 0, 0, 0]);
+  if (stSession?.audioMonitor?.node) stPaintAudioMeters([0, 0, 0, 0, 0, 0]);
   stUi.loopRange = false;
   stUi.rate = 1;
   for (const el of stUi.ovEls.values()) el.querySelector("video")?.pause();
@@ -3605,7 +3690,7 @@ function stSetupTimelineInput() {
       stDrawTimeline();
       stStop();
       stUi.drag = { type: "scrub" };
-      stSeek(stTimeAt(e.clientX));
+      stScrubTo(stTimeAt(e.clientX));
     } else {
       let kind = b.dataset.kind, id = b.dataset.id;
       if (stUi.tool === "blade") {
@@ -3704,7 +3789,7 @@ function stDragMoveFrame(e) {
 function stDragMove(e) {
   const d = stUi.drag;
   if (!d) return;
-  if (d.type === "scrub") { stSeek(stTimeAt(e.clientX)); return; }
+  if (d.type === "scrub") { stScrubTo(stTimeAt(e.clientX)); return; }
   const dt = (e.clientX - d.x0) / stUi.pps;
   if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
   if (!d.moved) return;
@@ -3972,7 +4057,8 @@ function stDragCancel() {
   window.removeEventListener("pointerup", stDragEnd);
   const d = stUi.drag;
   stUi.drag = null;
-  if (!d || d.type === "scrub") return;
+  if (d?.type === "scrub") { stStop(); return; }
+  if (!d) return;
   if (!d.moved) { stUi.undo.pop(); stUpdateHistoryButtons(); stRenderInspector(); return; }
   if (d.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: d.fade.owner };
   stChanged(true);
@@ -4922,11 +5008,12 @@ async function stStartAudioMonitor() {
     await Promise.all([context.resume(), context.audioWorklet.addModule("studio-audio-worklet.js")]);
     if (stSession !== session) return;
     const node = monitor.node = new AudioWorkletNode(context, "studio-audio-monitor",
-      { numberOfInputs: 3, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
+      { numberOfInputs: 4, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
     node.connect(context.destination);
     node.port.onmessage = (event) => { if (stSession === session && stUi.playing) stPaintAudioMeters(event.data); };
     stSetPreviewLimiter();
-    // Reload music and overlay media with CORS enabled before routing it.
+    // Reload audio and overlay media with CORS enabled before routing it.
+    stReleaseMicPreview(session);
     for (const el of stUi.audio.values()) stReleaseMedia(el);
     stUi.audio.clear();
     for (const el of stUi.ovEls.values()) { stReleaseMedia(el.querySelector("video")); el.remove(); }
@@ -4970,7 +5057,7 @@ function stPreviewVolume(media, volume, bus) {
   media.volume = 1;
   route.gain.gain.value = media.muted ? 0 : Math.max(0, volume);
 }
-const ST_METER_LABELS = ["Game", "Music", "SFX", "Before limiter", "Output"];
+const ST_METER_LABELS = ["Game", "Music", "SFX", "Mic", "Before limiter", "Output"];
 function stPaintAudioMeters(peaks) {
   for (let i = 0; i < ST_METER_LABELS.length; i++) {
     const el = $("#stMeter" + i);
@@ -4981,23 +5068,6 @@ function stPaintAudioMeters(peaks) {
     el.classList.toggle("over", peak >= 1);
     el.lastChild.textContent = Number.isFinite(db) ? db.toFixed(1) + " dBFS" : "−∞";
   }
-  const mic = $("#stMicPeak");
-  if (mic && stUi.playing) {
-    const layout = stTimes(), { start, dur } = layout;
-    let peak = 0, available = false;
-    st.clips.forEach((clip, i) => {
-      const lt = stUi.t - start[i];
-      if (lt < 0 || lt >= dur[i] || clip.freeze > 0 || clip.mute) return;
-      const data = stPeaks(clip.src);
-      const micTrack = data?.streams[1];
-      if (!micTrack?.length) return;
-      available = true;
-      const t = stClipFrameTime(clip, cMap(clip).src(lt));
-      const sample = micTrack[clamp(Math.floor(t * data.rate), 0, micTrack.length - 1)];
-      peak = Math.max(peak, (sample / 255) ** 2 * stClipGain(layout, i, lt) * stBusAt("mic", stUi.t));
-    });
-    mic.textContent = available && peak > 0 ? `Mic estimate · ${(20 * Math.log10(peak)).toFixed(1)} dBFS` : "Mic estimate · no signal";
-  } else if (mic) mic.textContent = "Mic estimate · paused";
 }
 
 // ---------------- mixer ----------------
@@ -5028,7 +5098,6 @@ function stMixerPanel() {
     monitor?.node ? h("div", { class: "st-audio-meters" },
       ...ST_METER_LABELS.map((label, i) => h("label", { class: "st-audio-meter" }, label,
         h("span", { id: "stMeter" + i }, h("meter", { min: 0, max: 60, value: 0, "aria-label": label + " level" }), h("output", {}, "−∞")))),
-      h("small", { id: "stMicPeak", class: "muted" }, "Mic estimate · paused"),
       st.masterLimiter ? h("button", { class: "btn ghost small", "aria-pressed": String(!!monitor.bypass), onclick: (e) => {
         monitor.bypass = !monitor.bypass;
         e.currentTarget.setAttribute("aria-pressed", String(monitor.bypass));
@@ -5063,7 +5132,11 @@ function stMixerPanel() {
       ] : [])) : null,
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.cutFade > 0, onchange: (e) => { stPush(); st.cutFade = e.target.checked ? 0.04 : 0; stChanged(true); } }),
       h("span", {}, "Soften audio at cuts", h("small", {}, "A tiny fade at every hard cut so the sound doesn't click or pop."))),
-    h("p", { class: "muted small" }, "The preview plays the game track at your Game level; the Mic track is only separate in the export."));
+    h("label", { class: "ed-check" },
+      h("input", { type: "checkbox", checked: !!stUi.scrubAudioEnabled, onchange: (e) => {
+        stUi.scrubAudioEnabled = e.target.checked;
+        if (!stUi.scrubAudioEnabled && stUi.audioScrub) stStop();
+      } }), h("span", {}, "Audio scrubbing", h("small", {}, "Hear short previews as you move the playhead on the timeline."))));
 }
 
 
@@ -5614,7 +5687,7 @@ function stPeaks(src) {
   }, true);
 }
 
-function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw, redrawOnFailure = false) {
+function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw, redrawOnFailure = false, fileOnly = false) {
   const session = stSession;
   if (!session) return null;
   const hit = cache.get(src);
@@ -5636,8 +5709,7 @@ function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw, redra
       finally { session.analysisRequests.delete(request); }
       if (signal.aborted) return;
       if (reply.ok && reply.file) {
-        const response = await fetch(convertFileSrc(reply.file), { signal });
-        const data = await response.json();
+        const data = fileOnly ? reply.file : await (await fetch(convertFileSrc(reply.file), { signal })).json();
         if (signal.aborted) return;
         job.data = decode(data);
       } else if (reply.pending && tries++ < retries) {

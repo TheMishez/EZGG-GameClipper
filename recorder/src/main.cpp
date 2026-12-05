@@ -1421,6 +1421,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
       return "{\"ok\":true}";
     }
     if (cmd == "cancel_analysis") { CancelAudioAnalysis(); return "{\"ok\":true}"; }
+    if (cmd.rfind("mic_preview\t", 0) == 0) return MicPreviewRequest(Wide(cmd.substr(12)));
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("spectrum\t", 0) == 0) return SpectrumRequest(Wide(cmd.substr(9)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));
