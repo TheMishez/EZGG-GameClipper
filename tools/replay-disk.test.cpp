@@ -3,12 +3,12 @@
 #include <windows.h>
 #include <cstdio>
 
-static PacketPtr MakePacket(int stream, int64_t pts, uint8_t byte) {
+static PacketPtr MakePacket(int stream, int64_t pts, uint8_t byte, bool key = true) {
   auto p = std::make_shared<Packet>();
   p->stream = stream;
   p->pts = pts;
   p->dur = 10'000'000;
-  p->key = true;
+  p->key = key;
   p->data.assign(256, byte);
   return p;
 }
@@ -59,4 +59,22 @@ int main() {
     std::fprintf(stderr, "Replay packets should remain readable after a disk failure\n");
     return 9;
   }
+
+  buffer.Clear();
+  buffer.Configure(3, 1 << 20);
+  for (int second = 0; second <= 7; ++second) {
+    const int64_t pts = second * 10'000'000LL;
+    buffer.Push(MakePacket(0, pts, uint8_t(second), second % 2 == 0));
+    buffer.Push(MakePacket(1, pts, uint8_t(second)));
+  }
+  ClipSnapshot rolling;
+  if (!buffer.Snapshot(10, rolling) || rolling.start != 40'000'000 ||
+      rolling.streams[0].size() != 4 || rolling.streams[1].size() != 4) return 10;
+
+  buffer.Clear();
+  buffer.Configure(60, 3 * 256);
+  for (int second = 0; second <= 4; ++second)
+    buffer.Push(MakePacket(0, second * 10'000'000LL, uint8_t(second), second % 2 == 0));
+  if (!buffer.Snapshot(60, rolling) || rolling.start != 20'000'000 ||
+      rolling.streams[0].size() != 3 || buffer.Bytes() != 3 * 256) return 11;
 }

@@ -64,6 +64,7 @@ class ReplayBuffer {
   void TrimLocked();
   std::mutex m_;
   std::deque<PacketPtr> q_[kMaxStreams];
+  std::deque<uint64_t> videoKeyframes_;  // absolute packet indices in q_[0]
   size_t bytes_ = 0;
   int64_t keep_ = 60LL * 10'000'000;
   size_t maxBytes_ = 2048ull << 20;
