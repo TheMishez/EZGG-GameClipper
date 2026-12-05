@@ -18,7 +18,7 @@ class VideoCapture {
 
   // window = capture only that game window; nullptr = whole monitor
   bool Init(const VideoSettings& s, HWND window = nullptr);
-  bool Start(FrameCb cb, std::function<void(int64_t, int)> onBadge = {});
+  bool Start(FrameCb cb, std::function<bool()> canEncode, std::function<void(int64_t, int)> onBadge = {});
   void Stop();
 
   ID3D11Device* Device() const { return dev_.get(); }
@@ -46,6 +46,7 @@ class VideoCapture {
 
   VideoSettings s_;
   FrameCb cb_;
+  std::function<bool()> canEncode_;
   com_ptr<ID3D11Device> dev_;
   com_ptr<ID3D11DeviceContext> ctx_;
   com_ptr<IMFDXGIDeviceManager> mgr_;

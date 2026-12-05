@@ -81,7 +81,7 @@ bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   return true;
 }
 
-bool VideoCapture::Start(FrameCb cb, std::function<void(int64_t, int)> onBadge) {
+bool VideoCapture::Start(FrameCb cb, std::function<bool()> canEncode, std::function<void(int64_t, int)> onBadge) {
   badgeForeground_ = nullptr;
   badgePid_ = 0;
   badgeIsDeadlock_ = badgeLogged_ = false;
@@ -89,6 +89,7 @@ bool VideoCapture::Start(FrameCb cb, std::function<void(int64_t, int)> onBadge) 
   badgeEdge_ = {};
   badgeDue_ = badgeSamplePts_ = 0;
   cb_ = std::move(cb);
+  canEncode_ = std::move(canEncode);
   vdev_ = dev_.as<ID3D11VideoDevice>();
   vctx_ = ctx_.as<ID3D11VideoContext>();
 
@@ -173,9 +174,19 @@ void VideoCapture::OnFrame(Direct3D11CaptureFramePool const& pool, winrt::Window
     pool_.Recreate(rtDevice_, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
   }
 
+  const bool encode = canEncode_();
+  const bool sampleBadge = onBadge_ && pts >= badgeDue_;
+  if (!encode && !sampleBadge) { frame.Close(); return; }
+
   auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
   com_ptr<ID3D11Texture2D> tex;
   if (FAILED(access->GetInterface(IID_PPV_ARGS(tex.put())))) {
+    frame.Close();
+    return;
+  }
+
+  if (!encode) {
+    SampleDeadlockBadge(tex.get(), size.Width, size.Height, pts);
     frame.Close();
     return;
   }
@@ -202,7 +213,7 @@ void VideoCapture::OnFrame(Direct3D11CaptureFramePool const& pool, winrt::Window
   st.Enable = TRUE;
   st.pInputSurface = it->second.get();
   vctx_->VideoProcessorBlt(vp_.get(), outViews_[i].get(), 0, 1, &st);
-  if (onBadge_) SampleDeadlockBadge(tex.get(), size.Width, size.Height, pts);
+  if (sampleBadge) SampleDeadlockBadge(tex.get(), size.Width, size.Height, pts);
   frame.Close();
 
   if (cb_) cb_(nv12_[i].get(), pts);
@@ -301,6 +312,7 @@ void VideoCapture::Stop() {
   vp_ = nullptr;
   vpEnum_ = nullptr;
   cb_ = nullptr;
+  canEncode_ = nullptr;
   onBadge_ = nullptr;
   badgeReadback_ = nullptr;
 }

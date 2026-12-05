@@ -16,6 +16,7 @@ class VideoEncoder {
 
   bool Init(ID3D11Device* dev, IMFDXGIDeviceManager* mgr, UINT adapterVendor, const VideoSettings& s, UINT w,
             UINT h, PacketCb cb);
+  bool CanAcceptFrame();  // count backpressure before doing GPU work
   bool Submit(ID3D11Texture2D* nv12, int64_t pts);  // false = encoder busy, frame dropped
   void Stop();
 
