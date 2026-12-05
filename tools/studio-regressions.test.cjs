@@ -1009,3 +1009,32 @@ test("selected-range SRT export clips both edges, starts at zero and only omits 
   assert.equal(both.titles[0].hlStart, undefined);
   assert.equal(run("stBuildSpec('range', 'yt1080', range).subtitleSrt"), undefined);
 });
+
+test("multicam switches stay editable during playback and export with project-relative timing", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    stPush = stScheduleSave = stPlace = () => {};
+    stUi.playing = true;
+    st.overlays = [{ id: "cam", webcamOf: "game", src: "cam.mp4", kind: "video", at: 1, dur: 5, layer: 2 }];
+    stWriteCameraCut(1.2504, 1);
+    stUi.t = 2.5;
+    stSwitchCamera(2);
+    stWriteCameraCut(4, 3);
+    stWriteCameraCut(4, 3);
+    const cut = st.cameraCuts[1];
+    stWriteCameraCut(2.75, 2, cut);
+    const savedCameraProject = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(savedCameraProject));
+  `);
+  assert.equal(run("savedCameraProject.v"), 14);
+  assert.equal(run("stUi.playing"), true);
+  assert.equal(run("st.cameraCuts.length"), 3);
+  assert.equal(run("stCameraModeAt(0.9)"), 3);
+  assert.equal(run("stCameraModeAt(2.5)"), 1);
+  assert.equal(run("stCameraModeAt(2.75)"), 2);
+  assert.equal(run("stCameraModeAt(4)"), 3);
+  assert.equal(run("stCameraAt(stVisibleOverlays(), 7)"), null);
+  const spec = run("stBuildSpec('multi', 'yt1080', { start: 3, end: 5 })");
+  assert.equal(spec.cameraCuts[1].t, 2.75);
+  assert.equal(spec.overlays[0].webcam, true);
+});

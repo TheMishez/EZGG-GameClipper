@@ -56,6 +56,14 @@ inline double BlendRegionFilter(double& base, const Kf& keys, const char* proper
   return amount;
 }
 
+// Camera cuts use project time so range exports start on the correct angle.
+struct CameraCut { double time; int mode; };
+inline int CameraModeAt(const std::vector<CameraCut>& cuts, double time) {
+  const auto next = std::upper_bound(cuts.begin(), cuts.end(), time,
+    [](double t, const CameraCut& cut) { return t < cut.time; });
+  return next == cuts.begin() ? 3 : (next - 1)->mode;
+}
+
 struct ExportWindow {
   double start, end;
   double Duration() const { return end - start; }
