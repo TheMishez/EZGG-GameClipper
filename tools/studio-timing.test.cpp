@@ -52,5 +52,11 @@ int main() {
     std::cerr << "Custom easing differed from Studio preview or changed an endpoint\n";
     return 1;
   }
+  const std::vector<studio::CameraCut> cuts = {{1, 1}, {4, 2}, {7, 3}};
+  if (studio::CameraModeAt(cuts, 0) != 3 || studio::CameraModeAt(cuts, 1) != 1 ||
+      studio::CameraModeAt(cuts, range.TimelineAt(0)) != 2 || studio::CameraModeAt(cuts, 7) != 3) {
+    std::cerr << "Camera cuts did not respect project time and selected-range offsets\n";
+    return 1;
+  }
   return 0;
 }

@@ -193,7 +193,7 @@ struct OverlayLook {
 
 struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   std::wstring id, src;
-  bool image = false;
+  bool image = false, webcam = false;
   double at = 0, from = 0, dur = 0, duration = 0;  // visible length and original fade envelope
   double x = 0.8, y = 0.2, w = 0.3;  // centre (fraction of canvas) and width (fraction of canvas width)
   double opacity = 1, radius = 0, borderW = 0;  // radius / border as fraction of the overlay's short side
@@ -255,6 +255,7 @@ struct Spec {
   double fadeStart = 0, fadeEnd = 0;  // whole-video fade from / to black (video + all audio)
   bool fadeMusic = true;
   std::vector<Overlay> overlays;
+  std::vector<studio::CameraCut> cameraCuts;
   double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
   double micDuckStep = 0;
   std::vector<uint8_t> micDuckGains;
@@ -529,6 +530,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.id = Str(ov, L"id");
       x.src = Str(ov, L"src");
       x.image = boolOf(ov, L"image");
+      x.webcam = !x.image && boolOf(ov, L"webcam");
       x.at = std::max(0.0, Num(ov, L"at", 0));
       x.from = std::max(0.0, Num(ov, L"from", 0));
       x.dur = Num(ov, L"dur", 0);
@@ -568,6 +570,18 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (!x.src.empty() && x.dur > 0.05) s.overlays.push_back(x);
     }
   std::stable_sort(s.overlays.begin(), s.overlays.end(), [](const Overlay& a, const Overlay& b) { return a.layer < b.layer; });
+  if (o.HasKey(L"cameraCuts") && o.GetNamedValue(L"cameraCuts").ValueType() == JsonValueType::Array) {
+    for (const auto value : o.GetNamedArray(L"cameraCuts")) {
+      if (s.cameraCuts.size() >= 10000) break;
+      if (value.ValueType() != JsonValueType::Object) continue;
+      const auto cut = JsonAsObject(value);
+      const double time = Num(cut, L"t", -1), mode = Num(cut, L"mode", 0);
+      if (std::isfinite(time) && time >= 0 && (mode == 1 || mode == 2 || mode == 3))
+        s.cameraCuts.push_back({time, int(mode)});
+    }
+    std::stable_sort(s.cameraCuts.begin(), s.cameraCuts.end(),
+      [](const auto& a, const auto& b) { return a.time < b.time; });
+  }
   if (o.HasKey(L"fxRegions") && o.GetNamedValue(L"fxRegions").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"fxRegions")) {
       if (v.ValueType() != JsonValueType::Object) continue;
@@ -2853,6 +2867,16 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (flash > 0) p.Grade(1, 1, 1, flash, RGB(255, 255, 255));
   };
   auto drawOverlays = [&](double t) {
+    const int mode = studio::CameraModeAt(s.cameraCuts, t);
+    std::size_t camera = s.overlays.size();
+    if (mode == 2) {
+      // Overlays are stably sorted by layer, so the topmost active webcam wins.
+      for (std::size_t k = s.overlays.size(); k > 0; --k) {
+        const auto& x = s.overlays[k - 1];
+        if (x.webcam && t >= x.at && t < x.at + x.dur) { camera = k - 1; break; }
+      }
+    }
+    bool facecamDrawn = false;
     for (size_t k = 0; k < s.overlays.size(); ++k) {
       const auto& x = s.overlays[k];
       auto& o = ovs[k];
@@ -2860,6 +2884,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         if (o.opened && !o.closed && t >= x.at + x.dur) { o.v.reset(); o.a.reset(); o.img.clear(); o.fxPainter.reset(); o.fxPrevious.clear(); o.closed = true; }
         continue;
       }
+      const bool full = mode == 2 && k == camera;
+      if (x.webcam && (mode == 1 || (mode == 2 && !full))) continue;
       if (!openOv(k)) continue;
       const double lt = t - x.at;
       double op = x.OpacityAt(lt);
@@ -2942,11 +2968,18 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         } else {
           o.fxPrevious.clear();
         }
-        if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
+        if (full) {
+          const double width = std::max(double(ow), double(oh) * o.v->w / o.v->h);
+          const double height = width * o.v->h / o.v->w;
+          if (x.Fancy(look)) painter.OverlayFx(scan0, pitch, sw, shgt, false, ow / 2.0, oh / 2.0, width, height, 1, 0, 0, x.border, x, look, 0);
+          else painter.Overlay(scan0, pitch, sw, shgt, false, ow / 2.0, oh / 2.0, width, height, 1, 0, 0, x.border);
+          facecamDrawn = true;
+        } else if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
         else painter.Overlay(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
       }
       if (l2) b2->Unlock2D(); else buf->Unlock();
     }
+    return facecamDrawn;
   };
   // ducking state (follows the game + voice bus, pulls the music bus down)
   float duckEnv = 0, duckGain = 1;
@@ -3435,7 +3468,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (p > 0.5) { shown = b; shownSrc = srcB; } else shownSrc = srcA;
     }
     painter.Use(0);
-    drawOverlays(t);
+    const bool facecamDrawn = drawOverlays(t);
     for (const auto& mask : s.censors)  // canvas masks run after the overlays
       if (mask.targetOverlay.empty() && maskActive(mask, t)) painter.Censor(mask, t);
     for (const auto& z0 : s.vizzes)
@@ -3458,7 +3491,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           painter.DrawTitle(k2, t, tt.style == "killfeed" ? kf++ : 0);
         }
     }
-    if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc, s.inputsX, s.inputsY, s.inputsScale);
+    if (!facecamDrawn && s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc, s.inputsX, s.inputsY, s.inputsScale);
     painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything
 
     GdiFlush();
