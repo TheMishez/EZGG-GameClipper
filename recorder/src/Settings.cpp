@@ -146,6 +146,7 @@ Settings LoadSettings() {
     // Windows AAC encoder only accepts these
     s.audio.bitrateKbps = k >= 176 ? 192 : k >= 144 ? 160 : k >= 112 ? 128 : 96;
   }
+  s.deadlockAutoClip = Bool(root, L"deadlockAutoClip", s.deadlockAutoClip);
   if (auto c = Obj(root, L"cs2")) {
     s.cs2.autoClipKills = Bool(c, L"autoClipKills", s.cs2.autoClipKills);
     s.cs2.port = Num(c, L"port", s.cs2.port, 1024, 65535);

@@ -390,13 +390,15 @@ const PAGES = [
     id: "auto", icon: "⚡", title: "Auto-clipping", sub: "Clips saved for you when something happens in a game.",
     sections: [
       { rows: [
-        { k: "cs2.autoClipKills", type: "toggle", label: "Auto-clip", desc: "Save a clip around the events you pick." },
+        { k: "cs2.autoClipKills", type: "toggle", label: "CS2 auto-clip", desc: "Save a clip around the CS2 events you pick." },
         { k: "cs2.preRollSec", type: "range", label: "Seconds before", min: 2, max: 30, step: 1, fmt: (v) => v + " s" },
         { k: "cs2.secondsAfterKill", type: "range", label: "Seconds after", desc: "Events this close together become one clip.", min: 1, max: 15, step: 1, fmt: (v) => v + " s" },
         { k: "cs2.maxClipSec", type: "select", label: "Longest auto-clip", options: [[30, "30 s"], [60, "1 min"], [120, "2 min"]] },
       ] },
-      { title: "Games", desc: "Integrated games only. Other games still record; just use the clip key.", rows: [
+      { title: "Games", rows: [
         { type: "custom", render: cs2Events },
+        { k: "deadlockAutoClip", type: "toggle", label: "Deadlock kill clips (beta)",
+          desc: "Detect the red KILL badge in English gameplay. In Recording, use game detection and Game window capture. Uses the clip timing above." },
       ] },
     ],
   },
@@ -1369,14 +1371,15 @@ function renderLibrary() {
 }
 // ---- library: sorting, multi-select, storage bar ----
 let libSort = "new", libSel = null;
-const killsOf = (c) => +(c.name.match(/_CS2_.*?(\d+)K$/)?.[1] || 0);
+const isGameAutoClip = (c) => /_(CS2|Deadlock)_/.test(c.name);
+const killsOf = (c) => +(c.name.match(/_(?:CS2|Deadlock)_.*?(\d+)K$/)?.[1] || 0);
 function libShown() {
   const fk = page === "exports" ? "" : filterKind;
   const q = filterText.toLowerCase();
   const shown = clips.filter((c) => !!c.exported === (page === "exports") && (!q || c.name.toLowerCase().includes(q)) &&
-    (fk !== "starred" || c.starred) && (fk !== "auto" || c.name.includes("_CS2_")) &&
+    (fk !== "starred" || c.starred) && (fk !== "auto" || isGameAutoClip(c)) &&
     (fk !== "stream" || /_(Stream_|Highlight_|Twitch_)/.test(c.name)) &&
-    (fk !== "manual" || (!c.name.includes("_CS2_") && !/_(Stream_|Highlight_|Twitch_)/.test(c.name) && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
+    (fk !== "manual" || (!isGameAutoClip(c) && !/_(Stream_|Highlight_|Twitch_)/.test(c.name) && !c.name.startsWith("EZRec_"))) && (fk !== "recordings" || c.name.startsWith("EZRec_")));
   const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, big: (a, b) => b.size - a.size,
     kills: (a, b) => killsOf(b) - killsOf(a) || b.modified - a.modified, name: (a, b) => a.name.localeCompare(b.name) }[libSort];
   return shown.sort(by);
@@ -1499,7 +1502,7 @@ function renderGrid() {
   $("#empty").classList.toggle("hidden", clips.some((c) => !!c.exported === (page === "exports")));
   grid.innerHTML = "";
   for (const c of shown.slice(0, gridShown)) {
-    const kills = c.name.match(/_CS2_.*?(\d+K)$/);
+    const kills = c.name.match(/_(?:CS2|Deadlock)_.*?(\d+K)$/);
     // a still image per card (fast); the video only loads while you hover
     const img = h("img", { class: "thumb" + (c.thumb ? "" : " ph"), loading: "lazy", src: c.thumb ? convertFileSrc(c.thumb) : "assets/app-icon.png", alt: "" });
     if (!c.thumb) queueThumb(c, img);

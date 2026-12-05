@@ -79,7 +79,11 @@ bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   return true;
 }
 
-bool VideoCapture::Start(FrameCb cb) {
+bool VideoCapture::Start(FrameCb cb, HWND badgeWindow, std::function<void(int64_t)> onBadge) {
+  badgeWindow_ = badgeWindow;
+  onBadge_ = std::move(onBadge);
+  badgeEdge_ = {};
+  badgeDue_ = badgeSamplePts_ = 0;
   cb_ = std::move(cb);
   vdev_ = dev_.as<ID3D11VideoDevice>();
   vctx_ = ctx_.as<ID3D11VideoContext>();
@@ -194,9 +198,46 @@ void VideoCapture::OnFrame(Direct3D11CaptureFramePool const& pool, winrt::Window
   st.Enable = TRUE;
   st.pInputSurface = it->second.get();
   vctx_->VideoProcessorBlt(vp_.get(), outViews_[i].get(), 0, 1, &st);
+  if (onBadge_) SampleDeadlockBadge(tex.get(), size.Width, size.Height, pts);
   frame.Close();
 
   if (cb_) cb_(nv12_[i].get(), pts);
+}
+
+void VideoCapture::SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, int64_t pts) {
+  if (GetForegroundWindow() != badgeWindow_) { badgeSamplePts_ = 0; return; }
+  if (pts < badgeDue_) return;
+  badgeDue_ = pts + 2'000'000;  // 5 Hz, independent of capture FPS
+  D3D11_TEXTURE2D_DESC source{};
+  frame->GetDesc(&source);
+  if (h < 360 || w < h || w > source.Width || h > source.Height) return;
+  const UINT width = h * 2 / 9, height = h * 17 / 72;
+  if (!badgeReadback_ || badgeFrameHeight_ != h) {
+    badgeReadback_ = nullptr;
+    badgeSamplePts_ = 0;
+    badgeFrameHeight_ = h;
+    D3D11_TEXTURE2D_DESC staging{};
+    staging.Width = width;
+    staging.Height = height;
+    staging.MipLevels = staging.ArraySize = staging.SampleDesc.Count = 1;
+    staging.Format = source.Format;
+    staging.Usage = D3D11_USAGE_STAGING;
+    staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev_->CreateTexture2D(&staging, nullptr, badgeReadback_.put()))) return;
+  }
+  if (badgeSamplePts_) {
+    D3D11_MAPPED_SUBRESOURCE data{};
+    // If the GPU is busy, keep encoding and try this sample on the next tick.
+    const auto hr = ctx_->Map(badgeReadback_.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &data);
+    if (FAILED(hr)) return;
+    const bool visible = DeadlockHud::HasKillBadge(static_cast<const uint8_t*>(data.pData), data.RowPitch, width, height, h);
+    ctx_->Unmap(badgeReadback_.get(), 0);
+    if (badgeEdge_.Update(visible)) onBadge_(badgeSamplePts_);
+  }
+  const UINT left = (w - width) / 2, top = h * 5 / 36;
+  const D3D11_BOX crop{left, top, 0, left + width, top + height, 1};
+  ctx_->CopySubresourceRegion(badgeReadback_.get(), 0, 0, 0, 0, frame, 0, &crop);
+  badgeSamplePts_ = pts;
 }
 
 void VideoCapture::Stop() {
@@ -209,4 +250,6 @@ void VideoCapture::Stop() {
   vp_ = nullptr;
   vpEnum_ = nullptr;
   cb_ = nullptr;
+  onBadge_ = nullptr;
+  badgeReadback_ = nullptr;
 }
