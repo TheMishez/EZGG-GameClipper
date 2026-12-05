@@ -305,8 +305,11 @@ bool Recorder::StartPipeline(HWND window) {
       return false;
     }
   }
-  std::function<void(int64_t)> badge;
-  if (s_.deadlockAutoClip) badge = [this](int64_t pts) { deadlockBadge_.store(pts); };
+  std::function<void(int64_t, int)> badge;
+  if (s_.deadlockAutoClip) badge = [this](int64_t pts, int count) {
+    // Publish the frame timestamp and its badge count in one atomic handoff.
+    deadlockBadge_.store((pts << 3) | count);
+  };
   if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); }, std::move(badge))) {
     error_ = "Capture pipeline failed";
     return false;
@@ -1172,7 +1175,9 @@ void Recorder::EndMatch(bool wait) {
 }
 
 void Recorder::TickDeadlockKills() {
-  auto kill = deadlockBadge_.exchange(0);
+  const auto detection = deadlockBadge_.exchange(0);
+  auto kill = detection >> 3;
+  const int count = int(detection & 7);
   {
     std::lock_guard lk(killMtx_);
     if (ClipPlayerVisible()) { deadlockKills_ = 0; return; }
@@ -1189,14 +1194,15 @@ void Recorder::TickDeadlockKills() {
     deadlockKills_ = 0;
   }
   if (!kill) return;
-  Log("Deadlock kill badge detected; queued auto-clip");
+  Log("Deadlock kill badges detected: %d; queued auto-clip", count);
   {
     std::lock_guard lk(evMtx_);
-    events_.push_back({kill, "kill"});
+    for (int i = 0; i < count; ++i) events_.push_back({kill, "kill"});
     while (events_.size() > 2000) events_.pop_front();
   }
-  if (streamOn_) sig_.Event(kill, "kill");
-  if (deadlockKills_++ == 0) deadlockFirst_ = kill;
+  if (streamOn_) for (int i = 0; i < count; ++i) sig_.Event(kill, "kill");
+  if (deadlockKills_ == 0) deadlockFirst_ = kill;
+  deadlockKills_ += count;
   deadlockSaveAt_ = kill + int64_t(timing.secondsAfterKill) * 10'000'000;
 }
 

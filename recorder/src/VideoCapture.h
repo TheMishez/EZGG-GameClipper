@@ -18,7 +18,7 @@ class VideoCapture {
 
   // window = capture only that game window; nullptr = whole monitor
   bool Init(const VideoSettings& s, HWND window = nullptr);
-  bool Start(FrameCb cb, std::function<void(int64_t)> onBadge = {});
+  bool Start(FrameCb cb, std::function<void(int64_t, int)> onBadge = {});
   void Stop();
 
   ID3D11Device* Device() const { return dev_.get(); }
@@ -38,7 +38,7 @@ class VideoCapture {
   DWORD badgePid_ = 0;
   bool badgeIsDeadlock_ = false;
   bool badgeLogged_ = false;
-  std::function<void(int64_t)> onBadge_;
+  std::function<void(int64_t, int)> onBadge_;
   DeadlockHud::BadgeEdge badgeEdge_;
   com_ptr<ID3D11Texture2D> badgeReadback_;
   int64_t badgeDue_ = 0, badgeSamplePts_ = 0;

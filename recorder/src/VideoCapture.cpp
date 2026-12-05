@@ -81,7 +81,7 @@ bool VideoCapture::Init(const VideoSettings& s, HWND window) {
   return true;
 }
 
-bool VideoCapture::Start(FrameCb cb, std::function<void(int64_t)> onBadge) {
+bool VideoCapture::Start(FrameCb cb, std::function<void(int64_t, int)> onBadge) {
   badgeForeground_ = nullptr;
   badgePid_ = 0;
   badgeIsDeadlock_ = badgeLogged_ = false;
@@ -251,7 +251,7 @@ void VideoCapture::SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, i
   const LONG gameHeight = viewport.bottom - viewport.top;
   const LONG gameWidth = viewport.right - viewport.left;
   if (gameHeight < 360 || gameWidth < gameHeight) { badgeSamplePts_ = 0; return; }
-  const UINT width = gameHeight * 2 / 9, height = gameHeight * 17 / 72;
+  const UINT width = gameHeight * 2 / 5, height = gameHeight * 17 / 72;
   const LONG left = viewport.left + (gameWidth - LONG(width)) / 2;
   const LONG top = viewport.top + gameHeight * 5 / 36;
   D3D11_TEXTURE2D_DESC source{};
@@ -276,14 +276,14 @@ void VideoCapture::SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, i
     // If the GPU is busy, keep encoding and try this sample on the next tick.
     const auto hr = ctx_->Map(badgeReadback_.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &data);
     if (FAILED(hr)) return;
-    const bool visible = DeadlockHud::HasKillBadge(static_cast<const uint8_t*>(data.pData), data.RowPitch, width, height, gameHeight);
+    const int visible = DeadlockHud::CountKillBadges(static_cast<const uint8_t*>(data.pData), data.RowPitch, width, height, gameHeight);
     ctx_->Unmap(badgeReadback_.get(), 0);
     if (!badgeLogged_) {
       Log("Deadlock kill detection sampling %ldx%ld game area (%s capture)", gameWidth, gameHeight,
           captureMonitor_ ? "monitor" : "window");
       badgeLogged_ = true;
     }
-    if (badgeEdge_.Update(visible)) onBadge_(badgeSamplePts_);
+    if (const int added = badgeEdge_.Update(visible)) onBadge_(badgeSamplePts_, added);
   }
   const D3D11_BOX crop{UINT(left), UINT(top), 0, UINT(left) + width, UINT(top) + height, 1};
   ctx_->CopySubresourceRegion(badgeReadback_.get(), 0, 0, 0, 0, frame, 0, &crop);
