@@ -63,6 +63,7 @@ function perfCard() {
 }
 // in-app confirm dialog (instead of the browser's plain popup). Resolves true / false.
 // opts: { title, body, ok, cancel, danger, image, dontAsk: settings key to switch off with "Don't ask again" }
+// host lets a confirmation stay inside an active native dialog.
 function askConfirm(msg, opts = {}) {
   if (typeof msg === "object") { opts = msg; msg = ""; }
   let title = opts.title, body = opts.body;
@@ -94,7 +95,7 @@ function askConfirm(msg, opts = {}) {
         body ? h("p", { class: "muted" }, body) : null,
         opts.dontAsk ? h("label", { class: "cf-dont" }, h("input", { type: "checkbox", onchange: (e) => (dont = e.target.checked) }), h("span", {}, "Don't ask me again")) : null,
         h("div", { class: "cf-btns" }, h("button", { class: "btn ghost", onclick: () => done(false) }, opts.cancel || "Cancel"), okBtn)));
-    document.body.append(bg);
+    (opts.host || document.body).append(bg);
     document.addEventListener("keydown", onKey, true);
     okBtn.focus();
   });

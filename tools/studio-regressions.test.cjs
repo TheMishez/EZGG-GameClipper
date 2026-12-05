@@ -917,3 +917,67 @@ test("reverse replay slows at the visible moment and locked downstream tracks pr
   assert.equal(run("stInsertReplay(st.clips[0], 6, 3, 0.5)"), false);
   assert.equal(run("st.clips.length"), 2);
 });
+
+test("saved layouts use the destination webcam and preserve separate project inputs and caption words", () => {
+  const { run } = loadStudio({ clips: [clip("old-game", 6)] });
+  run(`
+    const legacy = st;
+    S.ui = { showInputs: true, inputsPos: { x: 0.01, y: 0.02, s: 1 } };
+    iovPos = () => S.ui.inputsPos;
+    inputsPlacement = (p = iovPos()) => ({ inputsX: p.x, inputsY: p.y, inputsScale: p.s });
+    stPush = stChanged = stSyncCanvasControls = stAttachWebcams = () => {};
+    st.overlays = [{ id: "old-cam", src: "old-camera.mp4", webcamOf: "old-game",
+      x: 0.7, y: 0.2, w: 0.3, at: 0, dur: 6, layer: 2 }];
+    st.inputsPos = { x: 0.2, y: 0.05, s: 0.85 };
+    st.subStyle.y = 0.62;
+    const saved = stCaptureLayout();
+    st = stMigrate(newStudio());
+    st.clips = [stClipDefaults({ id: "new-game", src: "new-game.mp4", in: 0, out: 4, speed: 1 })];
+    st.overlays = [{ id: "new-cam", kind: "video", src: "new-camera.mp4", webcamOf: "new-game", at: 1, dur: 3, layer: 2 },
+      { id: "logo", kind: "image", src: "logo.png", at: 0, dur: 4, layer: 3 }];
+    st.subs = [{ id: "line", at: 1, dur: 2, words: [{ a: 0, b: 1, w: "New words" }] }];
+    stApplyLayout(saved);
+    const restored = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(restored));
+  `);
+  assert.doesNotMatch(run("JSON.stringify(saved)"), /old-camera|old-game/);
+  assert.equal(run("restored.v"), 13);
+  const spec = run('stBuildSpec("new", "yt1080")');
+  assert.equal(spec.overlays[0].src, "new-camera.mp4");
+  near(spec.overlays[0].x, 0.7);
+  near(spec.overlays[0].at, 1);
+  near(spec.inputsX, 0.2);
+  near(run("S.ui.inputsPos.x"), 0.01);
+  near(run("st.subStyle.y"), 0.62);
+  assert.equal(run("st.subs[0].words[0].w"), "New words");
+  run("stApplyLayout(ST_LAYOUT_PRESETS[2].data)");
+  assert.deepEqual(Array.from(run('stBuildSpec("clean", "yt1080").overlays'), (o) => o.id), ["logo"]);
+  assert.equal(run('stBuildSpec("clean", "yt1080").inputs'), false);
+  assert.equal(run("st.overlays.length"), 2);
+  run("stApplyLayout(ST_LAYOUT_PRESETS[1].data)");
+  assert.equal(run("st.preset"), "shorts");
+  assert.equal(run('stBuildSpec("vertical", st.preset).aspect'), "9:16");
+  assert.equal(run("stVisibleOverlays().length"), 2);
+});
+
+test("a camera attached after layout application inherits that layout and keeps its recorded offset", async () => {
+  const { run } = loadStudio({ clips: [clip("next", 5)] });
+  await run(`
+    clips.push({ path: "next.mp4", webcam: { path: "next-cam.mp4", offset: 0.4 } });
+    stSession = { controller: new fixture.Controller() };
+    stPush = stChanged = stScheduleSave = toast = () => {};
+    probeMedia = async () => ({ dur: 4, w: 1920, h: 1080 });
+    st.layoutWebcam = false;
+    (async () => {
+      await stAttachWebcams();
+      if (st.overlays.length) throw new Error("Clean layout attached a camera");
+      st.layoutWebcam = ST_LAYOUT_PRESETS[1].data.webcam;
+      await stAttachWebcams();
+    })();
+  `);
+  assert.equal(run("st.overlays.length"), 1);
+  assert.equal(run("st.overlays[0].src"), "next-cam.mp4");
+  near(run("st.overlays[0].at"), 0.4);
+  near(run("st.overlays[0].w"), 0.42);
+  near(run("st.overlays[0].y"), 0.16);
+});

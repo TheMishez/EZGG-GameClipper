@@ -1,5 +1,5 @@
 // Studio's editable effect settings and project file format.
-const ST_PROJECT_VERSION = 12;
+const ST_PROJECT_VERSION = 13;
 const ST_FXKEYS = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize", "motionBlur", "zoomBlur", "glitch", "vhs", "colorPop"];
 const ST_FILTER_DEFAULTS = Object.fromEntries(ST_FXKEYS.map((key) => [key, 0]));
 const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
@@ -38,7 +38,8 @@ function stTakeEffectParameters(item, keys) {
 function stWriteProject(project) {
   const snapshot = JSON.parse(JSON.stringify(project));
   const animated = [...snapshot.clips, ...(snapshot.overlays ?? []), ...(snapshot.fxr ?? []), ...(snapshot.titles ?? [])];
-  if (animated.some((item) => Array.isArray(item.kfEase)) ||
+  if (snapshot.layoutWebcam !== undefined || snapshot.inputsPos || snapshot.showInputs !== undefined) snapshot.v = 13;
+  else if (animated.some((item) => Array.isArray(item.kfEase)) ||
       snapshot.clips.some((clip) => clip.opacity < 1 || clip.kf?.opacity?.length)) snapshot.v = 12;
   else if (snapshot.masterLimiter) snapshot.v = 11;
   else if (snapshot.fxr?.some((region) => !region.censor && !region.viz && ST_FXKEYS.some((key) => region.kf?.[key]?.length))) snapshot.v = 10;

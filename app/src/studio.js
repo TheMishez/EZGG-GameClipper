@@ -219,6 +219,7 @@ function stUndo(redo = false) {
   stUi.drag = null;
   stUpdateHistoryButtons();
   stChanged(true);
+  stSyncCanvasControls();
 }
 function stScheduleSave() {
   clearTimeout(stUi.saveT);
@@ -229,6 +230,7 @@ function stChanged(full = false) {
   stUpdateHistoryButtons();
   stStop();
   stSyncWebcams();
+  stSyncInputs();
   stScheduleSave();
   if (full) { stRenderInspector(); stRenderBin(); }
   stDrawTimeline();
@@ -346,6 +348,7 @@ function renderStudio(view) {
     h("div", { class: "st-top" },
       h("input", { class: "title-input", id: "stName", "aria-label": "Project name", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
       h("button", { class: "btn ghost small", onclick: stProjectsMenu }, "📁 Projects"),
+      h("button", { class: "btn ghost small", onclick: stLayoutsDialog }, "Layouts"),
       h("button", { class: "btn ghost small", title: "More: templates, keyboard shortcuts", onclick: (e) => stMoreMenu(e.currentTarget, [
         ["🧩", "Templates", "Reuse an intro, outro, text, logos or a look", stTemplatesDialog],
         ["⌨", "Keyboard shortcuts", "Press ? any time", stShortcuts],
@@ -425,10 +428,23 @@ function renderStudio(view) {
   if (document.hidden) { stSuspend(); return; }
   stAttachWebcams();
   for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); }, { signal: controller.signal });
-  const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
-  stUi.ov = ov;
-  $("#stInputsBtn").append(inputsToggle(ov));
-  ov.setVisible(S.ui?.showInputs !== false);
+  stUi.ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0, {
+    read: () => st.inputsPos ?? iovPos(),
+    begin: stPush,
+    preview: (p) => { st.inputsPos = p; },
+    save: (p) => {
+      if (stSession !== session) return;
+      st.inputsPos = p;
+      stUi.revision++;
+      stScheduleSave();
+    },
+  });
+  $("#stInputsBtn").append(h("button", { class: "btn ghost small", title: "Show keys and mouse in preview and exports",
+    onclick: () => {
+      stSetInputs(!stInputsVisible());
+      if (stInputsVisible() && !stUi.ov.hasData()) toast("This clip has no recorded input data.");
+    } }, "⌨ Inputs"));
+  stSyncInputs();
   stRenderBin();
   stRenderInspector();
   stDrawTimeline();
@@ -436,7 +452,36 @@ function renderStudio(view) {
   for (const c of st.clips) { c.ramp ??= []; c.tr ??= null; }
   stLayout();
   stSeek(Math.min(stUi.t, stTotal()));
-  if (!clips.length) loadClips().then(() => { if (stSession === session) stRenderBin(); });
+  if (!clips.length) loadClips().then(() => {
+    if (stSession === session) { stRenderBin(); stAttachWebcams(); }
+  });
+}
+const stInputsVisible = () => st.showInputs ?? (S.ui?.showInputs !== false);
+function stSyncInputs() {
+  if (!stUi.ov) return;
+  const on = stInputsVisible();
+  stUi.ov.setVisible(on);
+  const button = $("#stInputsBtn button");
+  button?.classList.toggle("on", on);
+  button?.setAttribute("aria-pressed", String(on));
+  for (const check of $$(".st-inputs-check")) check.checked = on;
+}
+function stSetInputs(on) {
+  stPush();
+  st.showInputs = on;
+  stChanged();
+}
+function stInputsCheck(label, note) {
+  return h("label", { class: "ed-check" },
+    h("input", { type: "checkbox", class: "st-inputs-check", checked: stInputsVisible(), onchange: (e) => stSetInputs(e.target.checked) }),
+    h("span", {}, label, note ? h("small", {}, note) : null));
+}
+function stSyncCanvasControls() {
+  const fill = $("#stFill");
+  if (!fill) return;
+  fill.value = st.fill;
+  stMark();
+  stLayout();
 }
 function stMark() { $$("#stCanvas button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.canvas)); }
 window.addEventListener("resize", () => { if (stSession) { stLayout(); stDrawTimeline(); } });
@@ -596,16 +641,16 @@ function stSyncWebcams() {
 }
 async function stAttachWebcams() {
   const session = stSession;
-  if (!session || !st || typeof clips === "undefined") return;
+  if (!session || !st || st.layoutWebcam === false || typeof clips === "undefined") return;
   const project = st;
   let added = 0;
   for (const c of [...project.clips]) {
-    if (project !== st || stSession !== session) return; // the user opened another project while media was being probed
+    if (project !== st || stSession !== session || project.layoutWebcam === false) return; // the user opened another project while media was being probed
     if (c.camDone || project.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
     const cam = clips.find((x) => x.path === c.src)?.webcam;
     if (!cam?.path) continue;
     const info = await probeMedia(cam.path, "video", session.controller.signal).catch(() => null);
-    if (project !== st || stSession !== session) return;
+    if (project !== st || stSession !== session || project.layoutWebcam === false) return;
     const i = project.clips.indexOf(c);
     if (!info?.dur) {
       if (i >= 0) { c.camDone = true; stUi.revision++; stScheduleSave(); }
@@ -618,12 +663,14 @@ async function stAttachWebcams() {
     if (b - a < 0.3) continue;
     const at = cStart(i) + (a - c.in);
     const freeLayers = [2, 3].filter((n) => !project.trackLocks?.["ov:" + n]);
-    if (!freeLayers.length) { c.camDone = true; continue; }
+    if (!freeLayers.length) { delete c.camDone; continue; }
     const layer = freeLayers.find((n) => !project.overlays.some((o) => o.layer === n && o.at < at + (b - a) && o.at + o.dur > at)) || freeLayers[0];
     if (!added) stPush();
-    project.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
+    const overlay = { id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
-      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
+      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off };
+    stApplyWebcamStyle(overlay, project.layoutWebcam);
+    project.overlays.push(overlay);
     added++;
     stUi.revision++;
     stScheduleSave();
@@ -913,7 +960,7 @@ function stRenderInspectorInner() {
         h("span", {}, "Music fades with the video", h("small", {}, "Off = music keeps playing through the fade."))),
       h("p", { class: "muted small" }, "The whole video fades from and to black, sound included.")),
     panel("Options",
-      inputsCheck("Show my inputs in the export", "Keys, mouse and spray trail, same as the ⌨ Inputs button on the preview.")),
+      stInputsCheck("Show my inputs in the export", "Keys, mouse and spray trail, same as the ⌨ Inputs button on the preview.")),
       panel("Export", h("p", { class: "muted small" }, (ST_PRESETS[st.preset] || ST_PRESETS.yt1080).label), h("button", { class: "btn", style: "width:100%", onclick: stExportDialog }, "⬆ Export video")));
     return;
   }
@@ -2542,6 +2589,10 @@ function stDrawTimeline() {
   for (const layer of [3, 2]) {
     const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer).map((o) => {
       const b = block("ov", o, o.at, o.dur, h("div", { class: "st-bbody" }, h("span", {}, (o.kind === "image" ? "🖼 " : "⧉ ") + o.name), h("small", {}, `${Math.round(o.w * 100)}%${o.kind === "video" && !o.mute ? " · 🔊" : ""}`)));
+      if (o.webcamOf && st.layoutWebcam === false) {
+        b.classList.add("st-layout-hidden");
+        b.title = "Webcam hidden by the current layout";
+      }
       if (o.kind === "image") b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.5),rgba(20,20,24,.5)),url("${convertFileSrc(o.src)}")`;
       else { const th = stUi.thumbs.get(o.src); if (th) b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.55),rgba(20,20,24,.55)),url("${th}")`; else stThumb(o.src); }
       return b;
@@ -3971,6 +4022,131 @@ function stApplyTemplate(t) {
   stChanged(true);
   if (t.shape) stLayout();
 }
+const ST_WEBCAM_LAYOUT = { x: 0.83, y: 0.79, w: 0.26, opacity: 1, radius: 0.08, borderW: 0.012, border: "#ffffff" };
+const ST_LAYOUT_PRESETS = [
+  { name: "Gameplay + Facecam", hint: "16:9 · corner webcam · inputs", data: {
+    canvas: "16:9", fill: "crop", preset: "yt1080", webcam: ST_WEBCAM_LAYOUT, showInputs: true,
+    inputsPos: { x: 0.02, y: 0.035, s: 0.9 }, subStyle: { x: 0.5, y: 0.8, size: 6 } } },
+  { name: "Vertical Shorts", hint: "9:16 · upper webcam · centered captions", data: {
+    canvas: "9:16", fill: "crop", preset: "shorts", webcam: { ...ST_WEBCAM_LAYOUT, x: 0.75, y: 0.16, w: 0.42 }, showInputs: false,
+    inputsPos: { x: 0.03, y: 0.05, s: 0.85 }, subStyle: { x: 0.5, y: 0.69, size: 6, bold: true } } },
+  { name: "Clean Gameplay", hint: "16:9 · webcam and inputs hidden", data: {
+    canvas: "16:9", fill: "crop", preset: "yt1080", webcam: false, showInputs: false,
+    inputsPos: { x: 0.02, y: 0.035, s: 1 }, subStyle: { x: 0.5, y: 0.86, size: 5 } } },
+];
+const stVisibleOverlays = () => st.layoutWebcam === false ? st.overlays.filter((o) => !o.webcamOf) : st.overlays;
+function stApplyWebcamStyle(overlay, style) {
+  if (!style) return;
+  for (const key of Object.keys(ST_WEBCAM_LAYOUT)) {
+    if (!Object.hasOwn(style, key)) continue;
+    overlay[key] = style[key];
+    if (overlay.kf) delete overlay.kf[key];
+  }
+}
+function stCaptureLayout() {
+  const visible = st.overlays.filter((o) => o.webcamOf);
+  const camera = visible.find((o) => stUi.t >= o.at && stUi.t < o.at + o.dur) || visible[0];
+  const style = { ...ST_WEBCAM_LAYOUT, ...(st.layoutWebcam || {}) };
+  if (camera) for (const key of Object.keys(style)) {
+    if (camera[key] != null) style[key] = kfAt(camera, key, stUi.t - camera.at);
+  }
+  return {
+    v: 1, kind: "layout", canvas: st.canvas, fill: st.fill, preset: st.preset,
+    ...(st.fill === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
+    webcam: st.layoutWebcam === false ? false : style,
+    showInputs: stInputsVisible(), inputsPos: { ...(st.inputsPos ?? iovPos()) },
+    subStyle: structuredClone(st.subStyle),
+  };
+}
+function stApplyLayout(data) {
+  if (!Object.hasOwn(ST_CANVAS, data.canvas) || !["crop", "fit", "blur", "split", "camtop"].includes(data.fill)) {
+    return toast("This layout uses an unsupported canvas or fill mode.");
+  }
+  stPush();
+  st.canvas = data.canvas;
+  st.fill = data.fill;
+  if (data.fill === "camtop") st.camBand = data.camBand ?? 0.32;
+  st.preset = Object.hasOwn(ST_PRESETS, data.preset) ? data.preset : "custom";
+  st.layoutWebcam = data.webcam === false ? false : { ...ST_WEBCAM_LAYOUT, ...data.webcam };
+  for (const camera of st.overlays) {
+    if (camera.webcamOf && !stIsLocked("ov", camera)) stApplyWebcamStyle(camera, st.layoutWebcam);
+  }
+  st.showInputs = data.showInputs !== false;
+  st.inputsPos = { ...data.inputsPos };
+  st.subStyle = { ...ST_SUBSTYLE0, ...data.subStyle };
+  stUi.sel = null;
+  stUi.multi = [];
+  stChanged(true);
+  stSyncCanvasControls();
+  if (st.layoutWebcam !== false) stAttachWebcams();
+  return true;
+}
+async function stLayoutsDialog() {
+  stStop();
+  const project = st, previousFocus = document.activeElement;
+  let records;
+  try { records = (await invoke("template_list")) || []; }
+  catch (error) { return toast("Couldn't load layouts: " + error); }
+  if (st !== project || !stSession) return;
+  const dlg = h("dialog", { class: "st-modal st-layout-dialog", "aria-labelledby": "stLayoutsHeading" });
+  const saved = h("div", { class: "tpl-list" });
+  const nameIn = h("input", { type: "text", class: "tpl-name", "aria-label": "Layout name", maxlength: 60, placeholder: "Layout name" });
+  let saving = false;
+  const saveButton = h("button", { class: "btn", onclick: async () => {
+    if (saving || st !== project) return;
+    const name = nameIn.value.replace(/[\\/:*?"<>|]/g, "_").trim();
+    if (!name) { nameIn.focus(); return; }
+    if (ST_LAYOUT_PRESETS.some((item) => item.name.toLowerCase() === name.toLowerCase()))
+      return toast("Choose a name different from the built-in layouts.");
+    const existing = records.find((item) => item.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      if (existing.data?.kind !== "layout") return toast("A project template already uses that name.");
+      if (!(await askConfirm(`Replace the layout "${existing.name}"?`, { host: dlg })) || st !== project || !dlg.open) return;
+    }
+    const fileName = existing?.name ?? name;
+    const data = stCaptureLayout();
+    saving = saveButton.disabled = true;
+    try { await invoke("template_save", { name: fileName, template: data }); }
+    catch (error) { return toast("Couldn't save layout: " + error); }
+    finally { saving = saveButton.disabled = false; }
+    records = [{ name: fileName, data }, ...records.filter((item) => item !== existing)];
+    nameIn.value = "";
+    render();
+    toast(`Saved "${fileName}"`);
+  } }, "Save current layout");
+  const row = ({ name, data, hint }, removable = false) => h("div", { class: "tpl-row" },
+    h("div", { class: "tpl-info" }, h("b", {}, name), h("span", { class: "muted small" }, hint || data.canvas)),
+    h("button", { class: "btn small", "aria-label": `Apply ${name}`, onclick: () => {
+      if (st !== project) return dlg.close();
+      if (!stApplyLayout(data)) return;
+      dlg.close();
+      toast(`Applied "${name}"`);
+    } }, "Apply"),
+    removable ? h("button", { class: "btn ghost small", "aria-label": `Delete ${name}`, onclick: async () => {
+      if (!(await askConfirm(`Delete the layout "${name}"?`, { host: dlg }))) return;
+      try { await invoke("template_delete", { name }); }
+      catch (error) { return toast("Couldn't delete layout: " + error); }
+      records = records.filter((item) => item.name !== name);
+      render();
+    } }, "Delete") : null);
+  function render() {
+    const stored = records.filter((item) => item.data?.kind === "layout");
+    saved.replaceChildren(...(stored.length ? stored.map((item) => row(item, true)) : [
+      h("p", { class: "muted small" }, "Save your current layout to reuse it on another project."),
+    ]));
+  }
+  dlg.append(h("h2", { id: "stLayoutsHeading" }, "Layouts"),
+    h("p", { class: "muted small" }, "Reuse webcam placement, caption style and input overlay settings."),
+    h("div", { class: "tpl-list" }, ...ST_LAYOUT_PRESETS.map((item) => row(item))),
+    h("h3", {}, "Saved layouts"), saved,
+    h("div", { class: "st-row" }, nameIn, saveButton),
+    h("div", { class: "st-row end" }, h("button", { class: "btn ghost small", onclick: () => dlg.close() }, "Close")));
+  render();
+  dlg.addEventListener("close", () => { dlg.remove(); if (previousFocus?.isConnected) previousFocus.focus(); }, { once: true });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 async function stTemplatesDialog() {
   let list = [];
   try { list = (await invoke("template_list")) || []; } catch {}
@@ -3983,7 +4159,8 @@ async function stTemplatesDialog() {
   const short = { intro: "Intro", outro: "Outro" };
   const summary = (d) => (d.parts || []).map((k) => short[k] || ST_TPL_PARTS.find((p) => p[0] === k)?.[1]).filter(Boolean).join(" · ");
   const drawList = () => {
-    listBox.replaceChildren(...(list.length ? list.map((tp) => h("div", { class: "tpl-row" },
+    const templates = list.filter((item) => item.data?.kind !== "layout");
+    listBox.replaceChildren(...(templates.length ? templates.map((tp) => h("div", { class: "tpl-row" },
       h("div", { class: "tpl-info" }, h("b", {}, tp.name), h("span", { class: "muted small" }, summary(tp.data))),
       h("button", { class: "btn small", onclick: () => { stApplyTemplate(tp.data); close(); toast(`"${tp.name}" added to this video`, 2500); } }, "Use"),
       h("button", { class: "btn ghost small", title: "Delete template", onclick: async () => {
@@ -3993,8 +4170,10 @@ async function stTemplatesDialog() {
       } }, "🗑"))) : [h("p", { class: "muted small" }, "No templates yet. Make one from a video you like below, then use it on any other video.")]));
   };
   const save = async () => {
-    const name = nameIn.value.trim();
+    const name = nameIn.value.replace(/[\\/:*?"<>|]/g, "_").trim();
     if (!name) { nameIn.focus(); return toast("Give the template a name first"); }
+    if (list.some((x) => x.data?.kind === "layout" && x.name.toLowerCase() === name.toLowerCase()))
+      return toast("A layout already uses that name.");
     if (list.some((x) => x.name.toLowerCase() === name.toLowerCase()) && !(await askConfirm(`Replace the template "${name}"?`))) return;
     const data = stMakeTemplate(Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, v && !!has(k)])));
     try { await invoke("template_save", { name, template: data }); }
@@ -4195,14 +4374,14 @@ function stBuildSpec(fileName, presetKey, range = null) {
     }),
     fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && !r.bypassed && r.at < total)
       .map((r) => stExportFxRegion(r, total, kfOut(r))),
-    overlays: st.overlays.filter((o) => o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
+    overlays: stVisibleOverlays().filter((o) => o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
       ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
     titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
-    inputs: S.ui?.showInputs !== false, exact: true, ...inputsPlacement(), render: get("export.render") || "auto",
+    inputs: stInputsVisible(), exact: true, ...inputsPlacement(st.inputsPos), render: get("export.render") || "auto",
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
 }
@@ -4354,7 +4533,7 @@ function stExportDialog(rangeOnly = false) {
     const suffix = { shorts: "_shorts", tiktok: "_tiktok", reels: "_reels", x: "_x", discord10: "_discord", discord50: "_discord", yt1440: "_1440p", yt4k: "_4k" }[st.preset] || "";
     nameIn = h("input", { type: "text", value: st.name + (range ? "_range" : "") + suffix, style: "flex:1" });
     body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
-      inputsCheck("Show my inputs (keys + mouse)"),
+      stInputsCheck("Show my inputs (keys + mouse)"),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Draw effects with"),
         h("div", { class: "seg" }, [["auto", "Auto"], ["gpu", "GPU"], ["cpu", "CPU"]].map(([v, l]) => h("button", { class: (get("export.render") || "auto") === v ? "on" : "",
           title: v === "auto" ? "Graphics card, falls back to the CPU if needed" : v === "gpu" ? "Graphics card: fastest for heavy effects" : "All CPU cores",
@@ -4846,9 +5025,9 @@ function stSyncOverlays(t, gf) {
   const host = $("#stOvs");
   if (!host) return;
   const SW = $("#stStage").clientWidth, SH = $("#stStage").clientHeight;
-  const ids = new Set(st.overlays.map((o) => o.id));
+  const overlays = stVisibleOverlays(), ids = new Set(overlays.map((o) => o.id));
   for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { stReleaseMedia(el.querySelector("video")); el.remove(); stUi.ovEls.delete(id); }
-  for (const o of st.overlays) {
+  for (const o of overlays) {
     let el = stUi.ovEls.get(o.id);
     if (!el || el.dataset.src !== o.src) {
       stReleaseMedia(el?.querySelector("video"));
