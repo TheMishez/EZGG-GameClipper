@@ -17,6 +17,7 @@ const ST_PRESETS = {
   custom: { group: "Other", label: "Custom", note: "Pick resolution, frame rate and bitrate yourself." },
 };
 const ST_CANVAS = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1 };
+const ST_TRACKED_CALLOUT = { text: "▼ Player", style: "box", pos: "custom", size: 4, color: "#fcc800" };
 const ST_TITLES = [
   { label: "Title", text: "MY TITLE", pos: "center", size: 10, style: "outline", color: "#ffffff", animIn: "pop", animOut: "fade" },
   { label: "Caption", text: "Caption text", pos: "bottom", size: 6, style: "box", color: "#ffffff", animIn: "fade", animOut: "fade" },
@@ -535,7 +536,11 @@ function stRenderBin() {
     if (used.length) list.append(h("h4", {}, "In this project"));
     for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", {}, "♪ " + m.name), h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t) }, "+")));
   } else {
-    list.append(stSubPanel());
+    list.append(stSubPanel(),
+      h("button", { class: "btn small", onclick: () => {
+        if (!st.clips.length) return toast("Add a gameplay clip first.");
+        stAddTitle(ST_TRACKED_CALLOUT, true);
+      } }, "Tracked callout"));
     list.append(h("p", { class: "muted small" }, "Adds text at the playhead (the end card goes at the end). Edit it on the right, or drag it around in the preview."));
     for (const p of ST_TITLES) {
       const sty = p.style === "box" ? `background:${p.boxColor || "#000"}${p.boxColor ? "" : "99"};padding:2px 8px;color:${p.boxColor ? "#000" : p.color}` :
@@ -672,13 +677,14 @@ function stAutoKillfeed() {
   stChanged(true);
   toast(`Added ${n} kill-feed line(s). Click one to change the names.`, 3000);
 }
-function stAddTitle(p) {
+function stAddTitle(p, track = false) {
   if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding titles.");
-  stPush();
   const dur = p.dur || 3, total = stTotal();
   const t = { id: uid(), text: p.text, at: p.atEnd && total > dur ? total - dur : stUi.t, dur, pos: p.pos, size: p.size, color: p.color, style: p.style,
     font: p.font || "Segoe UI", bold: p.bold ?? true, x: p.x ?? 0.5, y: p.y ?? 0.5, outline: "#000000", outlineW: 1, boxColor: p.boxColor || "#000000", boxAlpha: p.boxAlpha ?? 0.6,
     animIn: p.animIn || "none", animOut: p.animOut || "none" };
+  if (track) return stPickTrackBox("title", t, 1, true);
+  stPush();
   st.titles.push(t);
   stUi.sel = { kind: "title", id: t.id };
   stChanged(true);
@@ -1066,6 +1072,10 @@ function stRenderInspectorInner() {
           h("span", { class: "muted small" }, "Out"), sel(ST_ANIM_OUT, t.animOut, (v) => (t.animOut = v))),
         h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(t.at)), h("span", {}, "Length"), h("b", {}, fmtT(t.dur))),
         h("p", { class: "muted small" }, "Drag the text block on the timeline to move it; drag its edges to change how long it shows.")),
+      t.style !== "killfeed" && t.style !== "card" ? panel("Motion tracking",
+        h("p", { class: "muted small" }, "Draw a box around the subject. To correct the path, move to a later frame and track again."),
+        h("button", { class: "btn small", onclick: () => stPickTrackBox("title", t) }, "Track object"),
+        kfHas(t, "x") && kfHas(t, "y") ? h("button", { class: "btn ghost small", onclick: () => stPickTrackBox("title", t, -1) }, "Track backward") : null) : null,
       t.style !== "killfeed" && t.style !== "card" ? stKfPanel("title", t) : null);
   } else {
     const m = it;
@@ -1848,18 +1858,13 @@ const stWaitFrame = (v, signal) => new Promise((resolve) => {
     v.addEventListener("seeked", ready, { once: true });
   }
 });
-function stGrab(cv, k) {
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+function stGrab(cv, k, slot, SW, SH) {
   const W = Math.max(8, Math.round(SW * k)), H = Math.max(8, Math.round(SH * k));
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
   const g = cv.getContext("2d", { willReadFrequently: true });
   g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
-  for (const sl of stSlots()) {
-    const m = sl.v._map;
-    if (sl.box.classList.contains("hidden") || !m || sl.v.readyState < 2) continue;
-    g.drawImage(sl.v, m.cx, m.cy, m.cw, m.ch, m.dx * k, m.dy * k, m.dw * k, m.dh * k);
-    break;
-  }
+  const m = slot.v._map;
+  g.drawImage(slot.v, m.cx, m.cy, m.cw, m.ch, m.dx * k, m.dy * k, m.dw * k, m.dh * k);
   return stLumaFrame(g, W, H);
 }
 function stLumaFrame(g, W, H) {
@@ -2039,81 +2044,185 @@ function stFollowReframe(clip) {
   }
 }
 
-async function stTrack(r, dir = 1) {
-  const session = stSession;
-  if (!session || stUi.tracking) return;
-  const { signal } = session.controller;
+// Work within the one gameplay shot visible at the playhead. A transition
+// contains two different images, so the tracker ends at its boundary.
+function stTrackingWindow(item, t, layout, dir) {
+  const inside = layout.start.findIndex((start, i) =>
+    t >= start + (layout.tr[i - 1] || 0) && t < start + layout.dur[i] - layout.tr[i]);
+  if (inside < 0) return null;
+  const start = Math.max(item.at, layout.start[inside] + (layout.tr[inside - 1] || 0));
+  const end = Math.min(item.at + item.dur, layout.start[inside] + layout.dur[inside] - layout.tr[inside]) - 0.001;
+  if (t < start || t > end || Math.abs((dir > 0 ? end : start) - t) < 0.1) return null;
+  return { slotIndex: inside % 2, stopAt: dir > 0 ? end : start };
+}
+function stCanTrack(kind, item) {
+  if (!stSession || stUi.tracking) return false;
+  if (st.trackLocks?.[kind === "title" ? "title" : "fxr:" + (item.layer || 1)]) {
+    toast("Unlock the track before changing its motion.");
+    return false;
+  }
+  return true;
+}
+function stPickTrackBox(kind, item, dir = 1, addTitle = false) {
+  if (!stCanTrack(kind, item)) return;
+  const t = stUi.t;
+  if (!stTrackingWindow(item, t, stTimes(), dir)) return toast("Place the playhead inside this item, away from cuts and transitions.");
   stStop();
-  const t0 = clamp(stUi.t, r.at, r.at + r.dur - 0.05), tEnd = dir > 0 ? r.at + r.dur : r.at;
-  if (Math.abs(tEnd - t0) < 0.1) return toast(dir > 0 ? "Move the playhead before the end of the box first." : "Move the playhead after the start of the box first.");
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
-  const lt0 = t0 - r.at, bw = kfAt(r, "w", lt0), bh = kfAt(r, "h", lt0);
-  // work on a small copy: the box ends up ~36px across, the frame at most 480px wide
-  const k = Math.min(480 / SW, 36 / Math.max(8, Math.min(bw * SW, bh * SH)), 1);
-  const cv = document.createElement("canvas");
-  const step = 1 / 15, n = Math.ceil(Math.abs(tEnd - t0) / step);
+  const session = stSession, stage = $("#stStage"), project = st, revision = stUi.revision;
+  const controller = new AbortController(), { signal } = controller;
+  const cancel = () => controller.abort();
+  const box = h("div", { class: "st-track-selection" });
+  const picker = h("div", { class: "st-track-picker", tabindex: 0, "aria-label": "Draw a box over the subject" }, box);
+  const bar = h("div", { class: "st-trackbar" }, "Drag a box around the subject",
+    h("button", { class: "btn ghost small", onclick: cancel }, "Cancel"));
+  let anchor = null;
+  const point = (e) => {
+    const r = picker.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
+  };
+  const rect = (e) => {
+    const [x, y] = point(e);
+    return { x: Math.min(x, anchor.x), y: Math.min(y, anchor.y), w: Math.abs(x - anchor.x), h: Math.abs(y - anchor.y) };
+  };
+  picker.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || anchor) return;
+    const [x, y] = point(e);
+    anchor = { x, y, id: e.pointerId };
+    picker.setPointerCapture(e.pointerId);
+  }, { signal });
+  picker.addEventListener("pointermove", (e) => {
+    if (anchor?.id !== e.pointerId) return;
+    const b = rect(e);
+    Object.assign(box.style, { left: b.x * 100 + "%", top: b.y * 100 + "%", width: b.w * 100 + "%", height: b.h * 100 + "%" });
+  }, { signal });
+  picker.addEventListener("pointerup", (e) => {
+    if (anchor?.id !== e.pointerId) return;
+    const b = rect(e);
+    anchor = null;
+    box.style.cssText = "";
+    if (b.w * picker.clientWidth < 8 || b.h * picker.clientHeight < 8) return;
+    cancel();
+    if (st === project && stUi.revision === revision && stUi.t === t) stTrack(item, dir, kind, b, addTitle);
+  }, { signal });
+  picker.addEventListener("lostpointercapture", () => { anchor = null; box.style.cssText = ""; }, { signal });
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    cancel();
+  }, { signal, capture: true });
+  session.controller.signal.addEventListener("abort", cancel, { once: true });
+  signal.addEventListener("abort", () => {
+    session.controller.signal.removeEventListener("abort", cancel);
+    picker.remove(); bar.remove();
+    if (stSession === session) stUi.tracking = null;
+  }, { once: true });
   stUi.tracking = { stop: false };
-  const bar = h("div", { class: "st-trackbar" }, h("span", {}, "Following… 0%"), h("button", { class: "btn ghost small", onclick: () => (stUi.tracking.stop = true) }, "Stop"));
+  stage.append(picker, bar);
+  picker.focus();
+}
+function stWriteTrackedPath(item, kind, points, seed) {
+  const ordered = [...points].sort((a, b) => a[0] - b[0]);
+  const lo = ordered[0][0], hi = ordered.at(-1)[0];
+  item.kf ??= {};
+  for (const [prop, col] of [["x", 1], ["y", 2]]) {
+    const before = (item.kf[prop] || []).filter(([t]) => t < lo);
+    const after = (item.kf[prop] || []).filter(([t]) => t > hi);
+    const path = kfThin(ordered.map((p) => [p[0], p[col]]), 0.002);
+    item.kf[prop] = [...before, ...path, ...after];
+  }
+  if (kind === "title") item.pos = "custom";
+  else if (seed) {
+    kfPut(item, "w", points[0][0], seed.w);
+    kfPut(item, "h", points[0][0], seed.h);
+  }
+  item.kfEase = "linear";
+}
+async function stTrack(item, dir = 1, kind = "fxr", seed = null, addTitle = false) {
+  if (!stCanTrack(kind, item)) return;
+  const session = stSession, { signal } = session.controller, project = st, revision = stUi.revision;
+  const t0 = stUi.t, window = stTrackingWindow(item, t0, stTimes(), dir);
+  if (!window) return toast("Place the playhead inside this item, away from cuts and transitions.");
+  const { slotIndex, stopAt } = window;
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  if (!SW || !SH) return;
+  const lt0 = t0 - item.at;
+  const { x, y, w, h: height } = seed || Object.fromEntries(["x", "y", "w", "h"].map((prop) => [prop, kfAt(item, prop, lt0)]));
+  const k = Math.min(480 / Math.max(SW, SH), 36 / Math.max(8, Math.min(w * SW, height * SH)), 1);
+  const cv = document.createElement("canvas"), slot = stSlots()[slotIndex];
+  const step = 1 / 15, n = Math.min(900, Math.ceil(Math.abs(stopAt - t0) / step));
+  const job = { stop: false };
+  stUi.tracking = job;
+  stStop();
+  const bar = h("div", { class: "st-trackbar" }, h("span", { "aria-live": "polite" }, "Tracking…"),
+    h("button", { class: "btn ghost small", onclick: () => { job.stop = true; } }, "Stop"));
   stage.append(bar);
-  stPush();
-  const pts = [];
+  const sample = async (t) => {
+    stSeek(t);
+    if (!(await stWaitFrame(slot.v, signal)) || st !== project || stUi.revision !== revision ||
+        stage.clientWidth !== SW || stage.clientHeight !== SH || stUi.t !== t) return null;
+    if (slot.v.seeking || slot.v.readyState < 2 || !slot.v._map) return null;
+    return stGrab(cv, k, slot, SW, SH);
+  };
   try {
-    stSeek(t0);
-    for (const sl of stSlots()) { if (!sl.box.classList.contains("hidden") && !(await stWaitFrame(sl.v, signal))) return; }
-    let f;
-    try { f = stGrab(cv, k); }
-    catch { toast("Following can't read the video on this PC. You can still add keyframes by hand.", 6000); return; }
-    // track a patch a bit bigger than the box, so a tight box over a flat shape still has edges to follow
-    const padX = Math.round(bw * SW * k * 0.3) + 2, padY = Math.round(bh * SH * k * 0.3) + 2;
-    const tw = Math.max(6, Math.round(bw * SW * k)) + padX * 2, th = Math.max(6, Math.round(bh * SH * k)) + padY * 2;
-    let px = Math.round(kfAt(r, "x", lt0) * SW * k) - padX, py = Math.round(kfAt(r, "y", lt0) * SH * k) - padY;
-    let tpl = stCutPatch(f, px, py, tw, th);
-    // the box itself counts fully, the padding around it only a little (background changes under it)
-    const wt = new Float32Array(tw * th);
-    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) wt[y * tw + x] = x >= padX && x < tw - padX && y >= padY && y < th - padY ? 1 : 0.25;
-    const first = tpl.slice(), rad = Math.max(6, Math.round(Math.max(tw, th) * 0.6));
-    let fx = px, fy = py;  // sub-pixel smoothed position
-    let vx = 0, vy = 0, errAvg = -1;  // motion per step, typical match error
-    pts.push([lt0, kfAt(r, "x", lt0), kfAt(r, "y", lt0)]);
-    for (let i = 1; i <= n && !stUi.tracking.stop; i++) {
-      const t = dir > 0 ? Math.min(tEnd - 0.001, t0 + i * step) : Math.max(tEnd, t0 - i * step);
-      stSeek(t);
-      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden") && !(await stWaitFrame(sl.v, signal))) return;
-      f = stGrab(cv, k);
-      const gx = Math.round(px + vx), gy = Math.round(py + vy);  // where it should be if it keeps moving the same way
-      const m = stMatch(f, tpl, tw, th, gx, gy, rad, wt);
-      const lost = errAvg > 0 && m.err > errAvg * 2.5 + 4;  // hidden for a moment / bad match: keep gliding
-      if (lost) { px = gx; py = gy; vx *= 0.9; vy *= 0.9; }
-      else {
-        vx = vx * 0.5 + (m.x - px) * 0.5; vy = vy * 0.5 + (m.y - py) * 0.5;
-        px = m.x; py = m.y;
-        errAvg = errAvg < 0 ? m.err : errAvg * 0.85 + m.err * 0.15;
+    const firstFrame = await sample(t0);
+    if (!firstFrame || job.stop) return;
+    const padX = Math.round(w * SW * k * 0.3) + 2, padY = Math.round(height * SH * k * 0.3) + 2;
+    const tw = Math.max(6, Math.round(w * SW * k)) + padX * 2, th = Math.max(6, Math.round(height * SH * k)) + padY * 2;
+    let px = Math.round(x * SW * k) - padX, py = Math.round(y * SH * k) - padY;
+    const template = stCutPatch(firstFrame, px, py, tw, th), first = template.slice();
+    let sum = 0, squares = 0;
+    for (const value of template) { sum += value; squares += value * value; }
+    if (squares / template.length - (sum / template.length) ** 2 < 16)
+      return toast("Choose a subject with clearer edges or more contrast.");
+    const weights = new Float32Array(tw * th);
+    for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++)
+      weights[j * tw + i] = i >= padX && i < tw - padX && j >= padY && j < th - padY ? 1 : 0.25;
+    const record = (t, left, top) => kind === "title"
+      ? [t - item.at, clamp(left + w / 2, 0, 1), clamp(top - 0.035, 0.025, 0.975)]
+      : [t - item.at, clamp(left, 0, 1 - w), clamp(top, 0, 1 - height)];
+    const pts = [record(t0, x, y)], rad = Math.min(28, Math.max(6, Math.round(Math.max(tw, th) * 0.5)));
+    let vx = 0, vy = 0, errAvg = -1, missed = 0;
+    for (let i = 1; i <= n && !job.stop; i++) {
+      const t = dir > 0 ? Math.min(stopAt, t0 + i * step) : Math.max(stopAt, t0 - i * step);
+      const f = await sample(t);
+      if (!f || job.stop) break;
+      const m = stMatch(f, template, tw, th, Math.round(px + vx), Math.round(py + vy), rad, weights);
+      if (m.err > Math.max(20, errAvg * 2.5 + 4)) {
+        if (++missed >= 2) break;
+        continue;
       }
-      fx += (px - fx) * 0.85; fy += (py - fy) * 0.85;
-      // let the patch slowly adapt to changes in look, but stay anchored to what was picked
-      if (!lost) {
-        const cur = stCutPatch(f, px, py, tw, th);
-        for (let j = 0; j < tpl.length; j++) tpl[j] = tpl[j] * 0.8 + cur[j] * 0.1 + first[j] * 0.1;
-      }
-      pts.push([t - r.at, clamp((fx + padX) / k / SW, 0, 1 - bw), clamp((fy + padY) / k / SH, 0, 1 - bh)]);
-      bar.firstChild.textContent = `Following… ${Math.round((i / n) * 100)}%`;
-      if (i % 3 === 0) stDrawCensors?.(t);
+      missed = 0;
+      vx = vx * 0.5 + (m.x - px) * 0.5; vy = vy * 0.5 + (m.y - py) * 0.5;
+      px = m.x; py = m.y;
+      errAvg = errAvg < 0 ? m.err : errAvg * 0.85 + m.err * 0.15;
+      const patch = stCutPatch(f, px, py, tw, th);
+      for (let j = 0; j < template.length; j++) template[j] = template[j] * 0.8 + patch[j] * 0.1 + first[j] * 0.1;
+      pts.push(record(t, (px + padX) / k / SW, (py + padY) / k / SH));
+      bar.firstChild.textContent = `Tracking… ${Math.round(i / n * 100)}%`;
     }
-    pts.sort((a, b) => a[0] - b[0]);
-    r.kf ??= {};
-    for (const [prop, col] of [["x", 1], ["y", 2]]) {
-      const lo = pts[0][0] - 0.001, hi = pts[pts.length - 1][0] + 0.001;
-      const keep = (r.kf[prop] || []).filter(([t]) => t < lo || t > hi);
-      r.kf[prop] = kfThin([...keep, ...pts.map((p) => [+p[0].toFixed(3), p[col]])].sort((a, b) => a[0] - b[0]));
+    if (signal.aborted || st !== project || stUi.revision !== revision) return;
+    if (pts.length < 2) return toast("Couldn't follow the subject. Try a tighter box with clearer edges.");
+    stPush();
+    stWriteTrackedPath(item, kind, pts, seed);
+    if (addTitle) {
+      item.dur = Math.min(item.dur, pts.at(-1)[0] + step);
+      st.titles.push(item);
+      stUi.sel = { kind: "title", id: item.id };
     }
-    r.kfEase = "linear";
-    toast(stUi.tracking.stop ? "Stopped. The box follows up to where you stopped." : "Done. Scrub through it; drag the box at any moment to fix a spot.");
+    stUi.t = t0;
+    stChanged(true);
+    if (Math.abs(item.at + pts.at(-1)[0] - stopAt) > 0.01) {
+      toast("Saved a partial path. Check where tracking stopped and track again to continue.");
+    } else toast("Tracking saved as position keyframes.");
+  } catch {
+    if (!signal.aborted) toast("Couldn't read the video frames for tracking.");
   } finally {
+    cv.width = cv.height = 0;
     bar.remove();
-    if (stSession === session) {
+    if (stSession === session && stUi.tracking === job) {
       stUi.tracking = null;
-      stSeek(t0);
-      stChanged(true);
+      if (st === project && stUi.revision === revision) stSeek(t0);
     }
   }
 }
@@ -2131,8 +2240,9 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
         ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
-    r.targetOverlay ? null : panel("Follow something that moves",
-      h("p", { class: "muted small" }, "Put the box over a name, face or anything else at the playhead, then press Follow. It tracks it to the end of the box and writes keyframes you can fix by hand."),
+    r.targetOverlay ? null : panel("Motion tracking",
+      h("p", { class: "muted small" }, "Draw a box or move the existing blur box over the subject. Track again from a later frame to correct the path."),
+      h("button", { class: "btn small", onclick: () => stPickTrackBox("fxr", r) }, "Track object"),
       h("div", { class: "st-row" },
         h("button", { class: "btn small", onclick: () => stTrack(r, 1) }, "▶ Follow forward"),
         h("button", { class: "btn ghost small", onclick: () => stTrack(r, -1) }, "◀ Follow back"))),
@@ -2298,6 +2408,7 @@ function stTick() {
   stUi.raf = requestAnimationFrame(stTick);
 }
 function stToggle() {
+  if (stUi.tracking) return;
   if (stUi.playing) return stStop();
   if (!st.clips.length) return;
   if (!stUi.loopRange && stUi.t >= stTotal() - 0.05) stUi.t = 0;
@@ -2311,7 +2422,7 @@ function stToggle() {
 }
 // J / K / L shuttle: L = forward (press again for 2x, 4x), J = backward, K = stop
 function stShuttle(dir) {
-  if (!st.clips.length) return;
+  if (stUi.tracking || !st.clips.length) return;
   stUi.loopRange = false;
   if (dir === 0) return stStop();
   const cur = stUi.playing ? stUi.rate : 0;

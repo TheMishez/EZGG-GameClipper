@@ -1024,3 +1024,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   border-radius: 50%; background: var(--bg); transform: translate(-50%, -50%); touch-action: none; cursor: grab; }
 .st-kfhandle:active { cursor: grabbing; }
 .st-kfaxes { display: flex; justify-content: space-between; margin-bottom: 6px; }
+
+.st-track-picker { position: absolute; inset: 0; z-index: 49; cursor: crosshair; touch-action: none; }
+.st-track-selection { position: absolute; outline: 2px dashed var(--accent); background: rgba(var(--accent-rgb), .15); pointer-events: none; }
