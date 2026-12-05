@@ -125,3 +125,35 @@ jobs:
         with:
           name: ezgg-game-clipper-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
+
+  publish-1-0-4:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.4'
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      RELEASE_ID: "470210722"
+      MERGED_SHA: "8f96e78eb0959f4e6c05416b30f5eb7cb141b97b"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ezgg-game-clipper-installer
+          path: installer
+
+      - name: Attach the verified installer
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem installer -Recurse -File -Filter "*1.0.4*x64*setup.exe")
+          if ($assets.Count -ne 1 -or $assets[0].Length -le 0) { throw "Expected one Windows 1.0.4 installer" }
+          $endpoint = "repos/$env:REPO/releases/$env:RELEASE_ID"
+          $draft = gh api $endpoint | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.draft -or $draft.tag_name -ne "v1.0.4" -or
+              $draft.target_commitish -ne $env:MERGED_SHA) { throw "Expected the v1.0.4 draft for the merged commit" }
+          if ($draft.assets.Count -eq 0) {
+            $upload = $draft.upload_url.Split("{")[0] + "?name=" + [uri]::EscapeDataString($assets[0].Name)
+            gh api --method POST $upload -H "Content-Type: application/octet-stream" --input $assets[0].FullName --jq '.name'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
