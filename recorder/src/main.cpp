@@ -9,7 +9,10 @@
 #include <shellapi.h>
 #include <dbghelp.h>
 #include <sstream>
+#include <iostream>
+#include <string_view>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <winrt/Windows.Foundation.h>
 
@@ -79,6 +82,7 @@ class Recorder {
   std::string CamPreviewJson(const std::wstring& deviceId);  // Settings: what the camera sees right now
   std::string Trim(const std::string& args);
   VodJobParams VodParams(const std::string& vodOrUrl);
+  void SetClipPlayer(HWND window);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
   bool IsRecording() const { return running_; }
   std::wstring Game() const { return game_.exe; }
@@ -164,6 +168,10 @@ class Recorder {
 
   // CS2 auto-clip state
   std::mutex killMtx_;
+  HWND clipPlayer_ = nullptr;  // guarded by killMtx_
+  bool ClipPlayerVisible() const {
+    return clipPlayer_ && IsWindowVisible(clipPlayer_) && !IsIconic(clipPlayer_);
+  }
   bool pending_ = false;
   int64_t firstKill_ = 0, saveAt_ = 0;
   int kills_ = 0, others_ = 0;
@@ -186,7 +194,7 @@ bool Recorder::Start() {
   s_ = LoadSettings();
   outDir_ = ResolveOutputDir(s_);
   nextDetect_ = 0;
-  SyncChat();
+  SyncChat();  // honor the optional always-connected Twitch setting, even before capture starts
   if (s_.recordMode == L"off") {
     Log("Recording is off");
     return true;
@@ -400,6 +408,7 @@ bool Recorder::StartPipeline(HWND window) {
   }
 
   running_ = true;
+  SyncChat();  // optional Twitch services follow the idle-connection setting
   if (s_.streamer.enabled) BeginSession();
   if (s_.notify.recordingStarted)
     g_toast.Show(game_.exe.empty() ? L"Recording" : L"Recording " + game_.exe.substr(0, game_.exe.size() - 4),
@@ -447,6 +456,7 @@ void Recorder::StopPipeline() {
   }
   deskOn_ = micOn_ = micMixed_ = discordOn_ = false;
   running_ = false;
+  SyncChat();  // release Twitch connections unless always-connected mode is enabled
   Log("Capture stopped");
   // let in-flight saves finish (they hold their own packet refs)
   for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);
@@ -526,7 +536,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
     Log("%s %s", ok ? "Saved" : "FAILED to save", Utf8(path).c_str());
     if (ok && !camTracks.empty()) {
       const std::wstring camPath = path.substr(0, path.size() - 4) + L"_cam.mp4";
-      if (ClipWriter::Write(camPath, camTracks, camStart)) {
+      if (ClipWriter::Write(camPath, camTracks, camStart, true)) {
         // where the facecam starts on the clip's timeline (it starts on its own keyframe)
         const size_t at = sidecar.rfind("\n}");
         const std::wstring camName = camPath.substr(camPath.find_last_of(L'\\') + 1);
@@ -551,7 +561,6 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
           saved_++;
         }
         EnforceStorage(outDir_, limitGB, days);
-        MakeThumbnail(path, ThumbPath(path));  // library shows it instantly
       }
       if (done) done(path);
     }
@@ -562,6 +571,13 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
     saving_--;
     CoUninitialize();
   }).detach();
+}
+
+void Recorder::SetClipPlayer(HWND window) {
+  std::lock_guard lk(killMtx_);
+  // Cancel any queued post-roll before the library can start playing.
+  if (window) pending_ = false;
+  clipPlayer_ = window;
 }
 
 void Recorder::OnEvent(const std::string& type, int count, const std::wstring& map) {
@@ -581,6 +597,7 @@ void Recorder::OnEvent(const std::string& type, int count, const std::wstring& m
                       (type == "defuse" && c.evDefuses) || (type == "roundwin" && c.evRoundWins);
   if (!wanted) return;
   std::lock_guard lk(killMtx_);
+  if (ClipPlayerVisible()) return;
   if (!pending_) {
     pending_ = true;
     firstKill_ = now;
@@ -634,7 +651,8 @@ void Recorder::SyncChat() {
   }
   spCooldown_ = st.cooldownSec;
   spDelay_ = st.delaySec;
-  const std::wstring watch = st.enabled && st.highlights && st.highlightMode == L"vod" ? st.channel : L"";
+  const bool servicesActive = running_ || st.keepConnectedWhenIdle;
+  const std::wstring watch = servicesActive && st.enabled && st.highlights && st.highlightMode == L"vod" ? st.channel : L"";
   if (watch != watchFor_) {
     watcher_.Stop();
     watchFor_ = watch;
@@ -645,7 +663,7 @@ void Recorder::SyncChat() {
         g_vod.Start(p);
       });
   }
-  const std::wstring want = st.enabled ? st.channel : L"";
+  const std::wstring want = servicesActive && st.enabled ? st.channel : L"";
   if (want == chatFor_) return;
   chat_.Stop();
   chatFor_ = want;
@@ -731,7 +749,6 @@ static int CutHighlights(const std::wstring& src, double secOffset, const std::v
         fwrite(side.data(), 1, side.size(), f);
         fclose(f);
       }
-      MakeThumbnail(out, ThumbPath(out));
       made++;
     } else {
       Log("Highlight %d couldn't be cut", rank);
@@ -821,7 +838,6 @@ void Recorder::EndSession() {
         if (MoveFileExW(c.path.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) {
           MoveFileExW((fromStem + L".json").c_str(), (toStem + L".json").c_str(), MOVEFILE_COPY_ALLOWED);
           MoveFileExW((fromStem + L"_cam.mp4").c_str(), (toStem + L"_cam.mp4").c_str(), MOVEFILE_COPY_ALLOWED);
-          MakeThumbnail(to, ThumbPath(to));
           made++;
         } else {
           del(c.path);
@@ -1058,11 +1074,6 @@ void Recorder::FinishManual() {
       fwrite(side.data(), 1, side.size(), f);
       fclose(f);
     }
-    std::thread([path] {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-      MakeThumbnail(path, ThumbPath(path));
-      CoUninitialize();
-    }).detach();
     saved_++;
   }
   if (s_.sounds.recording) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, s_.sounds.volume);
@@ -1196,6 +1207,7 @@ void Recorder::Tick() {
   {
     std::lock_guard lk(killMtx_);
     if (!pending_ || QpcNow() < saveAt_) return;
+    if (ClipPlayerVisible()) { pending_ = false; return; }
     pending_ = false;
     // "multi-kills only": a lone kill with nothing else going on isn't clip-worthy
     if (s_.cs2.evMultiOnly && !s_.cs2.evKills && kills_ < 2 && others_ == 0) return;
@@ -1331,7 +1343,35 @@ static void OnTerminate() {
   ExitProcess(3);
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+// Studio launches this mode over private inherited streams. It starts no capture devices,
+// tray, hooks, or recorder control pipe.
+static int RunStudioExportWorker() {
+  winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  if (FAILED(MFStartup(MF_VERSION))) return 1;
+  {
+    Exporter exporter;
+    std::string command;
+    while (std::getline(std::cin, command)) {
+      std::string reply;
+      try {
+        if (command.rfind("export\t", 0) == 0) reply = exporter.Start(command.substr(7));
+        else if (command == "export_status") reply = exporter.Status();
+        else if (command == "export_cancel") {
+          exporter.Cancel();
+          reply = "{\"ok\":true}";
+        } else reply = "{\"ok\":false,\"error\":\"Unknown Studio export command\"}";
+      } catch (...) {
+        reply = "{\"ok\":false,\"error\":\"" + JsonEscape(Wide(DescribeException())) + "\"}";
+      }
+      if (!(std::cout << reply << std::endl)) break;
+    }
+  }
+  MFShutdown();
+  return 0;
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
+  if (std::wstring_view(args) == L"--studio-export-worker") return RunStudioExportWorker();
   std::set_terminate(OnTerminate);
   HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\EZGGGameClipperRecorder");
   if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
@@ -1360,6 +1400,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   PipeServer pipe;
   pipe.Start([&](const std::string& cmd) -> std::string {
     if (cmd == "status") return rec.Status();
+    if (cmd.rfind("clip_player\t", 0) == 0) {
+      const char* start = cmd.c_str() + sizeof("clip_player\t") - 1;
+      char* end = nullptr;
+      const auto handle = std::strtoull(start, &end, 10);
+      if (end == start || *end || handle > UINTPTR_MAX)
+        return "{\"ok\":false,\"error\":\"invalid player window\"}";
+      rec.SetClipPlayer(reinterpret_cast<HWND>(static_cast<uintptr_t>(handle)));
+      return "{\"ok\":true}";
+    }
     if (cmd == "devices") return ListAudioDevicesJson();
     if (cmd == "monitors") return ListMonitorsJson();
     if (cmd == "encoders") return ListEncodersJson();
@@ -1371,6 +1420,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       PostThreadMessageW(mainThread, WM_APP_RECORD, 0, 0);
       return "{\"ok\":true}";
     }
+    if (cmd == "cancel_analysis") { CancelAudioAnalysis(); return "{\"ok\":true}"; }
+    if (cmd.rfind("mic_preview\t", 0) == 0) return MicPreviewRequest(Wide(cmd.substr(12)));
     if (cmd.rfind("peaks\t", 0) == 0) return PeaksRequest(Wide(cmd.substr(6)));
     if (cmd.rfind("spectrum\t", 0) == 0) return SpectrumRequest(Wide(cmd.substr(9)));
     if (cmd.rfind("transcribe\t", 0) == 0) return TranscribeRequest(cmd.substr(11));

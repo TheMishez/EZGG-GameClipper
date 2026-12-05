@@ -188,6 +188,9 @@ Settings LoadSettings() {
   if (auto st = Obj(root, L"streamer")) {
     auto& t = s.streamer;
     t.enabled = Bool(st, L"enabled", t.enabled);
+    // Existing streamer-mode users were previously connected before capture started.
+    // Preserve that behaviour when upgrading a settings file that has no explicit value.
+    t.keepConnectedWhenIdle = Bool(st, L"keepConnectedWhenIdle", t.enabled);
     t.channel = Str(st, L"channel", t.channel);
     t.liveClips = Bool(st, L"liveClips", t.liveClips);
     t.command = Str(st, L"command", t.command);

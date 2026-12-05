@@ -2,6 +2,9 @@
 #include "Motion.h"
 #include "Denoise.h"
 #include "Exporter.h"
+#include "Mp4Timing.h"
+#include "StudioTiming.h"
+#include "StudioLimiter.h"
 
 #include <propvarutil.h>
 #include <algorithm>
@@ -16,6 +19,7 @@
 #include <tuple>
 #include <cmath>
 #include <sstream>
+#include <stdexcept>
 #include <winrt/Windows.Data.Json.h>
 #include "JsonUtil.h"
 #include <winrt/Windows.Foundation.Collections.h>
@@ -64,25 +68,7 @@ std::string DescribeException() {
 
 namespace {
 
-// keyframes: per property, [time, value] pairs (time = seconds from the item's start, clips: source seconds)
-struct Kf {
-  std::map<std::string, std::vector<std::pair<double, double>>> k;
-  bool linear = false;
-  bool Empty() const { return k.empty(); }
-  bool Has(const char* p) const { auto it = k.find(p); return it != k.end() && !it->second.empty(); }
-  double At(const char* p, double t, double def) const {
-    auto it = k.find(p);
-    if (it == k.end() || it->second.empty()) return def;
-    const auto& v = it->second;
-    if (t <= v.front().first) return v.front().second;
-    if (t >= v.back().first) return v.back().second;
-    size_t i = 1;
-    while (v[i].first < t) ++i;
-    double q = (t - v[i - 1].first) / std::max(1e-6, v[i].first - v[i - 1].first);
-    if (!linear) q = q < 0.5 ? 4 * q * q * q : 1 - std::pow(-2 * q + 2, 3) / 2;  // same ease as the Studio
-    return v[i - 1].second + (v[i].second - v[i - 1].second) * q;
-  }
-};
+using studio::Kf;
 
 Kf ParseKf(const winrt::Windows::Data::Json::JsonObject& o) {
   using namespace winrt::Windows::Data::Json;
@@ -97,7 +83,21 @@ Kf ParseKf(const winrt::Windows::Data::Json::JsonObject& o) {
     std::sort(v.begin(), v.end());
     if (!v.empty()) f.k[winrt::to_string(kv.Key())] = std::move(v);
   }
-  f.linear = o.HasKey(L"kfEase") && o.GetNamedValue(L"kfEase").ValueType() == JsonValueType::String && o.GetNamedString(L"kfEase") == L"linear";
+  if (o.HasKey(L"kfEase")) {
+    const auto ease = o.GetNamedValue(L"kfEase");
+    if (ease.ValueType() == JsonValueType::String) f.linear = ease.GetString() == L"linear";
+    else if (ease.ValueType() == JsonValueType::Array && ease.GetArray().Size() == 4) {
+      const auto points = ease.GetArray();
+      std::array<double, 4> curve{};
+      for (uint32_t i = 0; i < curve.size(); ++i) {
+        const auto point = points.GetAt(i);
+        if (point.ValueType() != JsonValueType::Number) return f;
+        curve[i] = point.GetNumber();
+        if (!std::isfinite(curve[i]) || curve[i] < 0 || curve[i] > 1) return f;
+      }
+      f.bezier = curve;
+    }
+  }
   return f;
 }
 
@@ -109,6 +109,7 @@ struct Segment {
   bool mute = false;
   double fadeIn = 0, fadeOut = 0;  // seconds of dip-to-colour at the start / end
   COLORREF fadeColor = RGB(0, 0, 0);
+  double opacity = 1;  // gameplay visibility against black
   double zoom = 1, panX = -1, panY = 0.5;  // panX < 0 = use the global cropX
   Kf kf;  // zoom / panX / panY over the clip's source time
   double bright = 1, contrast = 1, sat = 1;
@@ -139,7 +140,7 @@ struct Segment {
   std::string trEase = "inout";
   std::string trAudio;  // sound across the transition: cross | dip | cut ("" = by type)
   bool Plain() const {
-    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && zoom == 1 && panX < 0 && panY == 0.5 && kf.Empty() && bright == 1 &&
+    return FxPlain() && ramp.empty() && trType.empty() && vol == 1 && !mute && fadeIn == 0 && fadeOut == 0 && opacity == 1 && zoom == 1 && panX < 0 && panY == 0.5 && kf.Empty() && bright == 1 &&
            contrast == 1 && sat == 1;
   }
 };
@@ -167,7 +168,11 @@ struct Title {
 };
 
 struct FxRegion {  // effects on a stretch of the timeline (A -> B), eased in and out
-  double start = 0, end = 0, rampIn = 0.2, rampOut = 0.2;
+  std::wstring targetOverlay;
+  double start = 0, end = 0, duration = 0, rampIn = 0.2, rampOut = 0.2;
+  double strength = 1, lightFlash = 0;
+  bool mix = false;
+  Kf kf;
   double blur = 0, sharpen = 0, glow = 0, vignette = 0, shake = 0, chroma = 0, zoom = 1, panX = 0, panY = 0;
   double grain = 0, letterbox = 0, pixelate = 0, posterize = 0;
   double mblur = 0, glitch = 0, zblur = 0, vhs = 0, pop = 0, popHue = 0;
@@ -181,10 +186,15 @@ struct AudioItem {  // music / sound effects, placed on the output timeline
   bool sfx = false;  // SFX bus (never ducked) instead of the music bus
 };
 
+struct OverlayLook {
+  double blur, bright, contrast, sat, glow, shake;
+  bool Active() const { return blur > 0 || bright != 1 || contrast != 1 || sat != 1 || glow > 0; }
+};
+
 struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
-  std::wstring src;
-  bool image = false;
-  double at = 0, from = 0, dur = 0;
+  std::wstring id, src;
+  bool image = false, webcam = false;
+  double at = 0, from = 0, dur = 0, duration = 0;  // visible length and original fade envelope
   double x = 0.8, y = 0.2, w = 0.3;  // centre (fraction of canvas) and width (fraction of canvas width)
   double opacity = 1, radius = 0, borderW = 0;  // radius / border as fraction of the overlay's short side
   COLORREF border = RGB(255, 255, 255);
@@ -194,26 +204,43 @@ struct Overlay {  // V2 / V3: picture-in-picture video, facecam, image or logo
   // effects (all off by default): rotation in degrees (+ spin per second), flips, colour, blur, glow, drop shadow
   double rot = 0, spin = 0, blur = 0, bright = 1, contrast = 1, sat = 1;
   bool flipH = false, flipV = false;
-  double glow = 0, shadowOpacity = 0, shadowBlur = 0, shadowX = 0, shadowY = 0;  // px at 1080p
+  double glow = 0, shake = 0, shadowOpacity = 0, shadowBlur = 0, shadowX = 0, shadowY = 0;  // px at 1080p
   COLORREF glowColor = RGB(255, 255, 255), shadowColor = RGB(0, 0, 0);
   std::string anim = "none";  // entrance: none | pop | slide | spin
   double animDur = 0.4;
-  Kf kf;  // x / y / w / rot / opacity
-  bool Fancy() const {
-    return rot != 0 || spin != 0 || blur > 0 || bright != 1 || contrast != 1 || sat != 1 || flipH || flipV || glow > 0 ||
-           shadowOpacity > 0 || anim != "none";
+  Kf kf;  // overlay-local seconds
+  double FadeAt(double lt) const {
+    return studio::OverlayFade(lt, duration, fadeIn, fadeOut);
+  }
+  double OpacityAt(double lt) const {
+    return studio::OverlayOpacity(kf, lt, opacity, FadeAt(lt));
+  }
+  OverlayLook LookAt(double lt) const {
+    return { std::clamp(kf.At("blur", lt, blur), 0.0, 100.0),
+             std::clamp(kf.At("bright", lt, bright), 0.0, 3.0),
+             std::clamp(kf.At("contrast", lt, contrast), 0.0, 3.0),
+             std::clamp(kf.At("sat", lt, sat), 0.0, 3.0),
+             std::clamp(kf.At("glow", lt, glow), 0.0, 150.0),
+             std::clamp(kf.At("shake", lt, shake), 0.0, 1.0) };
+  }
+  bool Fancy(const OverlayLook& look) const {
+    return rot != 0 || spin != 0 || look.Active() || flipH || flipV || shadowOpacity > 0 || anim != "none";
   }
 };
 
 struct Spec {
   std::wstring out;
+  bool selectedRange = false;
+  double rangeStart = 0, rangeEnd = 0;
   std::vector<Segment> segs;
   std::string aspect = "original";
   double cropX = 0.5;
   std::wstring text;
   std::string textPos = "bottom";
   double textSize = 7;  // % of output height
-  double gameVol = 1, micVol = 1;
+  double gameVol = 1, micVol = 1, masterVol = 1;
+  std::array<std::vector<std::pair<double, double>>, 4> audioAutomation;
+  double limiterCeiling = 0;  // linear gain, zero disables it
   double micClean = 0;  // mic noise removal strength (0 off)
   int size = 0, maxFps = 0;
   double targetMB = 0;
@@ -229,12 +256,17 @@ struct Spec {
   double fadeStart = 0, fadeEnd = 0;  // whole-video fade from / to black (video + all audio)
   bool fadeMusic = true;
   std::vector<Overlay> overlays;
+  std::vector<studio::CameraCut> cameraCuts;
+  std::vector<studio::AudioCensor> audioCensors;
   double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
+  double micDuckStep = 0;
+  std::vector<uint8_t> micDuckGains;
   bool duck = false;
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
   std::vector<FxRegion> fxRegions;
-  struct Censor {  // blur / pixelate / black box over part of the picture (x, y, w, h: 0..1 of the frame)
+  struct Censor {  // blur / pixelate / black box (normalized to its target surface)
+    std::wstring targetOverlay;
     double start = 0, end = 0, x = 0, y = 0, w = 0, h = 0, amount = 0.6;
     std::string mode = "blur";
     bool round = false;
@@ -316,6 +348,15 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   JsonObject o{nullptr};
   if (!JsonObject::TryParse(winrt::to_hstring(json), o)) { err = "bad spec"; return false; }
   s.out = Str(o, L"out");
+  if (o.HasKey(L"rangeStart") || o.HasKey(L"rangeEnd")) {
+    s.selectedRange = true;
+    s.rangeStart = Num(o, L"rangeStart", -1);
+    s.rangeEnd = Num(o, L"rangeEnd", -1);
+    if (!std::isfinite(s.rangeStart) || !std::isfinite(s.rangeEnd) || s.rangeStart < 0 || s.rangeEnd <= s.rangeStart) {
+      err = "Invalid selected export range";
+      return false;
+    }
+  }
   if (o.HasKey(L"segments") && o.GetNamedValue(L"segments").ValueType() == JsonValueType::Array) {
     for (auto v : o.GetNamedArray(L"segments")) {
       if (v.ValueType() != JsonValueType::Object) continue;
@@ -338,6 +379,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       g.fadeIn = std::clamp(Num(so, L"fadeIn", 0), 0.0, 10.0);
       g.fadeOut = std::clamp(Num(so, L"fadeOut", 0), 0.0, 10.0);
       g.fadeColor = Str(so, L"fadeColor") == L"white" ? RGB(255, 255, 255) : RGB(0, 0, 0);
+      g.opacity = std::clamp(Num(so, L"opacity", 1), 0.0, 1.0);
       g.zoom = std::clamp(Num(so, L"zoom", 1), 1.0, 4.0);
       g.panX = so.HasKey(L"panX") ? std::clamp(Num(so, L"panX", 0.5), 0.0, 1.0) : -1;
       g.panY = std::clamp(Num(so, L"panY", 0.5), 0.0, 1.0);
@@ -487,11 +529,14 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() != JsonValueType::Object) continue;
       auto ov = JsonAsObject(v);
       Overlay x;
+      x.id = Str(ov, L"id");
       x.src = Str(ov, L"src");
       x.image = boolOf(ov, L"image");
+      x.webcam = !x.image && boolOf(ov, L"webcam");
       x.at = std::max(0.0, Num(ov, L"at", 0));
       x.from = std::max(0.0, Num(ov, L"from", 0));
       x.dur = Num(ov, L"dur", 0);
+      x.duration = std::max(x.dur, Num(ov, L"duration", x.dur));
       x.x = std::clamp(Num(ov, L"x", 0.5), -1.0, 2.0);
       x.y = std::clamp(Num(ov, L"y", 0.5), -1.0, 2.0);
       x.w = std::clamp(Num(ov, L"w", 0.3), 0.02, 2.0);
@@ -512,6 +557,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       x.contrast = std::clamp(Num(ov, L"contrast", 1), 0.0, 3.0);
       x.sat = std::clamp(Num(ov, L"sat", 1), 0.0, 3.0);
       x.glow = std::clamp(Num(ov, L"glow", 0), 0.0, 150.0);
+      x.shake = std::clamp(Num(ov, L"shake", 0), 0.0, 1.0);
       if (Str(ov, L"glowColor").size() == 7) x.glowColor = hexColor(Str(ov, L"glowColor"));
       x.shadowOpacity = std::clamp(Num(ov, L"shadowOpacity", 0), 0.0, 1.0);
       x.shadowBlur = std::clamp(Num(ov, L"shadowBlur", 0), 0.0, 150.0);
@@ -526,13 +572,31 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (!x.src.empty() && x.dur > 0.05) s.overlays.push_back(x);
     }
   std::stable_sort(s.overlays.begin(), s.overlays.end(), [](const Overlay& a, const Overlay& b) { return a.layer < b.layer; });
+  if (o.HasKey(L"cameraCuts") && o.GetNamedValue(L"cameraCuts").ValueType() == JsonValueType::Array) {
+    for (const auto value : o.GetNamedArray(L"cameraCuts")) {
+      if (s.cameraCuts.size() >= 10000) break;
+      if (value.ValueType() != JsonValueType::Object) continue;
+      const auto cut = JsonAsObject(value);
+      const double time = Num(cut, L"t", -1), mode = Num(cut, L"mode", 0);
+      if (std::isfinite(time) && time >= 0 && (mode == 1 || mode == 2 || mode == 3))
+        s.cameraCuts.push_back({time, int(mode)});
+    }
+    std::stable_sort(s.cameraCuts.begin(), s.cameraCuts.end(),
+      [](const auto& a, const auto& b) { return a.time < b.time; });
+  }
   if (o.HasKey(L"fxRegions") && o.GetNamedValue(L"fxRegions").ValueType() == JsonValueType::Array)
     for (auto v : o.GetNamedArray(L"fxRegions")) {
       if (v.ValueType() != JsonValueType::Object) continue;
       auto r = JsonAsObject(v);
       FxRegion x;
+      x.targetOverlay = Str(r, L"targetOverlay");
       x.start = Num(r, L"start", 0);
       x.end = Num(r, L"end", 0);
+      x.duration = std::max(x.end - x.start, Num(r, L"duration", 0));
+      x.strength = std::clamp(Num(r, L"strength", 1), 0.0, 1.0);
+      x.mix = Str(r, L"blend") == L"mix";
+      x.lightFlash = std::clamp(Num(r, L"lightFlash", 0), 0.0, 1.0);
+      x.kf = ParseKf(r);
       x.rampIn = std::clamp(Num(r, L"rampIn", 0.2), 0.0, 10.0);
       x.rampOut = std::clamp(Num(r, L"rampOut", 0.2), 0.0, 10.0);
       x.blur = std::clamp(Num(r, L"blur", 0), 0.0, 1.0);
@@ -579,6 +643,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       if (v.ValueType() != JsonValueType::Object) continue;
       auto r = JsonAsObject(v);
       Spec::Censor c;
+      c.targetOverlay = Str(r, L"targetOverlay");
       c.start = Num(r, L"start", 0);
       c.end = Num(r, L"end", 0);
       c.x = std::clamp(Num(r, L"x", 0.4), 0.0, 1.0);
@@ -646,7 +711,54 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
   { const std::wstring r = Str(o, L"render"); s.render = r == L"cpu" ? "cpu" : r == L"gpu" ? "gpu" : "auto"; }
   s.musicVol = std::clamp(Num(o, L"musicVolume", 100), 0.0, 300.0) / 100;
   s.sfxVol = std::clamp(Num(o, L"sfxVolume", 100), 0.0, 300.0) / 100;
+  s.micDuckStep = Num(o, L"micDuckStep", 0);
+  if (std::isfinite(s.micDuckStep) && s.micDuckStep >= 0.02 &&
+      o.HasKey(L"micDuckGains") && o.GetNamedValue(L"micDuckGains").ValueType() == JsonValueType::Array) {
+    const auto gains = o.GetNamedArray(L"micDuckGains");
+    if (gains.Size() <= 90002) {
+      s.micDuckGains.reserve(gains.Size());
+      for (const auto gain : gains) {
+        const double value = gain.ValueType() == JsonValueType::Number ? gain.GetNumber() : 255;
+        s.micDuckGains.push_back(uint8_t(std::clamp(value, 0.0, 255.0)));
+      }
+    }
+  }
+  s.masterVol = std::clamp(Num(o, L"masterVolume", 100), 0.0, 200.0) / 100;
+  if (o.HasKey(L"audioAutomation") && o.GetNamedValue(L"audioAutomation").ValueType() == JsonValueType::Object) {
+    const auto automation = o.GetNamedObject(L"audioAutomation");
+    const std::array<const wchar_t*, 4> names = {L"game", L"mic", L"music", L"sfx"};
+    for (std::size_t bus = 0; bus < names.size(); ++bus) {
+      const auto name = names[bus];
+      if (!automation.HasKey(name) || automation.GetNamedValue(name).ValueType() != JsonValueType::Array) continue;
+      auto& points = s.audioAutomation[bus];
+      for (const auto value : automation.GetNamedArray(name)) {
+        if (value.ValueType() != JsonValueType::Array) continue;
+        const auto point = value.GetArray();
+        if (point.Size() != 2 || point.GetAt(0).ValueType() != JsonValueType::Number ||
+            point.GetAt(1).ValueType() != JsonValueType::Number) continue;
+        const double time = point.GetNumberAt(0), gain = point.GetNumberAt(1);
+        if (std::isfinite(time) && time >= 0 && std::isfinite(gain))
+          points.emplace_back(time, std::clamp(gain, 0.0, 2.0));
+      }
+      std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+  }
+  if (o.HasKey(L"audioCensors") && o.GetNamedValue(L"audioCensors").ValueType() == JsonValueType::Array) {
+    for (const auto value : o.GetNamedArray(L"audioCensors")) {
+      if (value.ValueType() != JsonValueType::Object) continue;
+      const auto region = JsonAsObject(value);
+      const auto mode = Str(region, L"mode"), bus = Str(region, L"bus");
+      const unsigned mask = bus == L"game" ? 1u : bus == L"mic" ? 2u :
+        bus == L"music" ? 4u : bus == L"sfx" ? 8u : bus == L"all" ? 15u : 0u;
+      const double start = Num(region, L"start", -1), end = Num(region, L"end", -1);
+      if (!mask || (mode != L"mute" && mode != L"bleep") || !std::isfinite(start) ||
+          !std::isfinite(end) || start < 0 || end <= start) continue;
+      const double level = mode == L"bleep" ? std::clamp(Num(region, L"level", 18), 0.0, 100.0) / 100 : 0;
+      s.audioCensors.push_back({start, end, mask, level});
+    }
+  }
   s.duck = boolOf(o, L"duck");
+  if (o.HasKey(L"limiterDb")) s.limiterCeiling = std::pow(10.0, std::clamp(Num(o, L"limiterDb", -1), -12.0, -0.1) / 20);
   s.duckLevel = std::clamp(Num(o, L"duckLevel", 30), 0.0, 100.0) / 100;
   s.cutFade = std::clamp(Num(o, L"cutFade", 0), 0.0, 1.0);
   s.fadeStart = std::clamp(Num(o, L"fadeStart", 0), 0.0, 10.0);
@@ -666,6 +778,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 }
 
 bool CanCopy(const Spec& s) {
+  if (s.selectedRange || s.limiterCeiling > 0 || !s.audioCensors.empty() || s.masterVol != 1 ||
+      std::any_of(s.audioAutomation.begin(), s.audioAutomation.end(), [](const auto& points) { return !points.empty(); })) return false;
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
@@ -762,13 +876,46 @@ com_ptr<IMFSourceReader> OpenDecoder(const std::wstring& path, std::vector<DWORD
   return r;
 }
 
+static int64_t SourceTimeOffset(IMFSourceReader* reader, const std::wstring& path, DWORD stream) {
+  const auto tracks = Mp4Timing::Reader(path).Tracks();
+  if (std::none_of(tracks.begin(), tracks.end(), [](const auto& t) { return t.offset != 0; })) return 0;
+  // Media Foundation stream numbers are not MP4 track IDs. Match streams in order
+  // within each media type and require matching counts before applying a correction.
+  std::vector<DWORD> video, audio;
+  for (DWORD i = 0;; ++i) {
+    com_ptr<IMFMediaType> type;
+    const HRESULT hr = reader->GetNativeMediaType(i, 0, type.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) break;
+    if (FAILED(hr)) return 0;
+    GUID major{};
+    if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major))) return 0;
+    if (major == MFMediaType_Video) video.push_back(i);
+    else if (major == MFMediaType_Audio) audio.push_back(i);
+  }
+  if (stream == MF_SOURCE_READER_FIRST_VIDEO_STREAM && !video.empty()) stream = video.front();
+  if (stream == MF_SOURCE_READER_FIRST_AUDIO_STREAM && !audio.empty()) stream = audio.front();
+  const bool isVideo = std::find(video.begin(), video.end(), stream) != video.end();
+  const auto& streams = isVideo ? video : audio;
+  const auto it = std::find(streams.begin(), streams.end(), stream);
+  const auto kind = isVideo ? Mp4Timing::Kind("vide") : Mp4Timing::Kind("soun");
+  if (it == streams.end() || size_t(std::count_if(tracks.begin(), tracks.end(),
+      [kind](const auto& t) { return t.kind == kind; })) != streams.size()) return 0;
+  size_t index = size_t(it - streams.begin());
+  for (const auto& track : tracks) {
+    if (track.kind == kind && index-- == 0) return track.offset;
+  }
+  return 0;
+}
+
 // decodes any audio (mp3 / m4a / wav / the audio of a video) at its native rate, read forward only
 struct AudioIn {
   com_ptr<IMFSourceReader> r;
   UINT32 rate = 48000, ch = 2;
   bool eof = false;
   std::vector<float> buf;  // stereo, native rate
-  int64_t base = -1;       // native frame index of buf[0]
+  int64_t base = 0;       // native frame index of buf[0]
+  bool haveBase = false;
+  int64_t sourceOffset = 0;
   DWORD stream = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
   std::unique_ptr<Denoise> dn;  // mic clean-up: decoded sound goes through it (a little later, same timing)
   bool flushed = false;
@@ -791,15 +938,16 @@ struct AudioIn {
     r->GetCurrentMediaType(stream, cur.put());
     rate = MFGetAttributeUINT32(cur.get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
     ch = std::max<UINT32>(1, MFGetAttributeUINT32(cur.get(), MF_MT_AUDIO_NUM_CHANNELS, 2));
+    sourceOffset = SourceTimeOffset(r.get(), path, stream);
     PROPVARIANT pv;
-    InitPropVariantFromInt64(int64_t(from * 1e7), &pv);
+    InitPropVariantFromInt64(std::max<int64_t>(0, int64_t(from * 1e7) - sourceOffset), &pv);
     r->SetCurrentPosition(GUID_NULL, pv);
     PropVariantClear(&pv);
     return true;
   }
   // make sure native frames [.., upTo) are buffered
   void Ensure(int64_t upTo) {
-    while (!eof && (base < 0 || base + int64_t(buf.size() / 2) < upTo)) {
+    while (!eof && (!haveBase || base + int64_t(buf.size() / 2) < upTo)) {
       DWORD si = 0, flags = 0;
       LONGLONG ts = 0;
       com_ptr<IMFSample> smp;
@@ -812,7 +960,10 @@ struct AudioIn {
       DWORD len = 0;
       if (FAILED(b->Lock(&p, nullptr, &len))) continue;
       // (cleaned sound comes out Latency() samples late, so it starts that much earlier on the timeline)
-      if (base < 0) base = ts * rate / 10'000'000 - (dn ? dn->Latency() : 0);
+      if (!haveBase) {
+        base = std::llround((ts + sourceOffset) * double(rate) / 10'000'000) - (dn ? dn->Latency() : 0);
+        haveBase = true;
+      }
       const auto* pcm = reinterpret_cast<const int16_t*>(p);
       const size_t frames = len / 2 / ch;
       for (size_t i = 0; i < frames; ++i) {
@@ -825,7 +976,7 @@ struct AudioIn {
     if (eof && dn && !flushed) { flushed = true; dn->Flush(buf); }
   }
   void Drop(int64_t before) {
-    if (base < 0 || before <= base + 4096) return;
+    if (!haveBase || before <= base + 4096) return;
     const size_t n = std::min(buf.size() / 2, size_t(before - base - 2));
     buf.erase(buf.begin(), buf.begin() + n * 2);
     base += int64_t(n);
@@ -836,7 +987,7 @@ struct AudioIn {
     const int64_t i = int64_t(std::floor(f));
     Ensure(i + 2);
     l = rr = 0;
-    if (base < 0 || i < base) return;
+    if (!haveBase || i < base) return;
     const size_t k = size_t(i - base);
     if (k + 1 >= buf.size() / 2) return;
     const float w = float(f - double(i));
@@ -852,6 +1003,7 @@ struct VSource {
   com_ptr<IMFSample> cur, nxt;
   LONGLONG curTs = -1, nxtTs = -1;
   bool eof = false;
+  int64_t sourceOffset = 0;
   std::vector<DWORD> audio;  // native audio stream indices
 
   bool Open(const std::wstring& path, double from) {
@@ -860,8 +1012,9 @@ struct VSource {
     com_ptr<IMFMediaType> ct;
     r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
     MFGetAttributeSize(ct.get(), MF_MT_FRAME_SIZE, &w, &h);
+    sourceOffset = SourceTimeOffset(r.get(), path, MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     PROPVARIANT pv;
-    InitPropVariantFromInt64(int64_t(from * 1e7), &pv);
+    InitPropVariantFromInt64(std::max<int64_t>(0, int64_t(from * 1e7) - sourceOffset), &pv);
     r->SetCurrentPosition(GUID_NULL, pv);
     PropVariantClear(&pv);
     return w && h;
@@ -875,7 +1028,7 @@ struct VSource {
           (flags & MF_SOURCE_READERF_ENDOFSTREAM)) { eof = true; return false; }
       if (!smp) continue;
       nxt = smp;
-      nxtTs = ts;
+      nxtTs = ts + sourceOffset;
       return true;
     }
   }
@@ -888,7 +1041,7 @@ struct VSource {
       cache.clear();
       const LONGLONG a = std::max(minTs, ts - 4'000'000), b = ts + 300'000;
       PROPVARIANT pv;
-      InitPropVariantFromInt64(a, &pv);
+      InitPropVariantFromInt64(std::max<int64_t>(0, a - sourceOffset), &pv);
       r->SetCurrentPosition(GUID_NULL, pv);
       PropVariantClear(&pv);
       eof = false;
@@ -900,6 +1053,7 @@ struct VSource {
         if (FAILED(r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &si, &flags, &fts, smp.put())) ||
             (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
         if (!smp) continue;
+        fts += sourceOffset;
         if (fts < a - 400'000) continue;  // pre-roll from the keyframe
         com_ptr<IMFMediaBuffer> buf;
         if (FAILED(smp->ConvertToContiguousBuffer(buf.put()))) continue;
@@ -1111,11 +1265,11 @@ struct Painter {
   // RGBA layer first (rotated bounding box + room for the effects), then lays it on the frame.
   std::vector<float> fxL, fxT, fxA, fxB;
   void OverlayFx(const uint8_t* src, LONG pitch, int sw, int sh, bool srcAlpha, double cx, double cy, double dw, double dh,
-                 double opacity, double radius, double bw, COLORREF border, const ::Overlay& x, double rotDeg) {
+                 double opacity, double radius, double bw, COLORREF border, const ::Overlay& x, const OverlayLook& look, double rotDeg) {
     if (sw < 2 || sh < 2 || dw < 2 || dh < 2 || opacity <= 0) return;
     GdiFlush();
     const double S = oh / 1080.0, ang = rotDeg * 3.14159265358979 / 180, ca = std::cos(ang), sa = std::sin(ang);
-    const double blurR = x.blur * S / 2, glowR = x.glow * S / 2, shR = x.shadowBlur * S / 2;
+    const double blurR = look.blur * S / 2, glowR = look.glow * S / 2, shR = x.shadowBlur * S / 2;
     const double margin = 3 * (blurR + std::max(glowR, x.shadowOpacity > 0 ? shR : 0.0)) + 2;
     const double ex = (std::fabs(dw * ca) + std::fabs(dh * sa)) / 2 + margin, ey = (std::fabs(dw * sa) + std::fabs(dh * ca)) / 2 + margin;
     // layer area (may stick out of the frame: the shadow offset is applied when painting)
@@ -1127,11 +1281,11 @@ struct Painter {
     const double r = std::min(radius, std::min(dw, dh) / 2);
     const float br = GetBValue(border), bgc = GetGValue(border), brr = GetRValue(border);
     // colour adjust like CSS brightness() contrast() saturate()
-    const double s_ = x.sat;
+    const double s_ = look.sat;
     const double M[3][3] = {{0.2126 + 0.7874 * s_, 0.7152 - 0.7152 * s_, 0.0722 - 0.0722 * s_},
                             {0.2126 - 0.2126 * s_, 0.7152 + 0.2848 * s_, 0.0722 - 0.0722 * s_},
                             {0.2126 - 0.2126 * s_, 0.7152 - 0.7152 * s_, 0.0722 + 0.9278 * s_}};
-    const bool colour = x.bright != 1 || x.contrast != 1 || x.sat != 1;
+    const bool colour = look.bright != 1 || look.contrast != 1 || look.sat != 1;
     ParRows(lh, [&](int y0, int y1) {
       for (int yy = y0; yy < y1; ++yy) {
         for (int xx = 0; xx < lw; ++xx) {
@@ -1160,8 +1314,8 @@ struct Painter {
             for (int k = 0; k < 4; ++k) c[k] = (p00[k] * (1 - fu) + p10[k] * fu) * (1 - fv) + (p01[k] * (1 - fu) + p11[k] * fu) * fv;
             if (!srcAlpha) c[3] = 255;
             if (colour) {
-              double rgb[3] = {c[2] / 255 * x.bright, c[1] / 255 * x.bright, c[0] / 255 * x.bright};
-              for (double& q : rgb) q = (q - 0.5) * x.contrast + 0.5;
+              double rgb[3] = {c[2] / 255 * look.bright, c[1] / 255 * look.bright, c[0] / 255 * look.bright};
+              for (double& q : rgb) q = (q - 0.5) * look.contrast + 0.5;
               double o3[3];
               for (int i = 0; i < 3; ++i) o3[i] = M[i][0] * rgb[0] + M[i][1] * rgb[1] + M[i][2] * rgb[2];
               c[2] = std::clamp(o3[0], 0.0, 1.0) * 255; c[1] = std::clamp(o3[1], 0.0, 1.0) * 255; c[0] = std::clamp(o3[2], 0.0, 1.0) * 255;
@@ -1225,7 +1379,7 @@ struct Painter {
       });
     };
     std::vector<float> glowM;
-    if (x.glow > 0) {  // glow from the picture's shape, a bit stronger than a plain blur so it reads as light
+    if (look.glow > 0) {  // glow from the picture's shape, a bit stronger than a plain blur so it reads as light
       glowM.resize(n);
       for (size_t i = 0; i < n; ++i) glowM[i] = fxL[i * 4 + 3];
       boxBlur(glowM, 1, glowR);
@@ -1272,6 +1426,13 @@ struct Painter {
     if (type.rfind("dip", 0) == 0) {
       const uint8_t c = type == "dip_white" ? 255 : 0;
       std::vector<uint8_t> col(row, c);
+      if (type == "dip_amber") {
+        for (size_t x = 0; x < row; x += 4) {
+          col[x] = 64;
+          col[x + 1] = 150;
+          col[x + 2] = 255;
+        }
+      }
       for (int y = 0; y < oh; ++y) {
         const size_t o = size_t(y) * row;
         if (p < 0.5) lerp(A + o, col.data(), int(p * 2 * 256), O + o, ow);
@@ -1915,9 +2076,12 @@ struct Painter {
   }
   // tNow = output seconds; kf = index among kill-feed lines on screen (stacking)
   // blur / pixelate / black box over part of the current surface
-  void Censor(const Spec::Censor& c) {
-    const int x0 = std::clamp(int(c.x * ow), 0, ow), y0 = std::clamp(int(c.y * oh), 0, oh);
-    const int x1 = std::clamp(int((c.x + c.w) * ow + 0.5), 0, ow), y1 = std::clamp(int((c.y + c.h) * oh + 0.5), 0, oh);
+  void Censor(const Spec::Censor& c, double t) {
+    const double lt = t - c.start;
+    const double x = c.kf.At("x", lt, c.x), y = c.kf.At("y", lt, c.y);
+    const double w = c.kf.At("w", lt, c.w), h = c.kf.At("h", lt, c.h);
+    const int x0 = std::clamp(int(x * ow), 0, ow), y0 = std::clamp(int(y * oh), 0, oh);
+    const int x1 = std::clamp(int((x + w) * ow + 0.5), 0, ow), y1 = std::clamp(int((y + h) * oh + 0.5), 0, oh);
     const int rw = x1 - x0, rh = y1 - y0;
     if (rw < 2 || rh < 2) return;
     GdiFlush();
@@ -2497,14 +2661,20 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     tr[i].at = outDur;
     outDur += tr[i].dur - tr[i].trDur;
   }
+  const auto renderRange = studio::ResolveExportWindow(outDur, s.selectedRange, s.rangeStart, s.rangeEnd);
+  const double renderDur = renderRange.Duration();
+  if (s.selectedRange && renderDur < 1.0 / ofps) {
+    err = "The selected export range is shorter than one output frame";
+    return false;
+  }
   uint32_t kbps = s.bitrateKbps;
   if (s.targetMB > 0) {
     // leave ~7% for container + audio
-    kbps = uint32_t(s.targetMB * 8.0 * 1048.576 * 0.93 / std::max(1.0, outDur)) - 128;
+    kbps = uint32_t(s.targetMB * 8.0 * 1048.576 * 0.93 / std::max(1.0, renderDur)) - 128;
     kbps = std::max<uint32_t>(kbps, 400);
   }
   if (!kbps) kbps = std::clamp<uint32_t>(uint32_t(double(ow) * oh * fps * 0.11 / 1000), 4000, 80000);
-  Log("Export: %dx%d @ %u fps, %u kbps, %.1fs, %zu segment(s), %d transition(s)", ow, oh, ofps, kbps, outDur, s.segs.size(), nTrans);
+  Log("Export: %dx%d @ %u fps, %u kbps, %.1fs, %zu segment(s), %d transition(s)", ow, oh, ofps, kbps, renderDur, s.segs.size(), nTrans);
 
   // ---- writer: H.264 + AAC (plays everywhere, Discord embeds it) ----
   com_ptr<IMFAttributes> wa;
@@ -2606,12 +2776,17 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   std::vector<std::unique_ptr<AudioIn>> audioIn;
   for (auto& a : s.audio) {
     auto in = std::make_unique<AudioIn>();
-    if (in->Open(a.src, a.from)) audioIn.push_back(std::move(in));
+    if (a.at >= renderRange.end || a.at + a.dur <= renderRange.start) { audioIn.push_back(nullptr); continue; }
+    const double from = a.from + std::max(0.0, renderRange.start - a.at - 0.15);
+    if (in->Open(a.src, from)) audioIn.push_back(std::move(in));
     else { Log("Export: can't read audio from %s", Utf8(a.src).c_str()); audioIn.push_back(nullptr); }
   }
 
   // ---- V2 / V3 overlays ----
   struct OvState {
+    std::unique_ptr<Painter> fxPainter;
+    std::vector<uint8_t> fxPrevious;
+    std::vector<const Spec::Censor*> masks;
     std::unique_ptr<VSource> v;
     std::unique_ptr<AudioIn> a;
     std::vector<uint8_t> img;
@@ -2619,6 +2794,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     bool opened = false, closed = false, ok = false;
   };
   std::vector<OvState> ovs(s.overlays.size());
+  for (size_t k = 0; k < ovs.size(); ++k) {
+    const auto& overlay = s.overlays[k];
+    if (overlay.id.empty() || overlay.image) continue;
+    for (const auto& mask : s.censors)
+      if (mask.targetOverlay == overlay.id) ovs[k].masks.push_back(&mask);
+  }
+  const auto maskActive = [](const Spec::Censor& mask, double t) {
+    return t >= mask.start && t < mask.end;
+  };
   auto openOv = [&](size_t k) -> bool {
     auto& o = ovs[k];
     const auto& x = s.overlays[k];
@@ -2627,34 +2811,128 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (x.image) o.ok = LoadImageBGRA(x.src, o.iw, o.ih, o.img);
     else {
       o.v = std::make_unique<VSource>();
-      o.ok = o.v->Open(x.src, x.from);
+      const double from = x.from + std::max(0.0, renderRange.start - x.at);
+      o.ok = o.v->Open(x.src, from);
       if (o.ok && !o.v->audio.empty() && !x.mute) {
         o.a = std::make_unique<AudioIn>();
-        if (!o.a->Open(x.src, x.from, o.v->audio[0])) o.a.reset();
+        if (!o.a->Open(x.src, std::max(x.from, from - 0.15), o.v->audio[0])) o.a.reset();
       }
     }
     if (!o.ok) Log("Export: can't open overlay %s", Utf8(x.src).c_str());
     return o.ok;
   };
-  auto ovFade = [&](const Overlay& x, double lt) {
-    double g = 1;
-    if (x.fadeIn > 0 && lt < x.fadeIn) g = std::min(g, lt / x.fadeIn);
-    if (x.fadeOut > 0 && x.dur - lt < x.fadeOut) g = std::min(g, std::max(0.0, (x.dur - lt) / x.fadeOut));
-    return std::clamp(g, 0.0, 1.0);
+  auto applyRegions = [&](const std::wstring& target, double t, const Segment& base, Segment& Gm,
+                          double& regionZoom, double& regionPanX, double& regionPanY, double& regionFlash) {
+    bool regioned = false;
+    for (const auto& r : s.fxRegions) {
+      if (r.targetOverlay != target || t < r.start || t >= r.end) continue;
+      const double lt = t - r.start;
+      double k = 1;
+      if (r.rampIn > 0) k = std::min(k, lt / r.rampIn);
+      if (r.rampOut > 0) k = std::min(k, (r.duration - lt) / r.rampOut);
+      k = std::clamp(k, 0.0, 1.0);
+      k *= k * (3 - 2 * k) * std::clamp(r.kf.At("strength", lt, r.strength), 0.0, 1.0);
+      if (k <= 0) continue;
+      regionFlash = std::max(regionFlash, std::clamp(r.kf.At("lightFlash", lt, r.lightFlash), 0.0, 1.0) * k);
+      if (!regioned) { Gm = base; regioned = true; }
+      const auto blend = [&](double& base, const char* key, double fallback) {
+        return studio::BlendRegionFilter(base, r.kf, key, lt, fallback, k, r.mix);
+      };
+      blend(Gm.blur, "blur", r.blur);
+      blend(Gm.sharpen, "sharpen", r.sharpen);
+      blend(Gm.glow, "glow", r.glow);
+      blend(Gm.vignette, "vignette", r.vignette);
+      blend(Gm.shake, "shake", r.shake);
+      blend(Gm.chroma, "chroma", r.chroma);
+      blend(Gm.grain, "grain", r.grain);
+      blend(Gm.letterbox, "letterbox", r.letterbox);
+      blend(Gm.pixelate, "pixelate", r.pixelate);
+      blend(Gm.posterize, "posterize", r.posterize);
+      blend(Gm.mblur, "motionBlur", r.mblur);
+      blend(Gm.glitch, "glitch", r.glitch);
+      blend(Gm.zblur, "zoomBlur", r.zblur);
+      blend(Gm.vhs, "vhs", r.vhs);
+      if (blend(Gm.pop, "colorPop", r.pop) > 0) Gm.popHue = r.popHue;
+      Gm.exposure += r.exposure * k;
+      Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
+      Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
+      Gm.hi = std::clamp(Gm.hi + r.hi * k, -1.0, 1.0);
+      Gm.sh = std::clamp(Gm.sh + r.sh * k, -1.0, 1.0);
+      Gm.vib = std::clamp(Gm.vib + r.vib * k, -1.0, 1.0);
+      Gm.contrast *= 1 + (r.contrast - 1) * k;
+      Gm.sat *= 1 + (r.sat - 1) * k;
+      regionZoom *= 1 + (std::clamp(r.kf.At("zoom", lt, r.zoom), 1.0, 3.0) - 1) * k;
+      regionPanX += std::clamp(r.kf.At("panX", lt, r.panX), -1.0, 1.0) * k;
+      regionPanY += std::clamp(r.kf.At("panY", lt, r.panY), -1.0, 1.0) * k;
+      if (r.splitAmt > 0) {
+        for (int c = 0; c < 3; ++c) { Gm.splitSh[c] = r.splitSh[c]; Gm.splitHi[c] = r.splitHi[c]; }
+        Gm.splitAmt = Gm.splitAmt * (1 - k) + r.splitAmt * k;
+      }
+    }
+    regionPanX = std::clamp(regionPanX, -1.0, 1.0);
+    regionPanY = std::clamp(regionPanY, -1.0, 1.0);
+    return regioned;
+  };
+  const auto shakeOffsets = [](double strength, double t, double& zoom, double& x, double& y) {
+    if (strength <= 0) return;
+    const double a = strength * 0.025;
+    x = a * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;
+    y = a * (std::sin(t * 11.3 + 0.7) + 0.5 * std::sin(t * 23.9 + 2.4) + 0.25 * std::sin(t * 47.1)) / 1.75;
+    zoom *= 1 + 2.2 * a;
+  };
+  const auto baseEffects = [](Painter& p, const Segment& g, std::vector<uint8_t>& previous, const Painter::GradeLut& lut) {
+    p.FxMirror(g.mirror);
+    p.FxMotionBlur(g.mblur, previous);
+    p.ApplyLut(lut);
+    p.FxBlur(g.blur);
+    p.FxSharpen(g.sharpen);
+    p.FxGlow(g.glow);
+    p.FxChroma(g.chroma);
+    p.FxPosterize(g.posterize);
+    p.FxPixelate(g.pixelate);
+  };
+  const auto cpuLooks = [](Painter& p, const Segment& g, double t) {
+    p.FxZoomBlur(g.zblur);
+    p.FxColorPop(g.pop, g.popHue);
+    p.FxGlitch(g.glitch, int64_t(t * 60));
+    p.FxVhs(g.vhs, t);
+  };
+  const auto finishEffects = [](Painter& p, const Segment& g, double flash) {
+    p.FxVignette(g.vignette);
+    p.FxGrain(g.grain);
+    p.FxLetterbox(g.letterbox);
+    if (flash > 0) p.Grade(1, 1, 1, flash, RGB(255, 255, 255));
   };
   auto drawOverlays = [&](double t) {
+    const int mode = studio::CameraModeAt(s.cameraCuts, t);
+    std::size_t camera = s.overlays.size();
+    if (mode == 2) {
+      // Overlays are stably sorted by layer, so the topmost active webcam wins.
+      for (std::size_t k = s.overlays.size(); k > 0; --k) {
+        const auto& x = s.overlays[k - 1];
+        if (x.webcam && t >= x.at && t < x.at + x.dur) { camera = k - 1; break; }
+      }
+    }
+    bool facecamDrawn = false;
     for (size_t k = 0; k < s.overlays.size(); ++k) {
       const auto& x = s.overlays[k];
       auto& o = ovs[k];
       if (t < x.at || t >= x.at + x.dur) {
-        if (o.opened && !o.closed && t >= x.at + x.dur) { o.v.reset(); o.a.reset(); o.img.clear(); o.closed = true; }
+        if (o.opened && !o.closed && t >= x.at + x.dur) { o.v.reset(); o.a.reset(); o.img.clear(); o.fxPainter.reset(); o.fxPrevious.clear(); o.closed = true; }
         continue;
       }
+      const bool full = mode == 2 && k == camera;
+      if (x.webcam && (mode == 1 || (mode == 2 && !full))) continue;
       if (!openOv(k)) continue;
       const double lt = t - x.at;
-      double op = x.opacity * ovFade(x, lt);
-      op *= x.kf.At("opacity", lt, x.opacity) / std::max(1e-6, x.opacity);
+      double op = x.OpacityAt(lt);
       double dw = x.kf.At("w", lt, x.w) * ow, cxp = x.kf.At("x", lt, x.x) * ow, cyp = x.kf.At("y", lt, x.y) * oh;
+      const auto look = x.LookAt(lt);
+      if (look.shake > 0) {
+        const double travel = look.shake * dw * 0.035;
+        cxp += travel * (std::sin(31 * lt) + 0.5 * std::sin(53 * lt));
+        cyp += travel * (std::sin(27 * lt) + 0.5 * std::sin(47 * lt));
+      }
       double rotNow = x.kf.At("rot", lt, x.rot) + x.spin * lt, scale = 1;
       // entrance animation (same curves as the Studio preview)
       if (x.anim != "none" && lt < x.animDur) {
@@ -2666,7 +2944,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       dw *= scale;
       if (x.image) {
         const double dh = dw * o.ih / o.iw, sh = std::min(dw, dh);
-        if (x.Fancy() || rotNow != 0) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
+        if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
         else painter.Overlay(o.img.data(), LONG(o.iw * 4), int(o.iw), int(o.ih), true, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
         continue;
       }
@@ -2683,12 +2961,62 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       else if (SUCCEEDED(buf->Lock(&raw, nullptr, nullptr))) { scan0 = raw; pitch = LONG(o.v->w * 4); }
       else continue;
       if (pitch > 0) {
-        const double dh = dw * o.v->h / o.v->w, sh = std::min(dw, dh);
-        if (x.Fancy() || rotNow != 0) painter.OverlayFx(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, rotNow);
-        else painter.Overlay(scan0, pitch, int(o.v->w), int(o.v->h), false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
+        int sw = int(o.v->w), shgt = int(o.v->h);
+        const double dh = dw * shgt / sw, sh = std::min(dw, dh);
+        double zoom = 1, panX = 0, panY = 0, flash = 0;
+        Segment effects;
+        const Segment neutral;
+        const bool hasEffects = !x.id.empty() && applyRegions(x.id, t, neutral, effects, zoom, panX, panY, flash);
+        const bool hasMasks = std::any_of(o.masks.begin(), o.masks.end(), [&](const auto* mask) { return maskActive(*mask, t); });
+        if (hasEffects || hasMasks) {
+          // Keep one reusable surface at source aspect, bounded by the export size.
+          if (!o.fxPainter) {
+            const double ratio = std::min({1.0, double(ow) / sw, double(oh) / shgt});
+            auto surface = std::make_unique<Painter>();
+            if (!surface->Init(std::max(2, int(sw * ratio)), std::max(2, int(shgt * ratio)), L"", 0)) {
+              if (l2) b2->Unlock2D(); else buf->Unlock();
+              throw std::runtime_error("Could not allocate a webcam effect surface");
+            }
+            o.fxPainter = std::move(surface);
+          }
+          auto& surface = *o.fxPainter;
+          double sx = 0, sy = 0;
+          shakeOffsets(effects.shake, t, zoom, sx, sy);
+          const LONG nw = std::clamp<LONG>(LONG(sw / zoom), 1, sw);
+          const LONG nh = std::clamp<LONG>(LONG(shgt / zoom), 1, shgt);
+          const LONG left = std::clamp<LONG>(LONG((sw - nw) * (1 + panX) / 2 + sx * sw), 0, sw - nw);
+          const LONG top = std::clamp<LONG>(LONG((shgt - nh) * (1 + panY) / 2 + sy * shgt), 0, shgt - nh);
+          surface.Draw(scan0, pitch, {left, top, left + nw, top + nh});
+          if (effects.mblur <= 0) o.fxPrevious.clear();
+          if (hasEffects) {
+            baseEffects(surface, effects, o.fxPrevious, Painter::MakeLut(effects));
+            cpuLooks(surface, effects, t);
+            finishEffects(surface, effects, flash);
+          }
+          if (hasMasks) {
+            for (const auto* mask : o.masks)
+              if (maskActive(*mask, t)) surface.Censor(*mask, t);
+          }
+          GdiFlush();
+          scan0 = surface.bits;
+          sw = surface.ow;
+          shgt = surface.oh;
+          pitch = LONG(sw * 4);
+        } else {
+          o.fxPrevious.clear();
+        }
+        if (full) {
+          const double width = std::max(double(ow), double(oh) * o.v->w / o.v->h);
+          const double height = width * o.v->h / o.v->w;
+          if (x.Fancy(look)) painter.OverlayFx(scan0, pitch, sw, shgt, false, ow / 2.0, oh / 2.0, width, height, 1, 0, 0, x.border, x, look, 0);
+          else painter.Overlay(scan0, pitch, sw, shgt, false, ow / 2.0, oh / 2.0, width, height, 1, 0, 0, x.border);
+          facecamDrawn = true;
+        } else if (x.Fancy(look) || rotNow != 0) painter.OverlayFx(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border, x, look, rotNow);
+        else painter.Overlay(scan0, pitch, sw, shgt, false, cxp, cyp, dw, dh, op, x.radius * sh, x.borderW * sh, x.border);
       }
       if (l2) b2->Unlock2D(); else buf->Unlock();
     }
+    return facecamDrawn;
   };
   // ducking state (follows the game + voice bus, pulls the music bus down)
   float duckEnv = 0, duckGain = 1;
@@ -2699,7 +3027,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     if (t.opened) return !t.closed && t.v;
     t.opened = true;
     t.v = std::make_unique<VSource>();
-    if (!t.v->Open(t.g->src, t.g->start)) { t.v.reset(); return false; }
+    const double srcStart = t.g->reverse ? t.g->start : t.map.Src(std::max(0.0, renderRange.start - t.at));
+    if (!t.v->Open(t.g->src, srcStart)) { t.v.reset(); return false; }
     t.crop = cropFor(t.v->w, t.v->h, t.g);
     t.dst = dstFor(t.crop);
     for (size_t ai = 0; ai < t.v->audio.size(); ++ai) {
@@ -2707,7 +3036,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       auto in = std::make_unique<AudioIn>();
       // the mic (2nd sound track) can be cleaned; it starts reading 1 s early so the noise is learned by the cut
       const bool clean = ai == 1 && s.micClean > 0 && !t.g->reverse;
-      if (in->Open(t.g->src, clean ? std::max(0.0, t.g->start - 1.0) : t.g->start, si)) {
+      const double audioStart = srcStart > t.g->start ? std::max(t.g->start, srcStart - 0.35) : t.g->start;
+      if (in->Open(t.g->src, clean ? std::max(0.0, audioStart - 1.0) : audioStart, si)) {
         if (clean) in->dn = std::make_unique<Denoise>(int(in->rate), s.micClean);
         t.a.push_back(std::move(in));
       } else t.a.push_back(nullptr);
@@ -2763,15 +3093,21 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   };
 
   // ---- audio: rendered in 0.1 s chunks just ahead of the video ----
-  const int64_t totalSamples = int64_t(outDur * kRate);
+  const int64_t totalSamples = int64_t(renderDur * kRate);
   int64_t audioDone = 0;
+  studio::Limiter limiter(s.limiterCeiling * 32768.0, kRate);
   auto renderAudio = [&](int64_t upTo) {
     if (!haveAudio) return;
     upTo = std::min(upTo, totalSamples);
     while (audioDone < upTo && !cancel) {
       const size_t n = size_t(std::min<int64_t>(4800, totalSamples - audioDone));
       std::vector<float> out(n * 2, 0.f);
-      const double w0 = double(audioDone) / kRate, w1 = double(audioDone + int64_t(n)) / kRate;
+      const double audioTime = double(audioDone) / kRate;
+      const double w0 = renderRange.TimelineAt(audioTime);
+      const double w1 = renderRange.TimelineAt(double(audioDone + int64_t(n)) / kRate);
+      const unsigned audible = (s.gameVol > 0 ? 1u : 0u) | (s.micVol > 0 ? 2u : 0u) |
+        (s.musicVol > 0 ? 4u : 0u) | (s.sfxVol > 0 ? 8u : 0u);
+      const auto censor = studio::AudioCensorFrames(s.audioCensors, w0, kRate, n, audible);
       for (size_t k = 0; k < tr.size(); ++k) {
         Track& t = tr[k];
         if (t.at >= w1 || t.at + t.dur <= w0 || t.closed) continue;
@@ -2801,7 +3137,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           }
           for (size_t si = 0; si < t.a.size(); ++si) {
             if (!t.a[si]) continue;
-            const double v = g * (si == 0 ? s.gameVol : s.micVol);
+            const bool muted = !censor.empty() && (censor[i].mask & (si == 0 ? 1u : 2u));
+            const double v = muted ? 0 : g * (si == 0 ? s.gameVol : s.micVol) *
+              studio::VolumeAt(s.audioAutomation[si == 0 ? 0 : 1], w0 + double(i) / kRate);
             for (int q = 0; q < nt; ++q) {
               float l = 0, r2 = 0;
               if (t.g->reverse) {
@@ -2831,7 +3169,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (lt < 0 || lt >= x.dur) continue;
           float l, r2;
           in->At(x.from + lt, l, r2);
-          const double g = x.vol * ovFade(x, lt) * s.gameVol;
+          const double g = !censor.empty() && (censor[i].mask & 1u) ? 0 : x.vol * x.FadeAt(lt) * s.gameVol *
+            studio::VolumeAt(s.audioAutomation[0], w0 + double(i) / kRate);
           out[i * 2] += float(l * g);
           out[i * 2 + 1] += float(r2 * g);
         }
@@ -2854,7 +3193,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           float l, r2;
           in->At(a.from + tl, l, r2);
           auto& bus = a.sfx ? sfx : mus;
-          gain *= a.sfx ? s.sfxVol : s.musicVol;
+          const bool muted = !censor.empty() && (censor[i].mask & (a.sfx ? 8u : 4u));
+          gain *= muted ? 0 : (a.sfx ? s.sfxVol : s.musicVol) *
+            studio::VolumeAt(s.audioAutomation[a.sfx ? 3 : 2], w0 + double(i) / kRate);
           bus[i * 2] += float(l * gain);
           bus[i * 2 + 1] += float(r2 * gain);
         }
@@ -2862,18 +3203,31 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       for (size_t i = 0; i < n; ++i) {
         const float gf = float(1 - globalFade(w0 + double(i) / kRate)), gm = s.fadeMusic ? gf : 1.f;
-        if (s.duck) {
+        if (!s.micDuckGains.empty()) {
+          const size_t last = s.micDuckGains.size() - 1;
+          const double f = std::clamp((w0 + double(i) / kRate) / s.micDuckStep, 0.0, double(last));
+          const size_t j = size_t(f);
+          const double a = s.micDuckGains[j], b = s.micDuckGains[std::min(j + 1, last)];
+          duckGain = float((a + (b - a) * (f - j)) / 255);
+        } else if (s.duck) {
           const float lvl = std::max(std::fabs(out[i * 2]), std::fabs(out[i * 2 + 1])) / 32768.f;
           duckEnv = lvl > duckEnv ? duckEnv + (lvl - duckEnv) * duckAtk : duckEnv * duckRel;
           const float target = duckEnv > 0.02f ? float(s.duckLevel) : 1.f;
           duckGain += (target - duckGain) * (target < duckGain ? duckDown : duckUp);
         }
-        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf;
-        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf;
+        const float bleep = censor.empty() || censor[i].tone == 0 ? 0.f :
+          float(32768 * censor[i].tone * gf * std::sin(6.283185307179586 * 1000 * (w0 + double(i) / kRate)));
+        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf + bleep;
+        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf + bleep;
       }
       std::vector<int16_t> pcm(out.size());
-      for (size_t i = 0; i < out.size(); ++i) pcm[i] = int16_t(std::clamp(out[i], -32768.f, 32767.f));
-      writeAudio(pcm, int64_t(w0 * 1e7));
+      for (size_t i = 0; i < out.size(); i += 2) {
+        const double left = out[i] * s.masterVol, right = out[i + 1] * s.masterVol;
+        const double gain = limiter.Gain(std::max(std::fabs(left), std::fabs(right)));
+        pcm[i] = int16_t(std::clamp(left * gain, -32768.0, 32767.0));
+        pcm[i + 1] = int16_t(std::clamp(right * gain, -32768.0, 32767.0));
+      }
+      writeAudio(pcm, int64_t(audioTime * 1e7));
       audioDone += int64_t(n);
     }
   };
@@ -2952,70 +3306,23 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         if (nlocked) { if (nl2) nb2->Unlock2D(); else nbuf->Unlock(); }
       }
     }
-    // effect regions (A -> B) on top of the clip's own settings, eased in / out
     Segment Gm;
-    bool regioned = false;
-    double regionZoom = 1, regionPanX = 0, regionPanY = 0;
-    for (const auto& r : s.fxRegions) {
-      if (t < r.start || t >= r.end) continue;
-      double k = 1;
-      if (r.rampIn > 0) k = std::min(k, (t - r.start) / r.rampIn);
-      if (r.rampOut > 0) k = std::min(k, (r.end - t) / r.rampOut);
-      k = std::clamp(k, 0.0, 1.0);
-      k = k * k * (3 - 2 * k);
-      if (!regioned) { Gm = *T.g; regioned = true; }
-      Gm.blur = std::min(1.0, Gm.blur + r.blur * k);
-      Gm.sharpen = std::min(1.0, Gm.sharpen + r.sharpen * k);
-      Gm.glow = std::min(1.0, Gm.glow + r.glow * k);
-      Gm.vignette = std::min(1.0, Gm.vignette + r.vignette * k);
-      Gm.shake = std::min(1.0, Gm.shake + r.shake * k);
-      Gm.chroma = std::min(1.0, Gm.chroma + r.chroma * k);
-      Gm.grain = std::min(1.0, Gm.grain + r.grain * k);
-      Gm.letterbox = std::min(1.0, Gm.letterbox + r.letterbox * k);
-      Gm.pixelate = std::min(1.0, Gm.pixelate + r.pixelate * k);
-      Gm.posterize = std::min(1.0, Gm.posterize + r.posterize * k);
-      Gm.mblur = std::min(1.0, Gm.mblur + r.mblur * k);
-      Gm.glitch = std::min(1.0, Gm.glitch + r.glitch * k);
-      Gm.zblur = std::min(1.0, Gm.zblur + r.zblur * k);
-      Gm.vhs = std::min(1.0, Gm.vhs + r.vhs * k);
-      if (r.pop > 0) { Gm.pop = std::min(1.0, Gm.pop + r.pop * k); Gm.popHue = r.popHue; }
-      Gm.exposure += r.exposure * k;
-      Gm.temp = std::clamp(Gm.temp + r.temp * k, -1.0, 1.0);
-      Gm.tint = std::clamp(Gm.tint + r.tint * k, -1.0, 1.0);
-      Gm.hi = std::clamp(Gm.hi + r.hi * k, -1.0, 1.0);
-      Gm.sh = std::clamp(Gm.sh + r.sh * k, -1.0, 1.0);
-      Gm.vib = std::clamp(Gm.vib + r.vib * k, -1.0, 1.0);
-      Gm.contrast *= 1 + (r.contrast - 1) * k;
-      Gm.sat *= 1 + (r.sat - 1) * k;
-      regionZoom *= 1 + (r.zoom - 1) * k;
-      regionPanX += r.panX * k;
-      regionPanY += r.panY * k;
-      if (r.splitAmt > 0) {
-        for (int c = 0; c < 3; ++c) { Gm.splitSh[c] = r.splitSh[c]; Gm.splitHi[c] = r.splitHi[c]; }
-        Gm.splitAmt = Gm.splitAmt * (1 - k) + r.splitAmt * k;
-      }
-    }
-    regionPanX = std::clamp(regionPanX, -1.0, 1.0);
-    regionPanY = std::clamp(regionPanY, -1.0, 1.0);
+    double regionZoom = 1, regionPanX = 0, regionPanY = 0, regionFlash = 0;
+    const bool regioned = applyRegions({}, t, *T.g, Gm, regionZoom, regionPanX, regionPanY, regionFlash);
     // camera shake / kill punch-in: move and tighten the crop for this frame
     RECT crop = T.crop;
     if (!T.g->kf.Empty()) {  // animated zoom / pan: the crop follows the keyframes at this source time
       Segment kg;
-      kg.zoom = std::clamp(T.g->kf.At("zoom", src, T.g->zoom), 1.0, 4.0);
-      kg.panX = std::clamp(T.g->kf.At("panX", src, T.g->panX < 0 ? s.cropX : T.g->panX), 0.0, 1.0);
-      kg.panY = std::clamp(T.g->kf.At("panY", src, T.g->panY), 0.0, 1.0);
+      kg.zoom = std::clamp(T.g->kf.At("zoom", srcOut, T.g->zoom), 1.0, 4.0);
+      kg.panX = std::clamp(T.g->kf.At("panX", srcOut, T.g->panX < 0 ? s.cropX : T.g->panX), 0.0, 1.0);
+      kg.panY = std::clamp(T.g->kf.At("panY", srcOut, T.g->panY), 0.0, 1.0);
       crop = cropFor(T.v->w, T.v->h, &kg);
     }
     const Segment& G = regioned ? Gm : *T.g;
-    double zx = regionZoom, ox = 0, oy = 0, flash = 0;
-    if (G.shake > 0) {
-      const double A = G.shake * 0.025;
-      ox = A * (std::sin(t * 13.1) + 0.5 * std::sin(t * 29.7 + 1.3) + 0.25 * std::sin(t * 51.3 + 2.1)) / 1.75;
-      oy = A * (std::sin(t * 11.3 + 0.7) + 0.5 * std::sin(t * 23.9 + 2.4) + 0.25 * std::sin(t * 47.1)) / 1.75;
-      zx *= 1 + 2.2 * A;
-    }
+    double zx = regionZoom, ox = 0, oy = 0, flash = regionFlash;
+    shakeOffsets(G.shake, t, zx, ox, oy);
     for (double k : G.kills) {
-      const double dk = src - k;
+      const double dk = srcOut - k;
       if (dk < 0 || dk > 0.4) continue;
       if (G.punch) { const double p = 1 - dk / 0.4; zx *= 1 + 0.12 * p * p; }
       if (G.flash && dk < 0.25) flash = std::max(flash, 0.65 * std::pow(1 - dk / 0.25, 2));
@@ -3060,16 +3367,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       painter.Draw(scan0, pitch, crop, T.dst, s.fill == "blur");
     }
     if (!cached) { if (locked2d) b2->Unlock2D(); else buf->Unlock(); }
-    painter.FxMirror(G.mirror);
-    painter.FxMotionBlur(G.mblur, T.mbPrev);
-    if (regioned) painter.ApplyLut(Painter::MakeLut(G));
-    else painter.ApplyLut(T.lut);
-    painter.FxBlur(G.blur);
-    painter.FxSharpen(G.sharpen);
-    painter.FxGlow(G.glow);
-    painter.FxChroma(G.chroma);
-    painter.FxPosterize(G.posterize);
-    painter.FxPixelate(G.pixelate);
+    if (regioned) baseEffects(painter, G, T.mbPrev, Painter::MakeLut(G));
+    else baseEffects(painter, G, T.mbPrev, T.lut);
     bool gpuDone = false;
     if (useGpu && (G.zblur > 0 || G.pop > 0 || G.glitch > 0 || G.vhs > 0)) {
       std::vector<GpuFx::Pass> passes;
@@ -3085,23 +3384,17 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (G.vhs > 0) { GpuFx::Pass q; q.kind = GpuFx::Vhs; q.amt = float(G.vhs); q.t = float(t); passes.push_back(q); }
       GdiFlush();
       gpuDone = gpu.Run(painter.bits, passes);
-      if (!gpuDone) {  // the GPU gave up mid-export: finish on the CPU
+      if (!gpuDone) {
         useGpu = false;
         Log("export: %s, continuing on the CPU", gpu.error().c_str());
         std::lock_guard lk(g_rendM);
         g_renderer = "CPU (GPU stopped: " + gpu.error() + ")";
       }
     }
-    if (!gpuDone) {
-      painter.FxZoomBlur(G.zblur);
-      painter.FxColorPop(G.pop, G.popHue);
-      painter.FxGlitch(G.glitch, int64_t(t * 60));
-      painter.FxVhs(G.vhs, t);
-    }
-    painter.FxVignette(G.vignette);
-    painter.FxGrain(G.grain);
-    painter.FxLetterbox(G.letterbox);
-    if (flash > 0) painter.Grade(1, 1, 1, flash, RGB(255, 255, 255));
+    if (!gpuDone) cpuLooks(painter, G, t);
+    finishEffects(painter, G, flash);
+    const double opacity = std::clamp(T.g->kf.At("opacity", srcOut, T.g->opacity), 0.0, 1.0);
+    if (opacity < 1) painter.Grade(1, 1, 1, 1 - opacity, RGB(0, 0, 0));
     double fa = 0;
     if (G.fadeIn > 0 && lt < G.fadeIn) fa = std::max(fa, 1 - lt / G.fadeIn);
     if (G.fadeOut > 0 && lt > T.dur - G.fadeOut) fa = std::max(fa, (lt - (T.dur - G.fadeOut)) / G.fadeOut);
@@ -3110,7 +3403,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   };
 
   const int64_t frameDur = 10'000'000 / ofps;
-  const int64_t totalFrames = std::max<int64_t>(1, int64_t(outDur * ofps));
+  const int64_t totalFrames = std::max<int64_t>(1, int64_t(renderDur * ofps));
   const DWORD bytes = DWORD(ow) * oh * 4;
 
   // ---- encode thread: colour conversion + encoder, while this thread draws the next frame ----
@@ -3192,8 +3485,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 
   for (int64_t f = 0; f < totalFrames && !cancel; ++f) {
     const auto d0 = std::chrono::steady_clock::now();
-    const double t = double(f) / ofps;
-    renderAudio(int64_t((t + 0.3) * kRate));
+    const double outputTime = double(f) / ofps;
+    const double t = renderRange.TimelineAt(outputTime);
+    renderAudio(int64_t((outputTime + 0.3) * kRate));
     // which tracks are on screen (two during a transition)
     int a = -1, b = -1;
     for (size_t k = 0; k < tr.size(); ++k) {
@@ -3222,14 +3516,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       if (p > 0.5) { shown = b; shownSrc = srcB; } else shownSrc = srcA;
     }
     painter.Use(0);
-    drawOverlays(t);
-    for (const auto& c0 : s.censors)  // after the video and overlays, under titles
-      if (t >= c0.start && t < c0.end) {
-        Spec::Censor c = c0;
-        const double lt = t - c0.start;
-        c.x = c0.kf.At("x", lt, c0.x); c.y = c0.kf.At("y", lt, c0.y); c.w = c0.kf.At("w", lt, c0.w); c.h = c0.kf.At("h", lt, c0.h);
-        painter.Censor(c);
-      }
+    const bool facecamDrawn = drawOverlays(t);
+    for (const auto& mask : s.censors)  // canvas masks run after the overlays
+      if (mask.targetOverlay.empty() && maskActive(mask, t)) painter.Censor(mask, t);
     for (const auto& z0 : s.vizzes)
       if (t >= z0.start && t < z0.end) {
         if (z0.kf.Empty()) { painter.Visualizer(z0, t); continue; }
@@ -3250,7 +3539,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           painter.DrawTitle(k2, t, tt.style == "killfeed" ? kf++ : 0);
         }
     }
-    if (s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc, s.inputsX, s.inputsY, s.inputsScale);
+    if (!facecamDrawn && s.inputs && tr[shown].opened) painter.Inputs(tr[shown].inputs, shownSrc, s.inputsX, s.inputsY, s.inputsScale);
     painter.Grade(1, 1, 1, globalFade(t), RGB(0, 0, 0));  // whole-video fade covers everything
 
     GdiFlush();
@@ -3272,7 +3561,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       queue.push_back(std::move(fr));
     }
     qcv.notify_all();
-    progress = float(t / std::max(0.1, outDur));
+    progress = float(outputTime / std::max(0.1, renderDur));
   }
   stopEncoder();
   renderAudio(totalSamples);
@@ -3284,7 +3573,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     char buf[400];
     snprintf(buf, sizeof(buf),
              "{\"secs\":%.2f,\"fps\":%.1f,\"speed\":%.2f,\"drawMs\":%.2f,\"encodeMs\":%.2f,\"waitMs\":%.2f,\"decode\":\"%s\",\"nv12\":%s}",
-             secs, n / std::max(0.001, secs), outDur / std::max(0.001, secs), drawNs / 1e6 / n, encNs / 1e6 / n, waitNs / 1e6 / n,
+             secs, n / std::max(0.001, secs), renderDur / std::max(0.001, secs), drawNs / 1e6 / n, encNs / 1e6 / n, waitNs / 1e6 / n,
              g_decodedOnGpu > 0 ? (g_decodedOnCpu > 0 ? "mixed" : "GPU") : "CPU", nv12 ? "true" : "false");
     std::lock_guard lk(g_rendM);
     g_stats = buf;
@@ -3327,7 +3616,11 @@ std::string B64(const std::vector<uint8_t>& d) {
   }
   return o;
 }
-bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
+// The cache thread checks this between decode batches. Cancelled jobs never cache a "no audio" result.
+std::atomic<uint64_t> g_analysisGeneration{0};
+
+bool BuildPeaks(const std::wstring& media, const std::wstring& out, uint64_t generation) {
+  if (generation != g_analysisGeneration.load()) return false;
   com_ptr<IMFSourceReader> r;
   if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, r.put()))) return false;
   std::vector<DWORD> streams;
@@ -3356,8 +3649,9 @@ bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
       const int64_t per = std::max<int64_t>(1, in.rate / rate);
       int64_t done = 0;
       for (;;) {
+        if (generation != g_analysisGeneration.load()) return false;
         in.Ensure(done + in.rate);  // ~1 s at a time
-        if (in.base < 0) break;
+        if (!in.haveBase) break;
         const int64_t have = in.base + int64_t(in.buf.size() / 2);
         while (done + per <= have || (in.eof && done < have)) {
           float m = 0;
@@ -3376,6 +3670,7 @@ bool BuildPeaks(const std::wstring& media, const std::wstring& out) {
     json += (k ? ",\"" : "\"") + B64(pk) + "\"";
   }
   json += "]}";
+  if (generation != g_analysisGeneration.load()) return false;
   FILE* f = _wfopen(out.c_str(), L"wb");
   if (!f) return false;
   fwrite(json.data(), 1, json.size(), f);
@@ -3406,8 +3701,9 @@ void FftInPlace(std::vector<std::complex<float>>& a) {
     }
   }
 }
-bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
+bool BuildSpectrum(const std::wstring& media, const std::wstring& out, uint64_t generation) {
   constexpr int kFps = 30, kBands = 64, kN = 2048;
+  if (generation != g_analysisGeneration.load()) return false;
   com_ptr<IMFSourceReader> r;
   if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, r.put()))) return false;
   std::vector<DWORD> streams;
@@ -3441,9 +3737,10 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
     for (int b = 0; b <= kBands; ++b)
       edge[b] = std::clamp(int(40.0 * std::pow(hiHz / 40.0, double(b) / kBands) * kN / in.rate), 1, kN / 2 - 1);
     for (size_t f = 0; f < frames; ++f) {
+      if (generation != g_analysisGeneration.load()) return false;
       const int64_t center = int64_t(double(f) / kFps * in.rate), from = center - kN / 2;
       in.Ensure(center + kN / 2);
-      if (in.base < 0) break;
+      if (!in.haveBase) break;
       const int64_t have = in.base + int64_t(in.buf.size() / 2);
       for (int i = 0; i < kN; ++i) {
         const int64_t s = from + i;
@@ -3473,6 +3770,7 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
   }
   std::string json = "{\"ok\":true,\"fps\":" + std::to_string(kFps) + ",\"bands\":" + std::to_string(kBands) +
                      ",\"dur\":" + std::to_string(dur) + ",\"data\":\"" + B64(q) + "\"}";
+  if (generation != g_analysisGeneration.load()) return false;
   FILE* f = _wfopen(out.c_str(), L"wb");
   if (!f) return false;
   fwrite(json.data(), 1, json.size(), f);
@@ -3480,48 +3778,119 @@ bool BuildSpectrum(const std::wstring& media, const std::wstring& out) {
   return true;
 }
 
+// Copy the recorded AAC packets so preparing a mic preview never decodes video.
+bool BuildMicPreview(const std::wstring& media, const std::wstring& out, uint64_t generation) {
+  com_ptr<IMFSourceReader> reader;
+  if (FAILED(MFCreateSourceReaderFromURL(media.c_str(), nullptr, reader.put()))) return false;
+  DWORD stream = 0;
+  int audioCount = 0;
+  com_ptr<IMFMediaType> type;
+  for (;; ++stream) {
+    com_ptr<IMFMediaType> native;
+    const HRESULT hr = reader->GetNativeMediaType(stream, 0, native.put());
+    if (hr == MF_E_INVALIDSTREAMNUMBER) return false;
+    GUID major{};
+    if (SUCCEEDED(hr) && SUCCEEDED(native->GetGUID(MF_MT_MAJOR_TYPE, &major)) &&
+        major == MFMediaType_Audio && ++audioCount == 2) { type = std::move(native); break; }
+  }
+  GUID subtype{};
+  if (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFAudioFormat_AAC ||
+      FAILED(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE)) ||
+      FAILED(reader->SetStreamSelection(stream, TRUE))) return false;
+  const auto offset = SourceTimeOffset(reader.get(), media, stream);
+  com_ptr<IMFSinkWriter> writer;
+  DWORD output = 0;
+  if (FAILED(MFCreateSinkWriterFromURL(out.c_str(), nullptr, nullptr, writer.put())) ||
+      FAILED(writer->AddStream(type.get(), &output)) ||
+      FAILED(writer->SetInputMediaType(output, type.get(), nullptr)) ||
+      FAILED(writer->BeginWriting())) return false;
+  bool wrote = false;
+  while (generation == g_analysisGeneration.load()) {
+    com_ptr<IMFSample> sample;
+    DWORD flags = 0;
+    LONGLONG time = 0;
+    if (FAILED(reader->ReadSample(stream, 0, nullptr, &flags, &time, sample.put()))) return false;
+    if (sample && time + offset >= 0) {
+      if (FAILED(sample->SetSampleTime(time + offset)) ||
+          FAILED(writer->WriteSample(output, sample.get()))) return false;
+      wrote = true;
+    }
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return wrote && SUCCEEDED(writer->Finalize());
+  }
+  return false;
+}
+
+enum class AnalysisKind { Peaks, Spectrum, Mic };
 std::mutex g_peakM;
-std::deque<std::pair<std::wstring, bool>> g_peakQ;  // media, spectrum?
+struct AnalysisJob {
+  std::wstring media, out;
+  AnalysisKind kind;
+  uint64_t generation;
+};
+std::deque<AnalysisJob> g_peakQ;
 std::set<std::wstring> g_peakBusy;
 bool g_peakThread = false;
 }  // namespace
 
-static std::string CacheRequest(const std::wstring& media, bool spectrum) {
-  const std::wstring path = spectrum ? SpectrumPath(media) : PeaksPath(media);
-  if (path.empty()) return "{\"ok\":false,\"error\":\"missing\"}";
-  {
-    std::lock_guard lk(g_peakM);
-    WIN32_FILE_ATTRIBUTE_DATA fa{};
-    if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0)
-      return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";  // the app reads the file itself
+static std::string CacheRequest(const std::wstring& media, AnalysisKind kind) {
+  std::wstring path;
+  if (kind == AnalysisKind::Mic) {
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(media.c_str(), GetFileExInfoStandard, &attr)) return "{\"ok\":false}";
+    const auto stamp = (uint64_t(attr.ftLastWriteTime.dwHighDateTime) << 32) | attr.ftLastWriteTime.dwLowDateTime;
+    const std::wstring dir = AppDataDir() + L"\\mic-preview";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    path = dir + L"\\" + std::to_wstring(std::hash<std::wstring>{}(media)) + L"_" + std::to_wstring(stamp) + L".mp4";
+  } else {
+    path = kind == AnalysisKind::Spectrum ? SpectrumPath(media) : PeaksPath(media);
   }
+  if (path.empty()) return "{\"ok\":false,\"error\":\"missing\"}";
   std::lock_guard lk(g_peakM);
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+    if (kind == AnalysisKind::Mic && !fa.nFileSizeHigh && !fa.nFileSizeLow) return "{\"ok\":false}";
+    if (fa.nFileSizeHigh || fa.nFileSizeLow) return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+  }
   if (!g_peakBusy.count(path)) {
     g_peakBusy.insert(path);
-    g_peakQ.push_back({media, spectrum});
+    AnalysisJob job{media, path, kind, g_analysisGeneration.load()};
+    if (kind == AnalysisKind::Mic) g_peakQ.push_front(std::move(job));
+    else g_peakQ.push_back(std::move(job));
     if (!g_peakThread) {
       g_peakThread = true;
       std::thread([] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         for (;;) {
-          std::wstring m;
-          bool spec = false;
+          AnalysisJob job;
           {
             std::lock_guard lk2(g_peakM);
             if (g_peakQ.empty()) { g_peakThread = false; break; }
-            m = g_peakQ.front().first;
-            spec = g_peakQ.front().second;
+            job = std::move(g_peakQ.front());
             g_peakQ.pop_front();
           }
-          const std::wstring out = spec ? SpectrumPath(m) : PeaksPath(m);
+          const auto& out = job.out;
+          const bool spec = job.kind == AnalysisKind::Spectrum;
+          const bool mic = job.kind == AnalysisKind::Mic;
+          const auto temp = out + L".partial.mp4";
           bool built = false;
-          try { built = !out.empty() && (spec ? BuildSpectrum(m, out) : BuildPeaks(m, out)); } catch (...) { Log("Peaks: %s", DescribeException().c_str()); }
-          if (!out.empty() && !built) {
-            FILE* f = _wfopen(out.c_str(), L"wb");  // remember "no audio" so we don't retry forever
-            if (f) { fputs(spec ? "{\"ok\":true,\"fps\":30,\"bands\":64,\"dur\":0,\"data\":\"\"}" : "{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f); fclose(f); }
-          }
+          try {
+            if (mic) built = BuildMicPreview(job.media, temp, job.generation);
+            else if (spec) built = BuildSpectrum(job.media, out, job.generation);
+            else built = BuildPeaks(job.media, out, job.generation);
+          } catch (...) { Log("Audio analysis: %s", DescribeException().c_str()); }
           std::lock_guard lk2(g_peakM);
+          if (job.generation == g_analysisGeneration.load()) {
+            if (mic && built) MoveFileExW(temp.c_str(), out.c_str(), MOVEFILE_REPLACE_EXISTING);
+            if (!built) {
+              FILE* f = _wfopen(out.c_str(), L"wb");
+              if (f) {
+                if (!mic) fputs(spec ? "{\"ok\":true,\"fps\":30,\"bands\":64,\"dur\":0,\"data\":\"\"}" : "{\"ok\":true,\"rate\":50,\"dur\":0,\"streams\":[]}", f);
+                fclose(f);
+              }
+            }
+          }
+          if (mic) DeleteFileW(temp.c_str());
           g_peakBusy.erase(out);
         }
         CoUninitialize();
@@ -3531,8 +3900,17 @@ static std::string CacheRequest(const std::wstring& media, bool spectrum) {
   return "{\"ok\":false,\"pending\":true}";
 }
 
-std::string PeaksRequest(const std::wstring& media) { return CacheRequest(media, false); }
-std::string SpectrumRequest(const std::wstring& media) { return CacheRequest(media, true); }
+std::string PeaksRequest(const std::wstring& media) { return CacheRequest(media, AnalysisKind::Peaks); }
+std::string SpectrumRequest(const std::wstring& media) { return CacheRequest(media, AnalysisKind::Spectrum); }
+
+std::string MicPreviewRequest(const std::wstring& media) { return CacheRequest(media, AnalysisKind::Mic); }
+
+void CancelAudioAnalysis() {
+  std::lock_guard lk(g_peakM);
+  ++g_analysisGeneration;
+  for (const auto& job : g_peakQ) g_peakBusy.erase(job.out);
+  g_peakQ.clear();
+}
 
 // ---------------- subtitles (whisper.cpp, offline) ----------------
 // transcribe\t{"src":..., "stream": -1 (all sound) | n, "model": "small", "lang": "auto"}
@@ -3792,10 +4170,8 @@ std::wstring ThumbPath(const std::wstring& mp4) {
 
 bool MakeThumbnail(const std::wstring& mp4, const std::wstring& jpg) {
   std::vector<DWORD> aud;
-  auto r = OpenDecoder(mp4, aud);
+  auto r = OpenDecoder(mp4, aud, false);
   if (!r) return false;
-  r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-  r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
   com_ptr<IMFMediaType> ct;
   r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, ct.put());
   UINT32 w = 0, hgt = 0;

@@ -5,18 +5,19 @@
 // Shares helpers with main.js ($, $$, h, rec, invoke, convertFileSrc, toast, fmtTime, clips, S, outDir, loadClips).
 
 const ST_PRESETS = {
-  yt1080: { group: "YouTube", label: "YouTube 1080p60", canvas: "16:9", short: 1080, fps: 60, kbps: 16000, note: "The standard upload: 1920×1080, 60 fps, 16 Mbps." },
+  yt1080: { group: "YouTube", label: "YouTube 1080p60", canvas: "16:9", short: 1080, fps: 60, kbps: 16000, note: "The standard upload: 1920×1080, up to 60 fps, 16 Mbps." },
   yt1440: { group: "YouTube", label: "YouTube 1440p60", canvas: "16:9", short: 1440, fps: 60, kbps: 30000, note: "Upscaled to 1440p. YouTube tends to keep 1440p+ uploads at higher quality, so they usually look cleaner, even from 1080p footage." },
   yt4k: { group: "YouTube", label: "YouTube 4K60", canvas: "16:9", short: 2160, fps: 60, kbps: 60000, note: "3840×2160. Biggest file, slowest export." },
   shorts: { group: "Vertical", label: "YouTube Shorts", canvas: "9:16", short: 1080, fps: 60, kbps: 16000, max: 180, note: "1080×1920 vertical. Shorts can be up to 3 minutes." },
-  tiktok: { group: "Vertical", label: "TikTok", canvas: "9:16", short: 1080, fps: 60, kbps: 12000, note: "1080×1920 vertical, 60 fps." },
-  reels: { group: "Vertical", label: "Instagram Reels", canvas: "9:16", short: 1080, fps: 30, kbps: 8000, note: "1080×1920 at 30 fps, what Instagram keeps anyway." },
-  x: { group: "Other", label: "X / Twitter", canvas: "16:9", short: 1080, fps: 60, kbps: 12000, max: 140, note: "1080p60. Free accounts can post up to 2:20." },
+  tiktok: { group: "Vertical", label: "TikTok", canvas: "9:16", short: 1080, fps: 60, kbps: 12000, note: "1080×1920 vertical, up to 60 fps." },
+  reels: { group: "Vertical", label: "Instagram Reels", canvas: "9:16", short: 1080, fps: 30, kbps: 8000, note: "1080×1920 at up to 30 fps." },
+  x: { group: "Other", label: "X / Twitter", canvas: "16:9", short: 1080, fps: 60, kbps: 12000, max: 140, note: "1080p at up to 60 fps. Free accounts can post up to 2:20." },
   discord10: { group: "Other", label: "Discord (under 10 MB)", short: 720, fps: 60, targetMB: 9.5, note: "720p, squeezed to fit the free upload limit." },
   discord50: { group: "Other", label: "Discord Nitro (under 50 MB)", short: 1080, fps: 60, targetMB: 48, note: "1080p, fits Nitro's limit." },
   custom: { group: "Other", label: "Custom", note: "Pick resolution, frame rate and bitrate yourself." },
 };
 const ST_CANVAS = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1 };
+const ST_TRACKED_CALLOUT = { text: "▼ Player", style: "box", pos: "custom", size: 4, color: "#fcc800" };
 const ST_TITLES = [
   { label: "Title", text: "MY TITLE", pos: "center", size: 10, style: "outline", color: "#ffffff", animIn: "pop", animOut: "fade" },
   { label: "Caption", text: "Caption text", pos: "bottom", size: 6, style: "box", color: "#ffffff", animIn: "fade", animOut: "fade" },
@@ -32,13 +33,13 @@ const ST_ANIM_IN = [["none", "None"], ["fade", "Fade"], ["pop", "Pop"], ["slide_
 const ST_ANIM_OUT = [["none", "None"], ["fade", "Fade"], ["slide_down", "Slide down"], ["pop", "Pop"]];
 
 let st = null; // studio project
-const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "" };
+const stUi = { rate: 1, tool: "select", ovEls: new Map(), peaks: new Map(), duckG: 1, pps: 40, sel: null, playing: false, t: 0, t0: 0, clock0: 0, idx: 0, raf: 0, ovSlot: null, ovSrc: "", maps: new Map(), undo: [], redo: [], drag: null, audio: new Map(), thumbs: new Map(), saveT: 0, binTab: "clips", file: "", revision: 0, savedRevision: 0, saveChain: Promise.resolve(), multi: [] };
 let edTab = "simple";
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ST_TRANS = [
-  ["dissolve", "Cross dissolve", "◐"], ["dip_black", "Dip to black", "●"], ["dip_white", "Flash white", "○"], ["zoom", "Zoom punch", "⊕"],
+  ["dissolve", "Cross dissolve", "◐"], ["dip_black", "Dip to black", "●"], ["dip_white", "Flash white", "○"], ["dip_amber", "Amber light leak", "☀"], ["zoom", "Zoom punch", "⊕"],
   ["whip_left", "Whip pan left", "⇇"], ["whip_right", "Whip pan right", "⇉"],
   ["push_left", "Push left", "←"], ["push_right", "Push right", "→"], ["push_up", "Push up", "↑"], ["push_down", "Push down", "↓"],
   ["slide_left", "Slide in left", "⇠"], ["slide_right", "Slide in right", "⇢"],
@@ -96,6 +97,7 @@ function cMap(c) {
   stUi.maps.set(c.id, { key, m });
   return m;
 }
+const stClipFrameTime = (clip, sourceTime) => clip.reverse ? clip.in + clip.out - sourceTime : sourceTime;
 const cOut = (c) => cMap(c).dur;
 // where every clip sits on the timeline; transitions overlap the clip before with the clip after
 function stTimes() {
@@ -104,8 +106,11 @@ function stTimes() {
   let acc = 0;
   for (let i = 0; i < n; i++) {
     const c = st.clips[i];
-    let d = i + 1 < n && c.tr ? Math.min(c.tr.dur, 0.45 * Math.min(dur[i], dur[i + 1])) : 0;
-    if (d < 0.02) d = 0;
+    // Match the Windows exporter when loading projects with out-of-range transition lengths.
+    const requested = c.tr?.type ? (c.tr.dur ?? 0.5) : 0;
+    let d = i + 1 < n && requested >= 0.04
+      ? Math.min(requested, 5, 0.45 * Math.min(dur[i], dur[i + 1])) : 0;
+    if (d <= 0.02) d = 0;
     tr.push(d);
     start.push(acc);
     acc += dur[i] - d;
@@ -117,20 +122,25 @@ const cStart = (i) => stTimes().start[i] || 0;
 const fmtT = (s) => { s = Math.max(0, s); return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`; };
 
 function newStudio() {
-  return { v: 2, name: "My video", canvas: "16:9", fill: "crop", clips: [], titles: [], music: [], preset: "yt1080", custom: { short: 1080, fps: 60, mbps: 16 }, burnInputs: false,
-    fadeStart: 0, fadeEnd: 0, fadeMusic: true };
+  return { name: "My video", canvas: "16:9", fill: "crop", clips: [], titles: [], music: [], preset: "yt1080", custom: { short: 1080, fps: 60, mbps: 16 }, burnInputs: false,
+    fadeStart: 0, fadeEnd: 0, fadeMusic: true, trackLocks: {} };
 }
 const stTrackDefaults = () => ({ game: { vol: 100, mute: false, solo: false }, mic: { vol: 100, mute: false, solo: false }, music: { vol: 100, mute: false, solo: false }, sfx: { vol: 100, mute: false, solo: false } });
 // bring older projects up to date
 function stMigrate(p) {
-  p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults();
+  p.overlays ??= []; p.markers ??= []; p.mix ??= stTrackDefaults(); p.trackLocks ??= {};
   p.fxr ??= [];
+  for (const r of p.fxr) {
+    for (const [key, value] of Object.entries(ST_FXR0)) r[key] ??= value;
+  }
+  p.cameraCuts?.sort((a, b) => a.t - b.t);
   p.subs ??= []; p.subWords ??= []; p.subStyle = { ...ST_SUBSTYLE0, ...(p.subStyle || {}) };
+  p.duckSource ??= p.duck ? "mix" : "mic";
   p.duck ??= false; p.duckLevel ??= 30; p.cutFade ??= 0;
+  p.duckThreshold ??= -30; p.duckAttack ??= 80; p.duckRelease ??= 450;
   for (const m of p.music) m.track ??= "music";
   for (const c of p.clips) { c.ramp ??= []; c.tr ??= null; c.slowAudio ??= "tape"; stClipDefaults(c); }
   for (const t of p.titles) { t.font ??= "Segoe UI"; t.bold ??= true; t.animIn ??= "none"; t.animOut ??= "none"; t.outline ??= "#000000"; t.outlineW ??= 1; t.boxColor ??= "#000000"; t.boxAlpha ??= 0.6; t.x ??= 0.5; t.y ??= 0.5; }
-  p.v = 4;
   return p;
 }
 // effective bus level 0..2 (solo / mute aware)
@@ -140,13 +150,22 @@ function stBus(name) {
   if (b.mute || (anySolo && !b.solo)) return 0;
   return b.vol / 100;
 }
-async function probeMedia(src, kind) {
+async function probeMedia(src, kind, signal) {
   if (kind === "image") return new Promise((res) => { const im = new Image(); im.onload = () => res({ dur: 0, w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res(null); im.src = convertFileSrc(src); });
   return new Promise((res) => {
     const el = document.createElement("video");
     el.preload = "metadata";
-    el.onloadedmetadata = () => res({ dur: isFinite(el.duration) ? el.duration : 0, w: el.videoWidth || 16, h: el.videoHeight || 9 });
-    el.onerror = () => res(null);
+    const finish = (result) => {
+      signal?.removeEventListener("abort", abort);
+      el.onloadedmetadata = el.onerror = null;
+      stReleaseMedia(el);
+      res(result);
+    };
+    const abort = () => finish(null);
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    el.onloadedmetadata = () => finish({ dur: isFinite(el.duration) ? el.duration : 0, w: el.videoWidth || 16, h: el.videoHeight || 9 });
+    el.onerror = abort;
     el.src = convertFileSrc(src);
   });
 }
@@ -174,56 +193,167 @@ function stImportFromSimple() {
   if (st.clips.length || !ed?.segs?.length) return;
   st.clips = ed.segs.filter((g) => g.end).map((g) => ({ ...mkClip(g.src, g.name, g.end, g.start, g.end), speed: g.speed }));
   st.name = ed.name || st.name;
-  setTimeout(stAttachWebcams, 0);
 }
 
 // ---------------- history + autosave ----------------
+function stUpdateHistoryButtons() {
+  const undo = $("#stUndo"), redo = $("#stRedo");
+  if (undo) undo.disabled = !stUi.undo.length;
+  if (redo) redo.disabled = !stUi.redo.length;
+}
 function stPush() {
-  stUi.undo.push(JSON.stringify(st));
+  const snapshot = JSON.stringify(st);
+  if (stUi.undo[stUi.undo.length - 1] === snapshot) return;
+  stUi.undo.push(snapshot);
   if (stUi.undo.length > 100) stUi.undo.shift();
   stUi.redo.length = 0;
+  stUpdateHistoryButtons();
 }
 function stUndo(redo = false) {
   const from = redo ? stUi.redo : stUi.undo, to = redo ? stUi.undo : stUi.redo;
   if (!from.length) return;
   to.push(JSON.stringify(st));
+  if (to.length > 100) to.shift();
   st = JSON.parse(from.pop());
   stUi.sel = null;
+  stUi.multi = [];
+  stUi.drag = null;
+  stUpdateHistoryButtons();
   stChanged(true);
+  stSyncCanvasControls();
+}
+function stScheduleSave() {
+  clearTimeout(stUi.saveT);
+  stUi.saveT = setTimeout(() => { stSave().catch(() => {}); }, 800);
 }
 function stChanged(full = false) {
+  stUi.revision++;
+  st.cameraCuts?.sort((a, b) => a.t - b.t);
+  stUpdateHistoryButtons();
   stStop();
   stSyncWebcams();
-  clearTimeout(stUi.saveT);
-  stUi.saveT = setTimeout(stSave, 800);
+  stSyncInputs();
+  stSetPreviewLimiter();
+  stScheduleSave();
   if (full) { stRenderInspector(); stRenderBin(); }
   stDrawTimeline();
   stSeek(Math.min(stUi.t, stTotal()));
 }
 async function stSave() {
-  if (!st || (!st.clips.length && !st.titles.length && !st.music.length)) return;
-  try {
-    await invoke("studio_save", { name: st.name, project: st });
-    if (stUi.file && stUi.file !== st.name) invoke("studio_delete", { name: stUi.file }).catch(() => {});
-    stUi.file = st.name;
-    const n = $("#stSaved");
-    if (n) { n.textContent = "✓ Saved"; setTimeout(() => n.textContent = "", 1500); }
-  } catch {}
+  const hasContent = st && ["clips", "titles", "music", "overlays", "subs", "subWords", "fxr", "markers", "cameraCuts"].some((key) => Array.isArray(st[key]) && st[key].length);
+  // A settings-only project is still meaningful: save it after the user changes
+  // its canvas, export settings, or other project options, even before adding media.
+  if (!st || (!hasContent && stUi.revision <= stUi.savedRevision && !stUi.file)) return;
+  // Capture an immutable snapshot now: edits made while a save is in flight must
+  // be saved by the next queued write, not mutate the request already in progress.
+  const name = st.name;
+  const project = stWriteProject(st);
+  const previousName = stUi.file;
+  const revision = stUi.revision;
+  const save = async () => {
+    try {
+      await invoke("studio_save", { name, project });
+      if (previousName && previousName !== name) {
+        await invoke("studio_delete", { name: previousName }).catch(() => {});
+      }
+      if (st?.name === name) stUi.file = name;
+      if (st?.name === name && stUi.revision === revision) stUi.savedRevision = revision;
+      const n = $("#stSaved");
+      if (n && st?.name === name) {
+        n.textContent = "✓ Saved";
+        setTimeout(() => { if (n.textContent === "✓ Saved") n.textContent = ""; }, 1800);
+      }
+    } catch (e) {
+      const n = $("#stSaved");
+      if (n && st?.name === name) {
+        n.textContent = "⚠ Save failed";
+        n.title = String(e?.message || e);
+      }
+      toast("Couldn't save this Studio project. Your current edits are still open; try again.", 4500);
+      console.error("Studio project save failed:", e);
+      throw e;
+    }
+  };
+  // Serialize writes so an older, slower save can never overwrite a newer one.
+  stUi.saveChain = (stUi.saveChain || Promise.resolve()).catch(() => {}).then(save);
+  return stUi.saveChain;
 }
 
 // ---------------- page ----------------
+// A visible Studio mount owns its preview work. Project state and exports live separately.
+let stSession = null;
+let stAnalysisStopped = Promise.resolve();
+
+function stReleaseMedia(media) {
+  if (!media) return;
+  const routes = stSession?.audioMonitor?.routes;
+  const route = routes?.get(media);
+  if (route) {
+    route.source.disconnect();
+    route.gain.disconnect();
+    routes.delete(media);
+  }
+  media.pause();
+  delete media.dataset.src;
+  media.removeAttribute("src");
+  media.load();
+}
+
+function stSuspend() {
+  const session = stSession;
+  if (!session) return false;
+  if (stUi.drag) stDragCancel();
+  stReleaseMicPreview(session);
+  stSession = null;
+  const monitor = session.audioMonitor;
+  if (monitor) {
+    monitor.context.close().catch(() => {});
+    monitor.routes.clear();
+  }
+  session.bleep?.context.close().catch(() => {});
+  session.controller.abort();
+  stStop();
+  cancelAnimationFrame(stUi.refreshFrame);
+  cancelAnimationFrame(stDragFrame);
+  clearTimeout(stUi.kfT);
+  clearTimeout(stUi.waveT);
+  stUi.refreshFrame = stDragFrame = 0;
+  stUi.drag = stDragPending = null;
+  $("#stVolTip")?.remove();
+  stUi.tracking = null;
+  for (const media of session.stage.querySelectorAll("video, audio")) stReleaseMedia(media);
+  for (const canvas of session.stage.querySelectorAll("canvas")) canvas.width = canvas.height = 0;
+  for (const media of stUi.audio.values()) stReleaseMedia(media);
+  stUi.audio.clear();
+  stUi.ovEls.clear();
+  stUi.ov?.dispose();
+  stUi.ov = stUi.ovSlot = null;
+  stUi.ovSrc = "";
+  stUi.glx?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  stUi.glx = null;
+  stUi.vizCache?.clear();
+  stUi.spec?.clear();
+  stUi.peaks.clear();
+  stUi.micDuck = null;
+  stUi.thumbs.clear();
+  if (session.requestedAnalysis) {
+    // New sessions wait until requests from the old session have drained and been cancelled.
+    stAnalysisStopped = Promise.allSettled(session.analysisRequests)
+      .then(() => invoke("recorder", { cmd: "cancel_analysis" })).catch(() => {});
+  }
+  return true;
+}
+
 function renderStudio(view) {
   if (!st) st = newStudio();
   stMigrate(st);
   stStop();
   stSyncWebcams();  // (learns how existing webcams line up before anything is edited)
-  setTimeout(stAttachWebcams, 0);  // clips already on the timeline that have a webcam
   view.append(h("div", { class: "studio" },
     h("div", { class: "st-top" },
-      h("input", { class: "title-input", id: "stName", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
+      h("input", { class: "title-input", id: "stName", "aria-label": "Project name", value: st.name, onchange: (e) => { st.name = e.target.value.trim() || "My video"; stChanged(); } }),
       h("button", { class: "btn ghost small", onclick: stProjectsMenu }, "📁 Projects"),
-      h("button", { class: "btn ghost small", title: "Undo (Ctrl+Z)", onclick: () => stUndo() }, "↶"),
-      h("button", { class: "btn ghost small", title: "Redo (Ctrl+Y)", onclick: () => stUndo(true) }, "↷"),
+      h("button", { class: "btn ghost small", onclick: stLayoutsDialog }, "Layouts"),
       h("button", { class: "btn ghost small", title: "More: templates, keyboard shortcuts", onclick: (e) => stMoreMenu(e.currentTarget, [
         ["🧩", "Templates", "Reuse an intro, outro, text, logos or a look", stTemplatesDialog],
         ["⌨", "Keyboard shortcuts", "Press ? any time", stShortcuts],
@@ -250,28 +380,58 @@ function renderStudio(view) {
             h("div", { class: "st-censors", id: "stCensors" }),
             h("div", { class: "st-fade", id: "stGFade" }),
             h("div", { class: "st-titles", id: "stTitles" }),
+            h("div", { class: "st-safe-overlay", id: "stSafeOverlay", hidden: true, "aria-hidden": "true" },
+              h("div", { class: "st-safe-frame" })),
             h("div", { class: "st-empty", id: "stEmpty" }, "Drag clips from the left onto the timeline, or press + on a clip."))),
+        stCameraMonitors(),
         h("div", { class: "st-transport" },
           h("button", { class: "btn ghost small", title: "Start (Home)", onclick: () => stSeek(0) }, "⏮"),
-          h("button", { class: "btn small", id: "stPlay", onclick: stToggle }, "▶"),
+          h("button", { class: "btn small", id: "stPlay", "aria-label": "Play or pause preview", onclick: stToggle }, "▶"),
           h("span", { class: "ed-time", id: "stTime" }, "0:00.0 / 0:00.0"),
-          h("span", { id: "stInputsBtn" }),
           h("span", { class: "spacer" }),
-          h("div", { class: "seg st-tools", id: "stTools" }, ST_TOOLS.map(([v, l, key, ic]) => h("button", { "data-v": v, class: stUi.tool === v ? "on" : "", title: `${l} (${key})`, onclick: () => stSetTool(v) }, ic))),
-          h("i", { class: "st-tsep" }),
-          h("div", { class: "st-tgroup" },
-            h("button", { class: "btn ghost small", title: "Split at the playhead (S)", onclick: stSplit }, "✂"),
-            h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉"),
-            h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: stDelete }, "🗑"),
-            h("button", { class: "btn ghost small", title: "Add a marker (M)", onclick: stAddMarker }, "⚑"),
-            h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX")),
-          h("i", { class: "st-tsep" }),
-          h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", min: 4, max: 300, value: stUi.pps, style: "width:96px", oninput: (e) => { stUi.pps = Number(e.target.value); stDrawTimeline(); } }),
-          h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", onclick: stZoomFit }, "⤢"),
-          h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"),
-          h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview: effects only show while paused, so long or effect-heavy edits play smoothly. Exports always have everything.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "⚡"))),
+          h("span", { id: "stInputsBtn" }),
+          stSafeZoneMenu(),
+          h("button", { class: "btn ghost small", id: "stMulticam", "aria-pressed": "false", onclick: (e) => {
+            stUi.multicam = !stUi.multicam;
+            e.currentTarget.classList.toggle("on", stUi.multicam);
+            e.currentTarget.setAttribute("aria-pressed", String(stUi.multicam));
+            $("#stCameraMonitors").classList.toggle("hidden", !stUi.multicam);
+            stLayout();
+          } }, "Multicam"),
+          h("button", { class: "btn ghost small" + (stUi.fast ? " on" : ""), title: "Smooth preview pauses effects during playback. Exports still include effects.", onclick: (e) => { stUi.fast = !stUi.fast; e.currentTarget.classList.toggle("on", stUi.fast); toast(stUi.fast ? "Smooth preview on: effects show when paused" : "Full preview", 2000); stPlace(stUi.t); } }, "Smooth preview"))),
       h("div", { class: "st-insp", id: "stInsp" })),
-    h("div", { class: "st-tl", id: "stTl" })));
+    h("div", { class: "st-timeline" },
+      h("div", { class: "st-timelinebar", role: "group", "aria-label": "Timeline controls" },
+        h("div", { class: "st-timeline-left" },
+          h("div", { class: "seg st-tools", id: "stTools" }, ST_TOOLS.map(([v, l, key, ic]) => h("button", { "data-v": v, class: stUi.tool === v ? "on" : "", title: `${l} (${key})`, onclick: () => stSetTool(v) }, ic))),
+          h("div", { class: "st-tgroup", role: "group", "aria-label": "Edit" },
+            h("button", { class: "btn ghost small", id: "stUndo", title: "Undo (Ctrl+Z)", disabled: !stUi.undo.length, onclick: () => stUndo(false) }, "↶"),
+            h("button", { class: "btn ghost small", id: "stRedo", title: "Redo (Ctrl+Y)", disabled: !stUi.redo.length, onclick: () => stUndo(true) }, "↷"),
+            h("button", { class: "btn ghost small", title: "Split at the playhead (S)", onclick: stSplit }, "✂ Split"),
+            h("button", { class: "btn ghost small", title: "Duplicate (Ctrl+D)", onclick: stDuplicate }, "⧉"),
+            h("button", { class: "btn ghost small", title: "Delete (Del)", onclick: () => stDelete() }, "🗑"),
+            h("button", { class: "btn ghost small", title: "Add a marker (M)", onclick: stAddMarker }, "⚑"),
+            h("button", { class: "btn ghost small", title: "Effect on a part of the video: set A (I) and B (O), then click", onclick: () => stAddFxRegion() }, "✦ FX"))),
+        h("div", { class: "st-tgroup st-timeline-right", role: "group", "aria-label": "Timeline view" },
+          h("button", { class: "btn ghost small", title: "Zoom out (-)", "aria-label": "Zoom out timeline", onclick: () => stZoomAt(1 / 1.25) }, "−"),
+          h("input", { type: "range", id: "stZoom", title: "Timeline zoom (Ctrl + scroll)", "aria-label": "Timeline zoom", min: Math.min(4, stUi.pps), max: 300, step: "any", value: stUi.pps, style: "width:96px", oninput: (e) => { const next = Number(e.target.value); stZoomAt(next / stUi.pps); } }),
+          h("button", { class: "btn ghost small", title: "Zoom in (+)", "aria-label": "Zoom in timeline", onclick: () => stZoomAt(1.25) }, "+"),
+          h("button", { class: "btn ghost small", title: "Zoom to fit the whole video (Shift+Z)", "aria-label": "Fit timeline to project", onclick: stZoomFit }, "⤢"),
+          h("button", { class: "btn ghost small", onclick: (e) => stMoreMenu(e.currentTarget, [
+            ["♪", "Mute range", "Select an audio track in the inspector", () => stAddAudioCensor("mute")],
+            ["♪", "Bleep range", "Select an audio track in the inspector", () => stAddAudioCensor("bleep")],
+          ]) }, "Audio censor"),
+          h("button", { class: "btn ghost small" + (stUi.showVolume ? " on" : ""), "aria-pressed": String(!!stUi.showVolume),
+            title: "Show track volume curves", onclick: (e) => {
+              stUi.showVolume = !stUi.showVolume;
+              e.currentTarget.classList.toggle("on", stUi.showVolume);
+              e.currentTarget.setAttribute("aria-pressed", String(stUi.showVolume));
+              stDrawTimeline();
+            } }, "Volume"),
+          h("button", { class: "btn ghost small", title: "Set a preview or export range", onclick: (e) => stRangeMenu(e.currentTarget) }, "Range"),
+          h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
+          h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"))),
+      h("div", { class: "st-tl", id: "stTl" }))));
 
   if (!$("#stSvgDefs")) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -290,11 +450,29 @@ function renderStudio(view) {
     stUi.noise = nc.toDataURL();
     document.documentElement.style.setProperty("--st-noise", `url(${stUi.noise})`);
   }
-  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); });
-  const ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0);
-  stUi.ov = ov;
-  $("#stInputsBtn").append(inputsToggle(ov));
-  ov.setVisible(S.ui?.showInputs !== false);
+  const controller = new AbortController();
+  const session = stSession = { controller, stage: $("#stStage"), analysisRequests: new Set(), requestedAnalysis: false, thumbQueue: Promise.resolve() };
+  if (document.hidden) { stSuspend(); return; }
+  stUi.multicam = false;
+  stAttachWebcams();
+  for (const k of [0, 1]) $("#stVid" + k).addEventListener("seeked", () => { if (!stUi.playing) stRefreshFrame(); }, { signal: controller.signal });
+  stUi.ov = createInputOverlay($("#stStage"), () => stUi.ovSlot?.v.currentTime || 0, {
+    read: () => st.inputsPos ?? iovPos(),
+    begin: stPush,
+    preview: (p) => { st.inputsPos = p; },
+    save: (p) => {
+      if (stSession !== session) return;
+      st.inputsPos = p;
+      stUi.revision++;
+      stScheduleSave();
+    },
+  });
+  $("#stInputsBtn").append(h("button", { class: "btn ghost small", title: "Show keys and mouse in preview and exports",
+    onclick: () => {
+      stSetInputs(!stInputsVisible());
+      if (stInputsVisible() && !stUi.ov.hasData()) toast("This clip has no recorded input data.");
+    } }, "⌨ Inputs"));
+  stSyncInputs();
   stRenderBin();
   stRenderInspector();
   stDrawTimeline();
@@ -302,18 +480,47 @@ function renderStudio(view) {
   for (const c of st.clips) { c.ramp ??= []; c.tr ??= null; }
   stLayout();
   stSeek(Math.min(stUi.t, stTotal()));
-  if (!clips.length) loadClips().then(stRenderBin);
+  if (!clips.length) loadClips().then(() => {
+    if (stSession === session) { stRenderBin(); stAttachWebcams(); }
+  });
+}
+const stInputsVisible = () => st.showInputs ?? (S.ui?.showInputs !== false);
+function stSyncInputs() {
+  if (!stUi.ov) return;
+  const on = stInputsVisible();
+  stUi.ov.setVisible(on);
+  const button = $("#stInputsBtn button");
+  button?.classList.toggle("on", on);
+  button?.setAttribute("aria-pressed", String(on));
+  for (const check of $$(".st-inputs-check")) check.checked = on;
+}
+function stSetInputs(on) {
+  stPush();
+  st.showInputs = on;
+  stChanged();
+}
+function stInputsCheck(label, note) {
+  return h("label", { class: "ed-check" },
+    h("input", { type: "checkbox", class: "st-inputs-check", checked: stInputsVisible(), onchange: (e) => stSetInputs(e.target.checked) }),
+    h("span", {}, label, note ? h("small", {}, note) : null));
+}
+function stSyncCanvasControls() {
+  const fill = $("#stFill");
+  if (!fill) return;
+  fill.value = st.fill;
+  stMark();
+  stLayout();
 }
 function stMark() { $$("#stCanvas button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.canvas)); }
-window.addEventListener("resize", () => { if ($("#stStage")) { stLayout(); stDrawTimeline(); } });
+window.addEventListener("resize", () => { if (stSession) { stLayout(); stDrawTimeline(); } });
 
 // ---------------- media bin ----------------
 function stRenderBin() {
   const bin = $("#stBin");
   if (!bin) return;
   bin.innerHTML = "";
-  const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
-  bin.append(h("div", { class: "seg wide" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
+  const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", "aria-pressed": String(stUi.binTab === id), onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
+  bin.append(h("nav", { class: "st-bin-nav", "aria-label": "Studio media and effects" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
   const list = h("div", { class: "st-binlist" });
   bin.append(list);
   if (stUi.binTab === "clips") {
@@ -333,13 +540,36 @@ function stRenderBin() {
         h("button", { class: "st-add", title: "Add to the end", onclick: () => stAddClip(c.path, c.name) }, "+")));
     }
   } else if (stUi.binTab === "fx") {
-    list.append(h("p", { class: "muted small" }, "Drag an effect onto the FX 1 or FX 2 track where you want it, or click to add it at the playhead. Drag its ends to change how long it lasts."));
-    const grid = h("div", { class: "st-trgrid" });
-    for (const [l, v] of ST_FXR_PRESETS)
-      grid.append(h("div", { class: "st-tritem st-fxitem", draggable: true, title: l,
-        ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l })); e.dataTransfer.effectAllowed = "copy"; },
-        onclick: () => stDropPreset(l, stUi.t, null) }, h("i", {}, "✦"), h("span", {}, l)));
-    list.append(grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null) }, "+ Empty FX block at playhead"),
+    list.append(h("p", { class: "muted small st-bin-guide" }, "Click to add at the playhead, or drag onto an FX track."));
+    const search = h("input", { class: "st-fx-search", type: "search", placeholder: "Search effects…", "aria-label": "Search effects" });
+    const categories = ["All", "Animated", "Motion", "Distortion", "Color & Light", "Utility", "My presets"];
+    const category = h("select", { class: "st-fx-category", "aria-label": "Effect category" },
+      categories.map((name) => h("option", { value: name }, name === "All" ? "All effects" : name)));
+    const overlays = st.overlays.filter((o) => o.kind !== "image");
+    if (!overlays.some((o) => o.id === stUi.fxTarget)) stUi.fxTarget = "";
+    const target = overlays.length ? h("label", { class: "st-fx-target" }, "Apply to",
+      h("select", { class: "st-fx-category", onchange: (e) => { stUi.fxTarget = e.target.value; } },
+        h("option", { value: "", selected: !stUi.fxTarget }, "Gameplay"),
+        ...overlays.map((o) => h("option", { value: o.id, selected: stUi.fxTarget === o.id }, o.name || "Video overlay")))) : null;
+    const grid = h("div", { class: "st-fx-list" });
+    const renderFxPresets = () => {
+      const q = search.value.trim().toLowerCase();
+      const matches = stFxPresets().filter(([name, , group]) =>
+        name.toLowerCase().includes(q) && (category.value === "All" || group === category.value));
+      grid.innerHTML = "";
+      if (!matches.length) {
+        grid.append(h("p", { class: "muted small" }, "No effects match these filters."));
+        return;
+      }
+      for (const [l, , category] of matches)
+        grid.append(h("button", { type: "button", class: "st-tritem st-fxitem", draggable: true, title: l,
+          ondragstart: (e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ fxPreset: l, fxCategory: category, fxTarget: stUi.fxTarget })); e.dataTransfer.effectAllowed = "copy"; },
+          onclick: () => stDropPreset(l, stUi.t, null, category, stUi.fxTarget) }, h("i", {}, "✦"), h("span", {}, l)));
+    };
+    search.addEventListener("input", renderFxPresets);
+    category.addEventListener("change", renderFxPresets);
+    renderFxPresets();
+    list.append(search, category, ...(target ? [target] : []), grid, h("button", { class: "btn ghost small", onclick: () => stDropPreset(null, stUi.t, null, null, stUi.fxTarget) }, "+ Empty FX block at playhead"),
       h("h4", { class: "st-binh" }, "Sound visualizer"),
       h("p", { class: "muted small" }, "Bars that move with the music or the game sound. Outline, glow and drop shadow are in its settings."),
       h("div", { class: "st-trgrid" }, ST_VIZ_STYLES.map(([v, l]) => h("div", { class: "st-tritem st-fxitem", onclick: () => stAddViz(v) }, h("i", {}, "🎵"), h("span", {}, l)))),
@@ -379,7 +609,11 @@ function stRenderBin() {
     if (used.length) list.append(h("h4", {}, "In this project"));
     for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", {}, "♪ " + m.name), h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t) }, "+")));
   } else {
-    list.append(stSubPanel());
+    list.append(stSubPanel(),
+      h("button", { class: "btn small", onclick: () => {
+        if (!st.clips.length) return toast("Add a gameplay clip first.");
+        stAddTitle(ST_TRACKED_CALLOUT, true);
+      } }, "Tracked callout"));
     list.append(h("p", { class: "muted small" }, "Adds text at the playhead (the end card goes at the end). Edit it on the right, or drag it around in the preview."));
     for (const p of ST_TITLES) {
       const sty = p.style === "box" ? `background:${p.boxColor || "#000"}${p.boxColor ? "" : "99"};padding:2px 8px;color:${p.boxColor ? "#000" : p.color}` :
@@ -395,6 +629,7 @@ function stRenderBin() {
   }
 }
 async function stAddClip(src, name, at = null) {
+  if (st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding clips.");
   const dur = await probeDur(src);
   if (!dur) return toast("Couldn't read that clip (HEVC clips need the free HEVC Video Extensions to preview)", 5000);
   stPush();
@@ -411,53 +646,89 @@ async function stAddClip(src, name, at = null) {
 // Runs whenever clips come into the Studio (added, opened from the Simple editor, auto-edit).
 // A clip's webcam overlay follows the clip: trim it, move it or split it and the face cam stays lined up.
 // o.camOff = where the webcam starts in the clip's own footage time; o.camSig = the clip as last lined up.
+const stWebcamLinked = (overlay) => !!overlay.webcamOf && !overlay.camUnlinked;
+const stWebcamCanSync = (clip) => !!clip && (clip.speed || 1) === 1 && !clip.ramp?.length && !clip.freeze && !clip.reverse;
+function stToggleWebcamLink(overlay) {
+  const clip = st.clips.find((c) => c.id === overlay.webcamOf);
+  if (!overlay.camUnlinked) {
+    stPush();
+    overlay.camUnlinked = true;
+  } else {
+    if (!stWebcamCanSync(clip)) return toast("Relinking needs the original clip at normal forward speed.");
+    stPush();
+    delete overlay.camUnlinked;
+    delete overlay.camSig;
+  }
+  stChanged(true);
+}
 function stSyncWebcams() {
-  if (!st?.overlays?.some((o) => o.webcamOf)) return;
+  if (!st?.overlays?.some(stWebcamLinked)) return;
   const L = stTimes();
   const gone = [];
   for (const o of st.overlays) {
-    if (!o.webcamOf) continue;
+    if (!stWebcamLinked(o) || stIsLocked("ov", o)) continue;
     const i = st.clips.findIndex((c) => c.id === o.webcamOf);
     if (i < 0) { if (!stUi.drag) gone.push(o); continue; }  // its clip was deleted
     const c = st.clips[i];
-    if ((c.speed || 1) !== 1 || c.ramp?.length || c.freeze || c.reverse) continue;  // only lines up at normal speed
+    if (!stWebcamCanSync(c)) continue;
     const sig = `${c.in}|${c.out}|${L.start[i]}`;
     if (o.camOff == null) o.camOff = c.in + (o.at - L.start[i]) - (o.from || 0);  // learn it from how it lines up now
     else if (o.camSig === sig) continue;  // clip unchanged: leave any move / trim you made to the webcam alone
     o.camSig = sig;
     const a = Math.max(c.in, o.camOff), b = Math.min(c.out, o.camOff + (o.srcDur || 1e9));
-    o.at = L.start[i] + (a - c.in);
-    o.from = a - o.camOff;
-    o.dur = Math.max(0.05, b - a);
+    const from = clamp(a - o.camOff, 0, o.srcDur || Infinity);
+    const shift = (o.from || 0) - from;
+    if (shift && o.kf) for (const keys of Object.values(o.kf)) {
+      for (const key of keys) key[0] += shift;
+    }
+    o.at = L.start[i] + clamp(a - c.in, 0, L.dur[i]);
+    o.from = from;
+    o.dur = Math.max(0, b - a);
   }
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
 async function stAttachWebcams() {
-  if (!st || typeof clips === "undefined") return;
+  const session = stSession;
+  if (!session || !st || st.layoutWebcam === false || typeof clips === "undefined") return;
+  const project = st;
   let added = 0;
-  for (const c of [...st.clips]) {
-    if (c.camDone || st.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
+  for (const c of [...project.clips]) {
+    if (project !== st || stSession !== session || project.layoutWebcam === false) return; // the user opened another project while media was being probed
+    if (c.camDone || project.overlays.some((o) => o.webcamOf === c.id) || (c.speed || 1) !== 1 || c.freeze) continue;
     const cam = clips.find((x) => x.path === c.src)?.webcam;
     if (!cam?.path) continue;
-    c.camDone = true;  // once per clip: if you delete the webcam overlay, it stays deleted
-    const info = await probeMedia(cam.path, "video").catch(() => null);
-    const i = st.clips.indexOf(c);
-    if (!info?.dur || i < 0 || st.overlays.some((o) => o.webcamOf === c.id)) continue;
-    const off = Number(cam.offset) || 0;                   // where the webcam starts in the clip's own time
+    const info = await probeMedia(cam.path, "video", session.controller.signal).catch(() => null);
+    if (project !== st || stSession !== session || project.layoutWebcam === false) return;
+    const i = project.clips.indexOf(c);
+    if (!info?.dur) {
+      if (i >= 0) { c.camDone = true; stUi.revision++; stScheduleSave(); }
+      continue;
+    }
+    if (i < 0 || project.overlays.some((o) => o.webcamOf === c.id)) continue;
+    const off = Number(cam.offset) || 0;
     const a = Math.max(c.in, off), b = Math.min(c.out, off + info.dur);
+    c.camDone = true; // remember even when the webcam does not overlap enough to attach
     if (b - a < 0.3) continue;
     const at = cStart(i) + (a - c.in);
-    const layer = st.overlays.some((o) => o.layer === 2 && o.at < at + (b - a) && o.at + o.dur > at) ? 3 : 2;
+    const freeLayers = [2, 3].filter((n) => !project.trackLocks?.["ov:" + n]);
+    if (!freeLayers.length) { delete c.camDone; continue; }
+    const layer = freeLayers.find((n) => !project.overlays.some((o) => o.layer === n && o.at < at + (b - a) && o.at + o.dur > at)) || freeLayers[0];
     if (!added) stPush();
-    st.overlays.push({ id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
+    const overlay = { id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
-      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off });
+      vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off };
+    stApplyWebcamStyle(overlay, project.layoutWebcam);
+    project.overlays.push(overlay);
     added++;
+    stUi.revision++;
+    stScheduleSave();
   }
+  if (project !== st || stSession !== session) return;
   if (added && st.fill === "camtop") stPlaceCamTop();
   if (added) { stChanged(true); toast(added === 1 ? "Webcam added on the overlay track" : `${added} webcam overlays added`, 2500); }
 }
 async function stAddMusic(src, name, at, track = "music") {
+  if (st.trackLocks?.["music:" + track]) return toast("This audio track is locked. Unlock it before adding audio.");
   const dur = await probeDur(src, "audio");
   if (!dur) return toast("Couldn't read that audio file", 4000);
   stPush();
@@ -468,6 +739,7 @@ async function stAddMusic(src, name, at, track = "music") {
   stChanged(true);
 }
 async function stAddOverlay(src, name, kind, layer, at) {
+  if (st.trackLocks?.["ov:" + layer]) return toast("This overlay track is locked. Unlock it before adding overlays.");
   const info = await probeMedia(src, kind);
   if (!info || (kind === "video" && !info.dur)) return toast("Couldn't read that file", 4000);
   stPush();
@@ -480,6 +752,7 @@ async function stAddOverlay(src, name, kind, layer, at) {
 }
 // one kill-feed line per recorded kill on the timeline
 function stAutoKillfeed() {
+  if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding kill-feed titles.");
   const L = stTimes();
   let n = 0;
   stPush();
@@ -495,16 +768,18 @@ function stAutoKillfeed() {
       n++;
     }
   });
-  if (!n) { stUi.undo.pop(); return toast("No kills found in these clips (they come from CS2 auto-clipping)", 4000); }
+  if (!n) { stUi.undo.pop(); stUpdateHistoryButtons(); return toast("No kills found in these clips (they come from CS2 auto-clipping)", 4000); }
   stChanged(true);
   toast(`Added ${n} kill-feed line(s). Click one to change the names.`, 3000);
 }
-function stAddTitle(p) {
-  stPush();
+function stAddTitle(p, track = false) {
+  if (st.trackLocks?.title) return toast("The Text track is locked. Unlock it before adding titles.");
   const dur = p.dur || 3, total = stTotal();
   const t = { id: uid(), text: p.text, at: p.atEnd && total > dur ? total - dur : stUi.t, dur, pos: p.pos, size: p.size, color: p.color, style: p.style,
     font: p.font || "Segoe UI", bold: p.bold ?? true, x: p.x ?? 0.5, y: p.y ?? 0.5, outline: "#000000", outlineW: 1, boxColor: p.boxColor || "#000000", boxAlpha: p.boxAlpha ?? 0.6,
     animIn: p.animIn || "none", animOut: p.animOut || "none" };
+  if (track) return stPickTrackBox("title", t, 1, true);
+  stPush();
   st.titles.push(t);
   stUi.sel = { kind: "title", id: t.id };
   stChanged(true);
@@ -519,10 +794,10 @@ function stSelItem() {
 }
 // redraw the preview after a setting changed: the whole frame (effects included) when paused, at most once per frame
 function stRefreshFrame() {
+  if (!stSession) return;
   if (stUi.playing) return stPaint();
-  if (stUi.refreshPending) return;
-  stUi.refreshPending = true;
-  requestAnimationFrame(() => { stUi.refreshPending = false; stPlace(stUi.t); });
+  if (stUi.refreshFrame) return;
+  stUi.refreshFrame = requestAnimationFrame(() => { stUi.refreshFrame = 0; stPlace(stUi.t); });
 }
 // a slider plus a value you can click and type into (e.g. "35", "-20", "1.5")
 function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
@@ -533,7 +808,7 @@ function stSlider(label, min, max, step, get, put, fmt = (v) => v) {
   const neg = /^(cool|green|left|up)\b/i;
   const range = h("input", { type: "range", min, max, step, value: get(),
     onpointerdown: stPush, onkeydown: stPush,
-    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stDrawTimeline(); stRefreshFrame(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } });
+    oninput: (e) => { put(Number(e.target.value)); out.value = fmt(Number(e.target.value)); stUi.revision++; stDrawTimeline(); stRefreshFrame(); stScheduleSave(); } });
   const commit = () => {
     let n = num(out.value);
     if (isNaN(n)) { out.value = fmt(get()); return; }
@@ -569,7 +844,7 @@ function stPanelActive(title, it, kind) {
   const anyFx = ST_FXKEYS.some((k) => fx[k] > 0);
   switch (title) {
     case "Speed": return c.speed !== 1 || c.ramp?.length > 0 || !!c.reverse || c.freeze > 0;
-    case "Fades": return c.fadeIn > 0 || c.fadeOut > 0;
+    case "Fades": return c.fadeIn > 0 || c.fadeOut > 0 || c.opacity < 1 || kfHas(c, "opacity");
     case "Audio": return c.vol !== 100 || c.mute;
     case "Zoom & position": return kind === "fxr" ? c.zoom > 1 || c.panX || c.panY : c.zoom > 1 || c.panX !== 0.5 || c.panY !== 0.5;
     case "Color": return kind === "fxr" ? !!(c.exposure || c.temp || c.tint || c.hi || c.sh || c.vib || c.splitAmt || c.contrast !== 1 || c.sat !== 1) : !stGradeIdentity(c);
@@ -637,7 +912,8 @@ function stCollapsePanels() {
     [...p.childNodes].filter((n) => n !== h3).forEach((n) => body.append(n));
     p.append(body);
     const active = stPanelActive(title, it, kind);
-    const open = active || (stUi.open[key] ?? i === 0);
+    const simpleFx = kind === "fxr" && !it?.viz && !it?.censor;
+    const open = (!simpleFx && active) || (stUi.open[key] ?? i === 0);
     p.classList.toggle("closed", !open);
     h3.classList.add("fold");
     if (active) h3.append(h("i", { class: "st-dot", title: "Changed from default" }));
@@ -681,17 +957,49 @@ function stInspSearch(box, panels, kind) {
   box.append(none);
   if (stUi.inspQ) apply(stUi.inspQ);
 }
+function stTrackLockKey(kind, item) {
+  if (!item) return null;
+  if (kind === "trans" || kind === "clip" || kind === "clipA") return "clip";
+  if (kind === "ov") return "ov:" + (item.layer || 2);
+  if (kind === "fxr") return "fxr:" + (item.layer || 1);
+  if (kind === "music") return "music:" + (item.track || "music");
+  return kind;
+}
+function stIsLocked(kind, item) {
+  const key = stTrackLockKey(kind, item);
+  return !!(key && st.trackLocks?.[key]);
+}
 function stRenderInspectorInner() {
   const box = $("#stInsp");
   if (!box) return;
   box.innerHTML = "";
   const it = stSelItem();
   const kind = stUi.sel?.kind;
+  if (it && stIsLocked(kind, it)) {
+    const key = stTrackLockKey(kind, it);
+    box.append(panel("Track locked",
+      h("p", { class: "muted small" }, "This track is protected. Unlock it before changing, trimming, splitting or deleting its blocks."),
+      h("button", { class: "btn small", onclick: () => { stPush(); st.trackLocks[key] = false; stChanged(true); } }, "🔓 Unlock this track")));
+    return;
+  }
   if (!it) {
     box.append(panel("Project",
       h("p", { class: "muted small" }, `${st.clips.length} clip(s) · ${fmtT(stTotal())} long`),
       st.fill === "camtop" ? stSlider("Face cam height", 0.2, 0.5, 0.01, () => st.camBand ?? 0.32, (v) => { st.camBand = v; stPlaceCamTop(); }, (v) => Math.round(v * 100) + "%") : null,
       h("p", { class: "muted small" }, "Click anything on the timeline to edit it. Space plays, S splits, T adds a transition at the nearest cut, Del deletes, Ctrl+Z undoes, ← → step a frame (Shift = 1 s), + − zoom.")),
+    panel("Markers",
+      h("p", { class: "muted small" }, "Jump to saved moments, rename them, or remove ones you no longer need. Changes can be undone."),
+      st.markers.length
+        ? h("div", { class: "st-marker-list" }, [...st.markers].sort((a, b) => a.t - b.t).map((m, i) =>
+          h("div", { class: "st-row st-marker-item" },
+            h("button", { class: "linkbtn small", title: "Jump to marker", onclick: () => { stStop(); stSeek(m.t); stFollow(); } }, fmtT(m.t)),
+            h("span", { class: "st-marker-label" }, m.label || `Marker ${i + 1}`),
+            h("button", { class: "btn ghost small", title: "Rename marker", "aria-label": "Rename marker", onclick: () => stMarkerDialog(m) }, "✎"),
+            h("button", { class: "btn ghost small", title: "Delete marker", "aria-label": "Delete marker", onclick: () => {
+              stPush(); st.markers = st.markers.filter((x) => x.id !== m.id); stChanged(true);
+            } }, "×"))))
+        : h("p", { class: "muted small" }, "No markers yet. Add one at the playhead to save an important moment."),
+      h("button", { class: "btn ghost small", onclick: stAddMarker }, "+ Add marker at playhead")),
     stMixerPanel(),
     panel("Start & end",
       stSlider("Fade in", 0, 5, 0.1, () => st.fadeStart, (v) => (st.fadeStart = v), (v) => v ? v.toFixed(1) + "s" : "off"),
@@ -700,7 +1008,7 @@ function stRenderInspectorInner() {
         h("span", {}, "Music fades with the video", h("small", {}, "Off = music keeps playing through the fade."))),
       h("p", { class: "muted small" }, "The whole video fades from and to black, sound included.")),
     panel("Options",
-      inputsCheck("Show my inputs in the export", "Keys, mouse and spray trail, same as the ⌨ Inputs button on the preview.")),
+      stInputsCheck("Show my inputs in the export", "Keys, mouse and spray trail, same as the ⌨ Inputs button on the preview.")),
       panel("Export", h("p", { class: "muted small" }, (ST_PRESETS[st.preset] || ST_PRESETS.yt1080).label), h("button", { class: "btn", style: "width:100%", onclick: stExportDialog }, "⬆ Export video")));
     return;
   }
@@ -709,6 +1017,11 @@ function stRenderInspectorInner() {
     const x = it;
     box.append(panel("Subtitle line",
       h("textarea", { rows: 2, onfocus: stPush, onchange: (e) => {
+        if (x.plain) {
+          x.words = [{ w: e.target.value.trim(), a: 0, b: 1 }];
+          stChanged(true);
+          return;
+        }
         const ws = e.target.value.trim().split(/\s+/).filter(Boolean);
         const tot = ws.reduce((n, w) => n + w.length + 1, 0) || 1;
         let acc = 0;
@@ -723,7 +1036,14 @@ function stRenderInspectorInner() {
   if (kind === "ov") {
     const o = it, vid = o.kind === "video";
     const pos = (x, y) => () => { stPush(); const hw = o.w / 2, hh = (o.w * o.aspect * stCanvasAr()) / 2; o.x = x < 0.5 ? 0.03 + hw : x > 0.5 ? 0.97 - hw : 0.5; o.y = y < 0.5 ? 0.04 + hh : y > 0.5 ? 0.96 - hh : 0.5; stChanged(true); };
+    const gameplay = o.webcamOf && st.clips.find((c) => c.id === o.webcamOf);
     box.append(
+      o.webcamOf ? panel("Gameplay link",
+        h("p", { class: "muted small" }, gameplay
+          ? o.camUnlinked ? "This webcam can be edited independently." : "The webcam follows moves, splits and trims on normal-speed gameplay."
+          : "The original gameplay clip has been removed."),
+        h("button", { class: "btn ghost small", disabled: !!o.camUnlinked && !stWebcamCanSync(gameplay),
+          onclick: () => stToggleWebcamLink(o) }, o.camUnlinked ? "Relink and sync" : "Unlink webcam")) : null,
       panel((vid ? "Picture-in-picture · " : "Image · ") + o.name,
         h("div", { class: "st-kv" }, h("span", {}, "Track"), h("b", {}, "V" + o.layer), h("span", {}, "Starts"), h("b", {}, fmtT(o.at)), h("span", {}, "Length"), h("b", {}, fmtT(o.dur))),
         h("span", { class: "muted small" }, "Position"),
@@ -806,10 +1126,21 @@ function stRenderInspectorInner() {
       c.freeze > 0 ? null : stSmoothPanel(c),
       ...(c.freeze > 0 ? [] : [stSectionPanel(c)]),
       panel("Fades",
+        stKfSlider("clip", c, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
         stSlider("Fade in", 0, 3, 0.05, () => c.fadeIn, (v) => (c.fadeIn = v), (v) => v.toFixed(2) + "s"),
         stSlider("Fade out", 0, 3, 0.05, () => c.fadeOut, (v) => (c.fadeOut = v), (v) => v.toFixed(2) + "s"),
         stSegBtns([["black", "To black"], ["white", "To white"]], c.fadeColor, (v) => (c.fadeColor = v)),
         h("p", { class: "muted small" }, "Tip: drag the small handles on the top corners of the clip on the timeline.")),
+      panel("Instant replay",
+        (() => {
+          stClipDefaults(c);
+          const events = stReplayEvents(c);
+          if (!events.length || c.freeze > 0) return h("p", { class: "muted small" }, "Use a timeline marker or right-click the clip to replay the playhead.");
+          const choice = h("select", { "aria-label": "Replay moment" }, events.map((t) =>
+            h("option", { value: t }, `${(c.kills || []).includes(t) ? "Kill" : "Mark"} · ${fmtT(t)}`)));
+          return h("div", { class: "st-row" }, choice,
+            h("button", { class: "btn small", onclick: () => stReplayDialog(c, Number(choice.value)) }, "Add replay"));
+        })()),
       panel("Audio",
         stSlider("Volume", 0, 200, 5, () => c.vol, (v) => (c.vol = v), (v) => v + "%"),
         h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: c.mute, onchange: (e) => { stPush(); c.mute = e.target.checked; stChanged(); } }), h("span", {}, "Mute this clip"))),
@@ -819,6 +1150,10 @@ function stRenderInspectorInner() {
         stKfSlider("clip", c, "panY", "Up/down", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
         stKfPanel("clip", c),
         h("p", { class: "muted small" }, "Tip: you can also drag the picture in the preview to move it.")),
+      panel("Vertical reframe",
+        h("div", { class: "st-row" },
+          h("button", { class: "btn ghost small", onclick: () => stCenterReframe(c) }, "Center crosshair"),
+          c.freeze > 0 ? null : h("button", { class: "btn ghost small", onclick: () => stFollowReframe(c) }, "Follow a subject"))),
       stColorPanel(c),
       ...stFxPanel(c));
     stClipTabs(box);
@@ -830,7 +1165,7 @@ function stRenderInspectorInner() {
       h("input", { type: "color", value: get(), onchange: (e) => { stPush(); put(e.target.value); stChanged(true); } }));
     const sel = (opts, cur, on) => h("select", { onchange: (e) => { stPush(); on(e.target.value); stChanged(true); } }, opts.map(([v, l]) => h("option", { value: v, selected: v === cur }, l)));
     box.append(panel("Text",
-      h("textarea", { rows: 3, onfocus: stPush, oninput: (e) => { t.text = e.target.value; stDrawTimeline(); stPaint(); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } }, t.text),
+      h("textarea", { rows: 3, onfocus: stPush, oninput: (e) => { t.text = e.target.value; stUi.revision++; stDrawTimeline(); stPaint(); stScheduleSave(); } }, t.text),
       t.style === "killfeed" ? h("p", { class: "muted small" }, "Tip: write it like  Mishez  ▸  AK-47  ▸  enemy. Several kill-feed lines on screen stack up like in game.") : null,
       h("span", { class: "muted small" }, "Style"),
       stSegBtns([["outline", "Outline"], ["shadow", "Shadow"], ["box", "Box"], ["plain", "Plain"]], t.style, (v) => (t.style = v)),
@@ -854,6 +1189,10 @@ function stRenderInspectorInner() {
           h("span", { class: "muted small" }, "Out"), sel(ST_ANIM_OUT, t.animOut, (v) => (t.animOut = v))),
         h("div", { class: "st-kv" }, h("span", {}, "Starts"), h("b", {}, fmtT(t.at)), h("span", {}, "Length"), h("b", {}, fmtT(t.dur))),
         h("p", { class: "muted small" }, "Drag the text block on the timeline to move it; drag its edges to change how long it shows.")),
+      t.style !== "killfeed" && t.style !== "card" ? panel("Motion tracking",
+        h("p", { class: "muted small" }, "Draw a box around the subject. To correct the path, move to a later frame and track again."),
+        h("button", { class: "btn small", onclick: () => stPickTrackBox("title", t) }, "Track object"),
+        kfHas(t, "x") && kfHas(t, "y") ? h("button", { class: "btn ghost small", onclick: () => stPickTrackBox("title", t, -1) }, "Track backward") : null) : null,
       t.style !== "killfeed" && t.style !== "card" ? stKfPanel("title", t) : null);
   } else {
     const m = it;
@@ -873,6 +1212,34 @@ function stRenderInspectorInner() {
 // Two players (A/B) so transitions can show both clips; one wall clock drives everything.
 function stCanvasAr() { return ST_CANVAS[st.canvas] || 16 / 9; }
 function stSlots() { return [0, 1].map((k) => ({ k, box: $("#stBox" + k), v: $("#stVid" + k), fade: $("#stCFade" + k) })); }
+// Conservative 9:16 composition guides. App controls and caption heights vary
+// with device, version, and the amount of text shown on the post.
+const ST_SAFE_ZONES = [
+  ["tiktok", "TikTok", { top: 10, right: 22, bottom: 25, left: 8 }],
+  ["shorts", "YouTube Shorts", { top: 11, right: 21, bottom: 23, left: 7 }],
+  ["reels", "Instagram Reels", { top: 13, right: 19, bottom: 30, left: 8 }],
+];
+function stSafeZoneMenu() {
+  return h("label", { class: "st-safe-control", id: "stSafeControl" },
+    h("span", {}, "Safe zones"),
+    h("select", { id: "stSafeSelect", "aria-label": "Safe zones", onchange: (e) => {
+      stUi.safeZone = e.target.value;
+      stUpdateSafeZone();
+    } }, [["", "Off"], ...ST_SAFE_ZONES].map(([key, label]) =>
+      h("option", { value: key, selected: (stUi.safeZone || "") === key }, label))));
+}
+function stUpdateSafeZone() {
+  const overlay = $("#stSafeOverlay"), menu = $("#stSafeControl"), select = $("#stSafeSelect");
+  if (!overlay || !menu || !select) return;
+  const vertical = st.canvas === "9:16";
+  const preset = vertical ? ST_SAFE_ZONES.find(([key]) => key === stUi.safeZone) : null;
+  select.disabled = !vertical;
+  menu.title = vertical ? "Approximate platform overlays · preview only" : "Switch the canvas to 9:16 to show safe zones";
+  overlay.hidden = !preset;
+  if (!preset) return;
+  const { top, right, bottom, left } = preset[2];
+  overlay.firstChild.style.inset = `${top}% ${right}% ${bottom}% ${left}%`;
+}
 function stLayout() {
   const wrap = $("#stWrap"), stage = $("#stStage");
   if (!wrap || !stage) return;
@@ -882,16 +1249,19 @@ function stLayout() {
   stage.style.height = w / ar + "px";
   const bg = $("#stBg");
   bg.width = 48; bg.height = Math.max(8, Math.round(48 / ar));
+  stUpdateSafeZone();
   stPlace(stUi.t);
 }
 // position a slot's <video> so the visible part matches what the export renders
-function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
+function stFrame(slot, c, srcT, mo) {
   const stage = $("#stStage"), v = slot.v, box = slot.box;
   const W = v.videoWidth || 1920, H = v.videoHeight || 1080, ar = stCanvasAr();
+  const fill = slot.overlay ? "fit" : st.fill;
+  const element = (name) => slot.elements ? slot.elements[name] : $("#st" + name + slot.k);
   let cw = W, ch = H;
-  const band = st.fill === "camtop" ? (st.camBand ?? 0.32) : 0;
-  if (st.fill === "crop" || band) { const a2 = ar / (1 - band); if (W / H > a2) cw = H * a2; else ch = W / a2; }
-  const srcT = v.currentTime || c.in, zm = kfAt(c, "zoom", srcT);
+  const band = fill === "camtop" ? (st.camBand ?? 0.32) : 0;
+  if (fill === "crop" || band) { const a2 = ar / (1 - band); if (W / H > a2) cw = H * a2; else ch = W / a2; }
+  const zm = kfAt(c, "zoom", srcT);
   cw /= zm; ch /= zm;
   let cx = (W - cw) * kfAt(c, "panX", srcT), cy = (H - ch) * kfAt(c, "panY", srcT);
   if (mo.z > 1.0001 || mo.ox || mo.oy) {  // shake / punch-in / region zoom, like the export
@@ -899,10 +1269,10 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
     cx = clamp(cx + ((cw - nw) / 2) * (1 + (mo.px || 0)) + mo.ox * cw, 0, W - nw); cy = clamp(cy + ((ch - nh) / 2) * (1 + (mo.py || 0)) + mo.oy * ch, 0, H - nh);
     cw = nw; ch = nh;
   }
-  const SW = stage.clientWidth, SH = stage.clientHeight;
+  const SW = slot.overlay?.width ?? stage.clientWidth, SH = slot.overlay?.height ?? stage.clientHeight;
   let dx = 0, dy = 0, dw = SW, dh = SH;
-  const zc = $("#stSplit" + slot.k);
-  if (st.fill === "split") {
+  const zc = element("Split");
+  if (fill === "split") {
     // whole picture on top, zoom on the crosshair underneath (same as the export)
     const topH = Math.min(SH / 2, (SW * ch) / cw);
     dw = SW; dh = topH;
@@ -915,9 +1285,9 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
     zc.classList.toggle("hidden", box.classList.contains("hidden"));
     if (v.readyState >= 2) try { zc.getContext("2d").drawImage(v, zl, zt, zw, zh, 0, 0, zc.width, zc.height); } catch {}
   } else {
-    zc.classList.add("hidden");
+    zc?.classList.add("hidden");
     if (band) { dy = SH * band; dh = SH - dy; }  // game below the face cam
-    else if (st.fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
+    else if (!slot.overlay && fill !== "crop") { const sa = cw / ch; if (sa > SW / SH) dh = SW / sa; else dw = SH * sa; dx = (SW - dw) / 2; dy = (SH - dh) / 2; }
   }
   Object.assign(box.style, { left: dx + "px", top: dy + "px", width: dw + "px", height: dh + "px" });
   const s = dw / cw;
@@ -925,13 +1295,13 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
   Object.assign(v.style, { width: W * s + "px", height: H * s + "px", left: -cx * s + "px", top: -cy * s + "px", filter: stFilterFor(slot.k, c) });
   // film grain / cinema bars / pixelate (overlays inside the clip box)
   const fxo = c.fx || {};
-  const gr = $("#stGrain" + slot.k);
+  const gr = element("Grain");
   gr.style.opacity = (fxo.grain || 0) * 0.45;
   if (fxo.grain > 0) gr.style.backgroundPosition = `${(Math.random() * 128) | 0}px ${(Math.random() * 128) | 0}px`;
   const lb = (fxo.letterbox || 0) * 12.5;
-  $("#stBarT" + slot.k).style.height = $("#stBarB" + slot.k).style.height = lb + "%";
-  const px = $("#stPix" + slot.k);
-  if (fxo.pixelate > 0 && v.readyState >= 2) {
+  element("BarT").style.height = element("BarB").style.height = lb + "%";
+  const px = element("Pix");
+  if (!slot.overlay && fxo.pixelate > 0 && v.readyState >= 2) {
     const blk = Math.max(2, (fxo.pixelate * SH) / 30), bw = Math.max(1, Math.round(dw / blk)), bh = Math.max(1, Math.round(dh / blk));
     if (px.width !== bw || px.height !== bh) { px.width = bw; px.height = bh; }
     try { px.getContext("2d").drawImage(v, cx, cy, cw, ch, 0, 0, bw, bh); } catch {}
@@ -939,7 +1309,7 @@ function stFrame(slot, c, mo = { z: 1, ox: 0, oy: 0 }) {
     px.classList.remove("hidden");
   } else px.classList.add("hidden");
   stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh);
-  const vig = $("#stVig" + slot.k), va = c.fx?.vignette || 0;
+  const vig = element("Vig"), va = c.fx?.vignette || 0;
   vig.style.background = va > 0 ? `radial-gradient(ellipse at center, transparent ${Math.round(45 - va * 10)}%, rgba(0,0,0,${(va * 0.9).toFixed(2)}) 105%)` : "none";
 }
 // ---- WebGL versions of colour pop / glitch / VHS for the preview (same maths as the export shaders) ----
@@ -1058,10 +1428,10 @@ function stGlitchPlan(amt, t, W, H) {
 }
 // effects the browser can't do with CSS: drawn on a small canvas over the video (same looks as the export)
 function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
-  const f = c.fx || {}, v = slot.v, cv = $("#stFxc" + slot.k);
+  const f = c.fx || {}, v = slot.v, cv = slot.elements?.Fxc ?? $("#stFxc" + slot.k);
   if (stUi.fast && stUi.playing) { cv.classList.add("hidden"); slot.trail = null; return; }
   const mir = f.mirror && f.mirror !== "none" ? f.mirror : "";
-  const on = mir || f.motionBlur > 0 || f.zoomBlur > 0 || f.glitch > 0 || f.vhs > 0 || f.colorPop > 0;
+  const on = mir || f.motionBlur > 0 || f.zoomBlur > 0 || f.glitch > 0 || f.vhs > 0 || f.colorPop > 0 || (slot.overlay && f.pixelate > 0);
   if (!on || stUi.bypass) { cv.classList.add("hidden"); slot.trail = null; return; }
   if (v.readyState < 2 || v.seeking) {  // mid-seek: keep the last picture, redraw once the frame is there
     if (!slot.fxWait) { slot.fxWait = true; v.addEventListener("seeked", () => { slot.fxWait = false; if (!stUi.playing) stPlace(stUi.t); }, { once: true }); }
@@ -1084,6 +1454,16 @@ function stFxCanvas(slot, c, cx, cy, cw, ch, dw, dh) {
   tc.restore();
   ctx.globalAlpha = 1;
   ctx.drawImage(slot.trail, 0, 0);
+  if (slot.overlay && f.pixelate > 0) {
+    const pixel = slot.elements.Pix;
+    const block = Math.max(2, f.pixelate * H / 30);
+    pixel.width = Math.max(1, Math.round(W / block));
+    pixel.height = Math.max(1, Math.round(H / block));
+    pixel.getContext("2d").drawImage(cv, 0, 0, pixel.width, pixel.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(pixel, 0, 0, W, H);
+    ctx.imageSmoothingEnabled = true;
+  }
   // 2) zoom blur: the picture stacked on itself, a little bigger each time
   if (f.zoomBlur > 0) {
     const st2 = f.zoomBlur * 0.035;
@@ -1183,29 +1563,34 @@ function stClipGain(L, i, lt) {
   return g;
 }
 function stLoadSlot(slot, c, srcTime, force) {
-  const v = slot.v;
+  const v = slot.v, { signal } = stSession.controller;
   if (v.dataset.src !== c.src) {
     v.dataset.src = c.src;
     // ask for CORS so the effects canvas may read the pixels (glitch, VHS, colour pop); fall back if the file won't load that way
     if (!stUi.noCors) {
       v.crossOrigin = "anonymous";
       v.addEventListener("error", () => {
-        if (v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
-      }, { once: true });
+        if (v.dataset.src === c.src && v.crossOrigin && !stUi.noCors) { stUi.noCors = true; v.removeAttribute("crossorigin"); v.src = convertFileSrc(c.src); }
+      }, { once: true, signal });
     } else v.removeAttribute("crossorigin");
     v.src = convertFileSrc(c.src);
-    v.addEventListener("loadedmetadata", () => { v.currentTime = srcTime; stPlace(stUi.t); }, { once: true });
+    v.addEventListener("loadedmetadata", () => { if (v.dataset.src === c.src) { v.currentTime = srcTime; stPlace(stUi.t); } }, { once: true, signal });
     return;
   }
   const live = stUi.playing && stUi.rate > 0;
-  if (v.readyState >= 1 && (force || Math.abs(v.currentTime - srcTime) > (live ? 0.25 : stUi.playing ? 0.06 : 0.01))) v.currentTime = srcTime;
+  // Avoid restarting an in-flight seek; keep active preview video within roughly four frames at 30 fps.
+  const tolerance = live ? 0.12 : stUi.playing ? 0.06 : 0.01;
+  if (v.readyState >= 1 && (force || (!v.seeking && Math.abs(v.currentTime - srcTime) > tolerance))) v.currentTime = srcTime;
 }
 function stResetFx(slot) {
   Object.assign(slot.box.style, { transform: "", opacity: "", clipPath: "", filter: "", zIndex: "" });
 }
 // put the timeline at time t on screen (both players, effects, sound)
 function stPlace(t) {
-  if (!$("#stStage") || !st) return;
+  if (!stSession || !st) return;
+  const censor = stAudioCensorAt(t);
+  stUi.audioCensorMask = censor.mask;
+  stSyncBleep(censor.tone * (1 - stGlobalFade(t)));
   const L = stTimes();
   const slots = stSlots();
   let a = -1, b = -1;
@@ -1222,9 +1607,13 @@ function stPlace(t) {
   for (const slot of slots) {
     const i = [...active].find((x) => x % 2 === slot.k);
     if (i === undefined) {
+      stSession.micPlayers?.[slot.k]?.pause();
       // preload the next clip into the idle player
       const n = a + 1;
-      if (n < st.clips.length && n % 2 === slot.k && L.start[n] - t < 2.5) stLoadSlot(slot, st.clips[n], st.clips[n].in, false);
+      if (n < st.clips.length && n % 2 === slot.k && L.start[n] - t < 2.5) {
+        stLoadSlot(slot, st.clips[n], st.clips[n].in, false);
+        stMicPreviewFile(st.clips[n].src);
+      }
       slot.v.pause();
       slot.box.classList.add("hidden");
       $("#stSplit" + slot.k)?.classList.add("hidden");
@@ -1233,23 +1622,30 @@ function stPlace(t) {
     const c = st.clips[i], lt = clamp(t - L.start[i], 0, L.dur[i]);
     const m = cMap(c), src0 = m.src(lt), speed = m.v(src0);
     const still = c.freeze > 0 || !!c.reverse;  // the browser can't play backwards: step it by seeking
-    const src = c.reverse ? c.in + c.out - src0 : src0;
+    const src = stClipFrameTime(c, src0);
     slot.box.classList.remove("hidden");
     stLoadSlot(slot, c, src, still && Math.abs(slot.v.currentTime - src) > 0.03 && !slot.v.seeking);
     const eff = stEffClip(stClipDefaults(c), t);
     const mo = stMotion(eff.c, t, src);
     mo.z *= eff.zoom;
     mo.px = eff.panX; mo.py = eff.panY;
-    stFrame(slot, eff.c, mo);
+    stFrame(slot, eff.c, src, mo);
     $("#stFl" + slot.k).style.cssText = `background:#fff;opacity:${mo.flash}`;
-    slot.fade.style.background = c.fadeColor === "white" ? "#fff" : "#000";
-    slot.fade.style.opacity = stClipFade(c, lt, L.dur[i]);
+    const fade = stClipFade(c, lt, L.dur[i]);
+    const opacity = clamp(kfAt(c, "opacity", src, c.opacity ?? 1), 0, 1);
+    const cover = 1 - opacity * (1 - fade);
+    const shade = c.fadeColor === "white" && cover > 0 ? 100 * fade / cover : 0;
+    slot.fade.style.background = `rgb(${shade}% ${shade}% ${shade}%)`;
+    slot.fade.style.opacity = cover;
     const fwd = stUi.playing && stUi.rate > 0;
     slot.v.playbackRate = clamp(speed * (fwd ? stUi.rate : 1), 0.0625, 16);
     const sa = c.slowAudio || "tape";
     slot.v.preservesPitch = sa === "stretch";
     slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1 || still;
-    slot.v.volume = clamp(stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0, 1);
+    const clipGain = stClipGain(L, i, lt) * (1 - gf);
+    stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : clipGain * stBusAt("game", t), 0);
+    stSyncMicPreview(slot, c.src, src, (stUi.audioCensorMask & 2) ? 0 : clipGain * stBusAt("mic", t),
+      fwd && !slot.v.muted && !slot.v.paused);
     if (fwd && !still && slot.v.paused && slot.v.readyState >= 2) slot.v.play().catch(() => {});
     if ((!fwd || still) && !slot.v.paused) slot.v.pause();
     slot.box.style.zIndex = i === b ? 2 : 1;
@@ -1261,7 +1657,7 @@ function stPlace(t) {
     const A = slots[a % 2].box, B = slots[b % 2].box, q = p;
     const dirX = type.endsWith("_left") ? -1 : type.endsWith("_right") ? 1 : 0, dirY = type.endsWith("_up") ? -1 : type.endsWith("_down") ? 1 : 0;
     if (type.startsWith("dip")) {
-      dip.style.background = type === "dip_white" ? "#fff" : "#000";
+      dip.style.background = type === "dip_white" ? "#fff" : type === "dip_amber" ? "#ff9640" : "#000";
       dip.style.opacity = q < 0.5 ? q * 2 : 2 - q * 2;
       (q < 0.5 ? B : A).style.opacity = 0;
     } else if (type.startsWith("push") || type.startsWith("whip")) {
@@ -1280,27 +1676,36 @@ function stPlace(t) {
     } else B.style.opacity = q;
   }
   $("#stGFade").style.opacity = gf;
-  stSyncOverlays(t, gf);
+  const mode = stCameraModeAt(t), camera = stCameraAt(stVisibleOverlays(), t);
+  stSyncOverlays(t, gf, mode, camera);
+  $("#stStage").classList.toggle("st-facecam-angle", mode === 2 && !!camera);
   // input overlay follows the clip that's mostly on screen
   const dom = b >= 0 && p > 0.5 ? b : a;
   if (dom >= 0) {
     const c = st.clips[dom], slot = slots[dom % 2];
     stUi.ovSlot = slot;
-    if (stUi.ov && stUi.ovSrc !== c.src) { stUi.ovSrc = c.src; stUi.ov.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ovSrc === c.src) stUi.ov.setData(inp); }); }
+    if (stUi.ov && stUi.ovSrc !== c.src) { const overlay = stUi.ov; stUi.ovSrc = c.src; overlay.setData(null); loadInputs(c.src).then((inp) => { if (stUi.ov === overlay && stUi.ovSrc === c.src) overlay.setData(inp); }); }
   }
+  stPaintCameraMonitors(dom >= 0 ? slots[dom % 2].v : null, camera, mode);
   stPaint();
   stDrawCensors(t);
 }
 
 // ---------------- blur / censor an area ----------------
 const ST_CENSOR_NAMES = { blur: "Blur area", pixel: "Pixelate area", black: "Black box" };
-function stAddCensor(mode, at) {
+function stAddCensor(mode, at, overlay) {
   if (!st.clips.length) return toast("Add a clip first");
-  const total = stTotal(), a = clamp(at ?? stUi.t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 3);
+  const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
+  const start = overlay?.at ?? 0;
+  const end = Math.min(stTotal(), overlay ? overlay.at + overlay.dur : Infinity);
+  if (end - start <= 0.02) return toast("This overlay has no visible time on the timeline.");
+  const a = clamp(at ?? stUi.t, start, Math.max(start, end - 0.3));
+  const b = Math.min(end, a + 3);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
-    censor: mode || "blur", box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
+  const r = { id: uid(), at: a, dur: b - a, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
+    censor: mode || "blur", ...(overlay ? { targetOverlay: overlay.id } : {}), box: { x: 0.4, y: 0.35, w: 0.2, h: 0.24 }, camt: 0.6, round: false };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
@@ -1311,8 +1716,25 @@ function stAddCensor(mode, at) {
 function stDrawCensors(t) {
   const layer = $("#stCensors");
   if (!layer || !st) return;
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  const stage = $("#stStage");
   const live = st.fxr.filter((r) => (r.censor || r.viz) && t >= r.at && t < r.at + r.dur);
+  stPaintCensorLayer(layer, live.filter((r) => !r.targetOverlay), t, stage.clientWidth, stage.clientHeight, stUi.ovSlot);
+  for (const [id, overlay] of stUi.ovEls) {
+    const masks = overlay.classList.contains("hidden") ? [] : live.filter((r) => r.censor && r.targetOverlay === id);
+    let local = overlay.querySelector(".st-local-censors");
+    if (!masks.length) { local?.remove(); continue; }
+    if (!local) {
+      local = h("div", { class: "st-censors st-local-censors" });
+      overlay.append(local);
+    }
+    const v = overlay.querySelector("video");
+    const slot = overlay.fxSlot || { v, map: { cx: 0, cy: 0, cw: v.videoWidth, ch: v.videoHeight,
+      dx: 0, dy: 0, dw: overlay.clientWidth, dh: overlay.clientHeight } };
+    stPaintCensorLayer(local, masks, t, overlay.clientWidth, overlay.clientHeight, slot);
+  }
+}
+
+function stPaintCensorLayer(layer, live, t, SW, SH, slot) {
   const selId = stUi.sel?.kind === "fxr" ? stUi.sel.id : null;
   const keep = new Set(live.map((r) => r.id));
   for (const el of [...layer.children]) if (!keep.has(el.dataset.id)) el.remove();
@@ -1329,19 +1751,26 @@ function stDrawCensors(t) {
     Object.assign(el.style, { left: x + "px", top: y + "px", width: w + "px", height: hh + "px", borderRadius: r.round ? "50%" : "2px" });
     el.classList.toggle("sel", r.id === selId);
     if (r.viz) { el.classList.add("viz"); el.style.backdropFilter = "none"; stVizPaint(el.firstChild, r, t, w, hh, SH); continue; }
-    el.classList.toggle("black", r.censor === "black");
+    el.classList.toggle("black", r.censor === "black" || (r.targetOverlay && r.censor === "pixel"));
     const amt = r.camt ?? 0.6;
     el.style.backdropFilter = r.censor === "blur" ? `blur(${Math.max(2, amt * Math.min(SW, SH) * 0.03).toFixed(1)}px)` : "none";
     const cv = el.firstChild;
     cv.style.display = r.censor === "pixel" ? "block" : "none";
     if (r.censor === "pixel") {
-      const slot = stUi.ovSlot, m = slot?.map, v = slot?.v;
+      const m = slot?.map, v = slot?.v;
+      const rendered = slot?.elements?.Fxc;
+      const drawRendered = rendered && !rendered.classList.contains("hidden");
       const blk = Math.max(3, (0.2 + amt) * Math.min(SW, SH) * 0.045);
       const bw = Math.max(1, Math.round(w / blk)), bh = Math.max(1, Math.round(hh / blk));
       if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
       if (m && v?.readyState >= 2) {
         const sx = m.cx + ((x - m.dx) / m.dw) * m.cw, sy = m.cy + ((y - m.dy) / m.dh) * m.ch;
-        try { cv.getContext("2d").drawImage(v, sx, sy, (w / m.dw) * m.cw, (hh / m.dh) * m.ch, 0, 0, bw, bh); } catch {}
+        try {
+          const ctx = cv.getContext("2d");
+          if (drawRendered) ctx.drawImage(rendered, x / SW * rendered.width, y / SH * rendered.height,
+            w / SW * rendered.width, hh / SH * rendered.height, 0, 0, bw, bh);
+          else ctx.drawImage(v, sx, sy, (w / m.dw) * m.cw, (hh / m.dh) * m.ch, 0, 0, bw, bh);
+        } catch {}
       }
     }
   }
@@ -1354,12 +1783,18 @@ function stCensorDrag(e, id, dir) {
   e.preventDefault(); e.stopPropagation();
   if (stUi.sel?.id !== id) { stUi.sel = { kind: "fxr", id }; stRenderInspector(); stDrawTimeline(); }
   const lt0 = stUi.t - r.at;
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY;
+  const stage = r.targetOverlay ? stUi.ovEls.get(r.targetOverlay) : $("#stStage");
+  if (!stage || !stage.clientWidth || !stage.clientHeight) return;
+  const SW = stage.clientWidth, SH = stage.clientHeight, x0 = e.clientX, y0 = e.clientY;
+  const transform = r.targetOverlay && getComputedStyle(stage).transform;
+  const inverse = transform && transform !== "none" ? new DOMMatrix(transform).inverse() : null;
   const b0 = { x: kfAt(r, "x", lt0), y: kfAt(r, "y", lt0), w: kfAt(r, "w", lt0), h: kfAt(r, "h", lt0) };
   stPush();
   const MIN = 0.02;
   const move = (ev) => {
-    const dx = (ev.clientX - x0) / SW, dy = (ev.clientY - y0) / SH;
+    const sx = ev.clientX - x0, sy = ev.clientY - y0;
+    const dx = (inverse ? inverse.a * sx + inverse.c * sy : sx) / SW;
+    const dy = (inverse ? inverse.b * sx + inverse.d * sy : sy) / SH;
     if (!dir) { kfPut(r, "x", lt0, clamp(b0.x + dx, 0, 1 - b0.w)); kfPut(r, "y", lt0, clamp(b0.y + dy, 0, 1 - b0.h)); }
     else {
       let L = b0.x, T = b0.y, R = b0.x + b0.w, B = b0.y + b0.h;
@@ -1371,9 +1806,16 @@ function stCensorDrag(e, id, dir) {
     }
     stDrawCensors(stUi.t);
   };
-  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); stChanged(false); stRenderInspector(); };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  const finish = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+    stChanged(false);
+    stRenderInspector();
+  };
+  window.addEventListener("pointermove", move, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", finish, { signal: stSession?.controller.signal });
+  window.addEventListener("pointercancel", finish, { signal: stSession?.controller.signal });
 }
 
 // ---------------- sound visualizer ----------------
@@ -1385,10 +1827,12 @@ const ST_VIZ_BOX = { bars: { x: 0.2, y: 0.72, w: 0.6, h: 0.2 }, mirror: { x: 0.2
   circle: { x: 0.36, y: 0.25, w: 0.28, h: 0.5 }, wave: { x: 0.15, y: 0.72, w: 0.7, h: 0.18 } };
 function stAddViz(style = "mirror") {
   if (!st.clips.length) return toast("Add a clip first");
+  const targetLayer = !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!targetLayer) return toast("Both Effects tracks are locked. Unlock one before adding an effect.");
   const total = stTotal();
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < total && x.at + x.dur > 0);
   stPush();
-  const r = { id: uid(), at: 0, dur: total, layer: !busy(1) ? 1 : !busy(2) ? 2 : 1, ...ST_FXR0, rampIn: 0, rampOut: 0,
+  const r = { id: uid(), at: 0, dur: total, layer: !busy(targetLayer) ? targetLayer : targetLayer === 1 && !st.trackLocks?.["fxr:2"] ? 2 : targetLayer === 2 && !st.trackLocks?.["fxr:1"] ? 1 : targetLayer, ...ST_FXR0, rampIn: 0, rampOut: 0,
     viz: { ...ST_VIZ0, style }, box: { ...ST_VIZ_BOX[style] } };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
@@ -1398,25 +1842,12 @@ function stAddViz(style = "mirror") {
 // frequency bands of a file (64 bands, 30 a second), worked out by the recorder and cached
 function stSpectrum(src) {
   stUi.spec ??= new Map();
-  const hit = stUi.spec.get(src);
-  if (hit) return hit.data || null;
-  const job = { data: null, tries: 0 };
-  stUi.spec.set(src, job);
-  const ask = async () => {
-    try {
-      const r = await rec("spectrum\t" + src);
-      if (r.ok && r.file) {
-        const j = await (await fetch(convertFileSrc(r.file))).json();
-        job.data = { fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)) };
-        stUi.vizCache?.clear();
-        stPlace(stUi.t);
-        return;
-      }
-      if (r.pending && job.tries++ < 120) setTimeout(ask, 1000);
-    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
-  };
-  ask();
-  return null;
+  return stAudioAnalysis(stUi.spec, "spectrum", src, 120, 1000, (j) => ({
+    fps: j.fps || 30, bands: j.bands || 64, d: Uint8Array.from(atob(j.data || ""), (ch) => ch.charCodeAt(0)),
+  }), () => {
+    stUi.vizCache?.clear();
+    stPlace(stUi.t);
+  });
 }
 // bar heights for the whole item, 30 frames a second (the export uses exactly the same numbers)
 function stVizData(r) {
@@ -1548,7 +1979,7 @@ function stVizPanel(r) {
     panel("Position and size",
       ...["x", "y", "w", "h"].map((k) => stKfSlider("fxr", r, k, { x: "Left", y: "Top", w: "Width", h: "Height" }[k], 0, 1, 0.01, (v) => Math.round(v * 100) + "%")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
   ];
 }
 
@@ -1568,24 +1999,34 @@ function stCensorBtns(clip, fxr) {
 // ---------------- follow a moving thing (motion tracking) ----------------
 // Steps the preview frame by frame, finds where the patch under the box went (template match on a small
 // grey copy of the frame) and writes x / y keyframes for the box.
-const stWaitFrame = (v) => new Promise((res) => {
-  if (!v.seeking && v.readyState >= 2) return requestAnimationFrame(() => res());
-  const done = () => { clearTimeout(to); res(); };
-  const to = setTimeout(done, 1500);
-  v.addEventListener("seeked", () => requestAnimationFrame(done), { once: true });
+const stWaitFrame = (v, signal) => new Promise((resolve) => {
+  if (signal.aborted) return resolve(false);
+  let frame = 0, timeout = 0;
+  const finish = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", finish);
+    v.removeEventListener("seeked", ready);
+    resolve(!signal.aborted);
+  };
+  const ready = () => { frame = requestAnimationFrame(finish); };
+  signal.addEventListener("abort", finish, { once: true });
+  if (!v.seeking && v.readyState >= 2) ready();
+  else {
+    timeout = setTimeout(finish, 1500);
+    v.addEventListener("seeked", ready, { once: true });
+  }
 });
-function stGrab(cv, k) {
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+function stGrab(cv, k, slot, SW, SH) {
   const W = Math.max(8, Math.round(SW * k)), H = Math.max(8, Math.round(SH * k));
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
   const g = cv.getContext("2d", { willReadFrequently: true });
   g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
-  for (const sl of stSlots()) {
-    const m = sl.v._map;
-    if (sl.box.classList.contains("hidden") || !m || sl.v.readyState < 2) continue;
-    g.drawImage(sl.v, m.cx, m.cy, m.cw, m.ch, m.dx * k, m.dy * k, m.dw * k, m.dh * k);
-    break;
-  }
+  const m = slot.v._map;
+  g.drawImage(slot.v, m.cx, m.cy, m.cw, m.ch, m.dx * k, m.dy * k, m.dw * k, m.dh * k);
+  return stLumaFrame(g, W, H);
+}
+function stLumaFrame(g, W, H) {
   const d = g.getImageData(0, 0, W, H).data, out = new Float32Array(W * H);
   for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
   return { W, H, px: out };
@@ -1633,77 +2074,315 @@ function kfThin(k, tol = 0.003) {
   out.push(k[k.length - 1]);
   return out;
 }
-async function stTrack(r, dir = 1) {
-  if (stUi.tracking) return;
-  stStop();
-  const t0 = clamp(stUi.t, r.at, r.at + r.dur - 0.05), tEnd = dir > 0 ? r.at + r.dur : r.at;
-  if (Math.abs(tEnd - t0) < 0.1) return toast(dir > 0 ? "Move the playhead before the end of the box first." : "Move the playhead after the start of the box first.");
-  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
-  const lt0 = t0 - r.at, bw = kfAt(r, "w", lt0), bh = kfAt(r, "h", lt0);
-  // work on a small copy: the box ends up ~36px across, the frame at most 480px wide
-  const k = Math.min(480 / SW, 36 / Math.max(8, Math.min(bw * SW, bh * SH)), 1);
-  const cv = document.createElement("canvas");
-  const step = 1 / 15, n = Math.ceil(Math.abs(tEnd - t0) / step);
-  stUi.tracking = { stop: false };
-  const bar = h("div", { class: "st-trackbar" }, h("span", {}, "Following… 0%"), h("button", { class: "btn ghost small", onclick: () => (stUi.tracking.stop = true) }, "Stop"));
-  stage.append(bar);
+// Convert a point in the source frame to the normalized crop offset used by the renderer.
+function stReframePan(x, y, width, height, zoom) {
+  const cropWidth = Math.min(width, height * 9 / 16) / zoom;
+  const cropHeight = Math.min(height, width * 16 / 9) / zoom;
+  const axis = (point, size, crop) => size > crop ? clamp((point * size - crop / 2) / (size - crop), 0, 1) : 0.5;
+  return [axis(x, width, cropWidth), axis(y, height, cropHeight)];
+}
+function stApplyVerticalReframe() {
+  st.canvas = "9:16";
+  st.fill = "crop";
+  $("#stFill").value = "crop";
+  stMark();
+  stLayout();
+  stChanged(true);
+}
+function stCenterReframe(clip) {
   stPush();
-  const pts = [];
+  clip.panX = clip.panY = 0.5;
+  if (clip.kf) { delete clip.kf.panX; delete clip.kf.panY; }
+  stApplyVerticalReframe();
+}
+function stFollowReframe(clip) {
+  const session = stSession;
+  if (!session || stUi.tracking) return;
+  stStop();
+  const layout = stTimes(), index = st.clips.indexOf(clip);
+  if (index < 0) return;
+  const map = cMap(clip), end = Math.max(0, map.dur - 0.02);
+  const begin = clamp(stUi.t - layout.start[index], 0, end);
+  if (end - begin < 0.1) return toast("Move the playhead earlier in this clip to follow forward.");
+  const sourceTime = (offset) => stClipFrameTime(clip, map.src(offset));
+  const controller = new AbortController(), { signal } = controller;
+  const source = h("video", { class: "st-reframe-source", muted: true, preload: "auto", playsinline: true });
+  const status = h("p", { class: "muted small", "aria-live": "polite" }, "Loading clip…");
+  const close = () => controller.abort();
+  const center = h("button", { class: "btn ghost small", disabled: true, onclick: () => track(0.5, 0.5) }, "Track center");
+  const dlg = h("div", { class: "st-modalbg" }, h("div", { class: "st-modal wide", role: "dialog", "aria-label": "Follow a subject" },
+    h("h2", {}, "Follow a subject"), status, source,
+    h("div", { class: "st-row end" }, center, h("button", { class: "btn ghost small", onclick: close }, "Cancel"))));
+  let ready = false, tracking = false;
+  stUi.tracking = { stop: false };
+  session.controller.signal.addEventListener("abort", close, { once: true });
+  signal.addEventListener("abort", () => {
+    session.controller.signal.removeEventListener("abort", close);
+    stReleaseMedia(source);
+    dlg.remove();
+    if (stSession === session) stUi.tracking = null;
+  }, { once: true });
+  window.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); }, { signal });
+  source.addEventListener("error", () => { close(); toast("Couldn't open the source for tracking."); }, { once: true, signal });
+  source.addEventListener("loadedmetadata", async () => {
+    source.currentTime = sourceTime(begin);
+    if (!(await stWaitFrame(source, signal))) return;
+    if (source.readyState < 2 || source.seeking) { close(); return toast("Couldn't load a video frame for tracking."); }
+    ready = true;
+    center.disabled = false;
+    status.textContent = "Click a subject to follow from this frame.";
+  }, { once: true, signal });
+  source.addEventListener("click", (event) => {
+    const bounds = source.getBoundingClientRect();
+    if (bounds.width && bounds.height) track((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
+  }, { signal });
+  document.body.append(dlg);
+  source.crossOrigin = "anonymous";
+  source.src = convertFileSrc(clip.src);
+
+  async function track(x, y) {
+    if (!ready || tracking || signal.aborted) return;
+    tracking = true;
+    center.disabled = true;
+    const cv = document.createElement("canvas");
+    const scale = Math.min(1, 256 / Math.max(source.videoWidth, source.videoHeight));
+    const W = cv.width = Math.max(8, Math.round(source.videoWidth * scale));
+    const H = cv.height = Math.max(8, Math.round(source.videoHeight * scale));
+    const g = cv.getContext("2d", { willReadFrequently: true });
+    const grab = () => { g.drawImage(source, 0, 0, W, H); return stLumaFrame(g, W, H); };
+    const size = Math.max(6, Math.min(24, Math.round(Math.min(W, H) * 0.15)));
+    const weights = new Float32Array(size * size).fill(1);
+    const frames = Math.min(450, Math.ceil((end - begin) * 10));
+    const points = [];
+    let px = clamp(Math.round(x * W - size / 2), 0, W - size);
+    let py = clamp(Math.round(y * H - size / 2), 0, H - size);
+    let avg = -1, lost = 0;
+    try {
+      const original = stCutPatch(grab(), px, py, size, size), template = original.slice();
+      for (let i = 0; i <= frames; i++) {
+        const t = sourceTime(begin + (end - begin) * i / frames);
+        if (i) {
+          source.currentTime = t;
+          if (!(await stWaitFrame(source, signal))) return;
+          if (source.seeking || source.readyState < 2) break;
+          const frame = grab();
+          const match = stMatch(frame, template, size, size, px, py, Math.max(6, Math.round(size * 0.65)), weights);
+          if (match.err > Math.max(28, avg * 2.5 + 5)) {
+            if (++lost >= 4) break;
+            continue;
+          }
+          lost = 0;
+          px = match.x; py = match.y;
+          avg = avg < 0 ? match.err : avg * 0.85 + match.err * 0.15;
+          const patch = stCutPatch(frame, px, py, size, size);
+          for (let j = 0; j < template.length; j++) template[j] = template[j] * 0.8 + patch[j] * 0.1 + original[j] * 0.1;
+        }
+        const pan = stReframePan((px + size / 2) / W, (py + size / 2) / H, source.videoWidth, source.videoHeight, kfAt(clip, "zoom", t, 1));
+        points.push([t, ...pan]);
+        status.textContent = `Following… ${Math.round(i / frames * 100)}%`;
+      }
+      if (signal.aborted) return;
+      if (points.length < 2) { close(); return toast("Couldn't follow that subject. Try a patch with clearer edges."); }
+      stPush();
+      points.sort((a, b) => a[0] - b[0]);
+      clip.kf ??= {};
+      for (const [key, column] of [["panX", 1], ["panY", 2]]) {
+        const outside = (clip.kf[key] || []).filter(([t]) => t < points[0][0] || t > points.at(-1)[0]);
+        const tracked = kfThin(points.map((point) => [point[0], point[column]]));
+        clip.kf[key] = [...outside, ...tracked].sort((a, b) => a[0] - b[0]);
+      }
+      close();
+      stApplyVerticalReframe();
+      toast(lost >= 4 ? "Tracking stopped when the subject was lost. You can adjust the remaining crop by hand." : "Vertical framing added. Drag the crop to correct a position.");
+    } catch {
+      close();
+      toast("Couldn't read the video frames for tracking.");
+    } finally {
+      cv.width = cv.height = 0;
+    }
+  }
+}
+
+// Work within the one gameplay shot visible at the playhead. A transition
+// contains two different images, so the tracker ends at its boundary.
+function stTrackingWindow(item, t, layout, dir) {
+  const inside = layout.start.findIndex((start, i) =>
+    t >= start + (layout.tr[i - 1] || 0) && t < start + layout.dur[i] - layout.tr[i]);
+  if (inside < 0) return null;
+  const start = Math.max(item.at, layout.start[inside] + (layout.tr[inside - 1] || 0));
+  const end = Math.min(item.at + item.dur, layout.start[inside] + layout.dur[inside] - layout.tr[inside]) - 0.001;
+  if (t < start || t > end || Math.abs((dir > 0 ? end : start) - t) < 0.1) return null;
+  return { slotIndex: inside % 2, stopAt: dir > 0 ? end : start };
+}
+function stCanTrack(kind, item) {
+  if (!stSession || stUi.tracking) return false;
+  if (st.trackLocks?.[kind === "title" ? "title" : "fxr:" + (item.layer || 1)]) {
+    toast("Unlock the track before changing its motion.");
+    return false;
+  }
+  return true;
+}
+function stPickTrackBox(kind, item, dir = 1, addTitle = false) {
+  if (!stCanTrack(kind, item)) return;
+  const t = stUi.t;
+  if (!stTrackingWindow(item, t, stTimes(), dir)) return toast("Place the playhead inside this item, away from cuts and transitions.");
+  stStop();
+  const session = stSession, stage = $("#stStage"), project = st, revision = stUi.revision;
+  const controller = new AbortController(), { signal } = controller;
+  const cancel = () => controller.abort();
+  const box = h("div", { class: "st-track-selection" });
+  const picker = h("div", { class: "st-track-picker", tabindex: 0, "aria-label": "Draw a box over the subject" }, box);
+  const bar = h("div", { class: "st-trackbar" }, "Drag a box around the subject",
+    h("button", { class: "btn ghost small", onclick: cancel }, "Cancel"));
+  let anchor = null;
+  const point = (e) => {
+    const r = picker.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
+  };
+  const rect = (e) => {
+    const [x, y] = point(e);
+    return { x: Math.min(x, anchor.x), y: Math.min(y, anchor.y), w: Math.abs(x - anchor.x), h: Math.abs(y - anchor.y) };
+  };
+  picker.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || anchor) return;
+    const [x, y] = point(e);
+    anchor = { x, y, id: e.pointerId };
+    picker.setPointerCapture(e.pointerId);
+  }, { signal });
+  picker.addEventListener("pointermove", (e) => {
+    if (anchor?.id !== e.pointerId) return;
+    const b = rect(e);
+    Object.assign(box.style, { left: b.x * 100 + "%", top: b.y * 100 + "%", width: b.w * 100 + "%", height: b.h * 100 + "%" });
+  }, { signal });
+  picker.addEventListener("pointerup", (e) => {
+    if (anchor?.id !== e.pointerId) return;
+    const b = rect(e);
+    anchor = null;
+    box.style.cssText = "";
+    if (b.w * picker.clientWidth < 8 || b.h * picker.clientHeight < 8) return;
+    cancel();
+    if (st === project && stUi.revision === revision && stUi.t === t) stTrack(item, dir, kind, b, addTitle);
+  }, { signal });
+  picker.addEventListener("lostpointercapture", () => { anchor = null; box.style.cssText = ""; }, { signal });
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    cancel();
+  }, { signal, capture: true });
+  session.controller.signal.addEventListener("abort", cancel, { once: true });
+  signal.addEventListener("abort", () => {
+    session.controller.signal.removeEventListener("abort", cancel);
+    picker.remove(); bar.remove();
+    if (stSession === session) stUi.tracking = null;
+  }, { once: true });
+  stUi.tracking = { stop: false };
+  stage.append(picker, bar);
+  picker.focus();
+}
+function stWriteTrackedPath(item, kind, points, seed) {
+  const ordered = [...points].sort((a, b) => a[0] - b[0]);
+  const lo = ordered[0][0], hi = ordered.at(-1)[0];
+  item.kf ??= {};
+  for (const [prop, col] of [["x", 1], ["y", 2]]) {
+    const before = (item.kf[prop] || []).filter(([t]) => t < lo);
+    const after = (item.kf[prop] || []).filter(([t]) => t > hi);
+    const path = kfThin(ordered.map((p) => [p[0], p[col]]), 0.002);
+    item.kf[prop] = [...before, ...path, ...after];
+  }
+  if (kind === "title") item.pos = "custom";
+  else if (seed) {
+    kfPut(item, "w", points[0][0], seed.w);
+    kfPut(item, "h", points[0][0], seed.h);
+  }
+  item.kfEase = "linear";
+}
+async function stTrack(item, dir = 1, kind = "fxr", seed = null, addTitle = false) {
+  if (!stCanTrack(kind, item)) return;
+  const session = stSession, { signal } = session.controller, project = st, revision = stUi.revision;
+  const t0 = stUi.t, window = stTrackingWindow(item, t0, stTimes(), dir);
+  if (!window) return toast("Place the playhead inside this item, away from cuts and transitions.");
+  const { slotIndex, stopAt } = window;
+  const stage = $("#stStage"), SW = stage.clientWidth, SH = stage.clientHeight;
+  if (!SW || !SH) return;
+  const lt0 = t0 - item.at;
+  const { x, y, w, h: height } = seed || Object.fromEntries(["x", "y", "w", "h"].map((prop) => [prop, kfAt(item, prop, lt0)]));
+  const k = Math.min(480 / Math.max(SW, SH), 36 / Math.max(8, Math.min(w * SW, height * SH)), 1);
+  const cv = document.createElement("canvas"), slot = stSlots()[slotIndex];
+  const step = 1 / 15, n = Math.min(900, Math.ceil(Math.abs(stopAt - t0) / step));
+  const job = { stop: false };
+  stUi.tracking = job;
+  stStop();
+  const bar = h("div", { class: "st-trackbar" }, h("span", { "aria-live": "polite" }, "Tracking…"),
+    h("button", { class: "btn ghost small", onclick: () => { job.stop = true; } }, "Stop"));
+  stage.append(bar);
+  const sample = async (t) => {
+    stSeek(t);
+    if (!(await stWaitFrame(slot.v, signal)) || st !== project || stUi.revision !== revision ||
+        stage.clientWidth !== SW || stage.clientHeight !== SH || stUi.t !== t) return null;
+    if (slot.v.seeking || slot.v.readyState < 2 || !slot.v._map) return null;
+    return stGrab(cv, k, slot, SW, SH);
+  };
   try {
-    stSeek(t0); await stWaitFrame(stSlots()[0].v); await stWaitFrame(stSlots()[1].v);
-    let f;
-    try { f = stGrab(cv, k); }
-    catch { toast("Following can't read the video on this PC. You can still add keyframes by hand.", 6000); return; }
-    // track a patch a bit bigger than the box, so a tight box over a flat shape still has edges to follow
-    const padX = Math.round(bw * SW * k * 0.3) + 2, padY = Math.round(bh * SH * k * 0.3) + 2;
-    const tw = Math.max(6, Math.round(bw * SW * k)) + padX * 2, th = Math.max(6, Math.round(bh * SH * k)) + padY * 2;
-    let px = Math.round(kfAt(r, "x", lt0) * SW * k) - padX, py = Math.round(kfAt(r, "y", lt0) * SH * k) - padY;
-    let tpl = stCutPatch(f, px, py, tw, th);
-    // the box itself counts fully, the padding around it only a little (background changes under it)
-    const wt = new Float32Array(tw * th);
-    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) wt[y * tw + x] = x >= padX && x < tw - padX && y >= padY && y < th - padY ? 1 : 0.25;
-    const first = tpl.slice(), rad = Math.max(6, Math.round(Math.max(tw, th) * 0.6));
-    let fx = px, fy = py;  // sub-pixel smoothed position
-    let vx = 0, vy = 0, errAvg = -1;  // motion per step, typical match error
-    pts.push([lt0, kfAt(r, "x", lt0), kfAt(r, "y", lt0)]);
-    for (let i = 1; i <= n && !stUi.tracking.stop; i++) {
-      const t = dir > 0 ? Math.min(tEnd - 0.001, t0 + i * step) : Math.max(tEnd, t0 - i * step);
-      stSeek(t);
-      for (const sl of stSlots()) if (!sl.box.classList.contains("hidden")) await stWaitFrame(sl.v);
-      f = stGrab(cv, k);
-      const gx = Math.round(px + vx), gy = Math.round(py + vy);  // where it should be if it keeps moving the same way
-      const m = stMatch(f, tpl, tw, th, gx, gy, rad, wt);
-      const lost = errAvg > 0 && m.err > errAvg * 2.5 + 4;  // hidden for a moment / bad match: keep gliding
-      if (lost) { px = gx; py = gy; vx *= 0.9; vy *= 0.9; }
-      else {
-        vx = vx * 0.5 + (m.x - px) * 0.5; vy = vy * 0.5 + (m.y - py) * 0.5;
-        px = m.x; py = m.y;
-        errAvg = errAvg < 0 ? m.err : errAvg * 0.85 + m.err * 0.15;
+    const firstFrame = await sample(t0);
+    if (!firstFrame || job.stop) return;
+    const padX = Math.round(w * SW * k * 0.3) + 2, padY = Math.round(height * SH * k * 0.3) + 2;
+    const tw = Math.max(6, Math.round(w * SW * k)) + padX * 2, th = Math.max(6, Math.round(height * SH * k)) + padY * 2;
+    let px = Math.round(x * SW * k) - padX, py = Math.round(y * SH * k) - padY;
+    const template = stCutPatch(firstFrame, px, py, tw, th), first = template.slice();
+    let sum = 0, squares = 0;
+    for (const value of template) { sum += value; squares += value * value; }
+    if (squares / template.length - (sum / template.length) ** 2 < 16)
+      return toast("Choose a subject with clearer edges or more contrast.");
+    const weights = new Float32Array(tw * th);
+    for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++)
+      weights[j * tw + i] = i >= padX && i < tw - padX && j >= padY && j < th - padY ? 1 : 0.25;
+    const record = (t, left, top) => kind === "title"
+      ? [t - item.at, clamp(left + w / 2, 0, 1), clamp(top - 0.035, 0.025, 0.975)]
+      : [t - item.at, clamp(left, 0, 1 - w), clamp(top, 0, 1 - height)];
+    const pts = [record(t0, x, y)], rad = Math.min(28, Math.max(6, Math.round(Math.max(tw, th) * 0.5)));
+    let vx = 0, vy = 0, errAvg = -1, missed = 0;
+    for (let i = 1; i <= n && !job.stop; i++) {
+      const t = dir > 0 ? Math.min(stopAt, t0 + i * step) : Math.max(stopAt, t0 - i * step);
+      const f = await sample(t);
+      if (!f || job.stop) break;
+      const m = stMatch(f, template, tw, th, Math.round(px + vx), Math.round(py + vy), rad, weights);
+      if (m.err > Math.max(20, errAvg * 2.5 + 4)) {
+        if (++missed >= 2) break;
+        continue;
       }
-      fx += (px - fx) * 0.85; fy += (py - fy) * 0.85;
-      // let the patch slowly adapt to changes in look, but stay anchored to what was picked
-      if (!lost) {
-        const cur = stCutPatch(f, px, py, tw, th);
-        for (let j = 0; j < tpl.length; j++) tpl[j] = tpl[j] * 0.8 + cur[j] * 0.1 + first[j] * 0.1;
-      }
-      pts.push([t - r.at, clamp((fx + padX) / k / SW, 0, 1 - bw), clamp((fy + padY) / k / SH, 0, 1 - bh)]);
-      bar.firstChild.textContent = `Following… ${Math.round((i / n) * 100)}%`;
-      if (i % 3 === 0) stDrawCensors?.(t);
+      missed = 0;
+      vx = vx * 0.5 + (m.x - px) * 0.5; vy = vy * 0.5 + (m.y - py) * 0.5;
+      px = m.x; py = m.y;
+      errAvg = errAvg < 0 ? m.err : errAvg * 0.85 + m.err * 0.15;
+      const patch = stCutPatch(f, px, py, tw, th);
+      for (let j = 0; j < template.length; j++) template[j] = template[j] * 0.8 + patch[j] * 0.1 + first[j] * 0.1;
+      pts.push(record(t, (px + padX) / k / SW, (py + padY) / k / SH));
+      bar.firstChild.textContent = `Tracking… ${Math.round(i / n * 100)}%`;
     }
-    pts.sort((a, b) => a[0] - b[0]);
-    r.kf ??= {};
-    for (const [prop, col] of [["x", 1], ["y", 2]]) {
-      const lo = pts[0][0] - 0.001, hi = pts[pts.length - 1][0] + 0.001;
-      const keep = (r.kf[prop] || []).filter(([t]) => t < lo || t > hi);
-      r.kf[prop] = kfThin([...keep, ...pts.map((p) => [+p[0].toFixed(3), p[col]])].sort((a, b) => a[0] - b[0]));
+    if (signal.aborted || st !== project || stUi.revision !== revision) return;
+    if (pts.length < 2) return toast("Couldn't follow the subject. Try a tighter box with clearer edges.");
+    stPush();
+    stWriteTrackedPath(item, kind, pts, seed);
+    if (addTitle) {
+      item.dur = Math.min(item.dur, pts.at(-1)[0] + step);
+      st.titles.push(item);
+      stUi.sel = { kind: "title", id: item.id };
     }
-    r.kfEase = "linear";
-    toast(stUi.tracking.stop ? "Stopped. The box follows up to where you stopped." : "Done. Scrub through it; drag the box at any moment to fix a spot.");
-  } finally {
-    bar.remove();
-    stUi.tracking = null;
-    stSeek(t0);
+    stUi.t = t0;
     stChanged(true);
+    if (Math.abs(item.at + pts.at(-1)[0] - stopAt) > 0.01) {
+      toast("Saved a partial path. Check where tracking stopped and track again to continue.");
+    } else toast("Tracking saved as position keyframes.");
+  } catch {
+    if (!signal.aborted) toast("Couldn't read the video frames for tracking.");
+  } finally {
+    cv.width = cv.height = 0;
+    bar.remove();
+    if (stSession === session && stUi.tracking === job) {
+      stUi.tracking = null;
+      if (st === project && stUi.revision === revision) stSeek(t0);
+    }
   }
 }
 function stCensorPanel(r) {
@@ -1719,9 +2398,10 @@ function stCensorPanel(r) {
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End at playhead")),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
-    panel("Follow something that moves",
-      h("p", { class: "muted small" }, "Put the box over a name, face or anything else at the playhead, then press Follow. It tracks it to the end of the box and writes keyframes you can fix by hand."),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n)))),
+    r.targetOverlay ? null : panel("Motion tracking",
+      h("p", { class: "muted small" }, "Draw a box or move the existing blur box over the subject. Track again from a later frame to correct the path."),
+      h("button", { class: "btn small", onclick: () => stPickTrackBox("fxr", r) }, "Track object"),
       h("div", { class: "st-row" },
         h("button", { class: "btn small", onclick: () => stTrack(r, 1) }, "▶ Follow forward"),
         h("button", { class: "btn ghost small", onclick: () => stTrack(r, -1) }, "◀ Follow back"))),
@@ -1770,26 +2450,83 @@ function stPaint() {
 }
 function stSyncMusic() {
   const t = stUi.t, gf = st.fadeMusic === false ? 0 : stGlobalFade(t), gfa = stGlobalFade(t);
-  // ducking preview from the game track's waveform (the export uses the real signal)
-  const target = st.duck && stGameLevel(t) > 0.02 ? st.duckLevel / 100 : 1;
-  stUi.duckG += (target - stUi.duckG) * (target < stUi.duckG ? 0.35 : 0.06);
+  let duckGain = 1;
+  if (st.duck && st.duckSource === "mic") {
+    duckGain = stMicDuckGain(stMicDuckCurve(), t);
+  } else if (st.duck) {
+    const target = stGameLevel(t) > 0.02 ? st.duckLevel / 100 : 1;
+    stUi.duckG += (target - stUi.duckG) * (target < stUi.duckG ? 0.35 : 0.06);
+    duckGain = stUi.duckG;
+  }
   const live = new Set();
   for (const m of st.music) {
     live.add(m.id);
     let el = stUi.audio.get(m.id);
-    if (!el || el.dataset.src !== m.src) { el?.pause(); el = new Audio(convertFileSrc(m.src)); el.dataset.src = m.src; el.preload = "auto"; stUi.audio.set(m.id, el); }
     const inside = t >= m.at && t < m.at + m.dur && t < stTotal();
     if (stUi.playing && stUi.rate === 1 && inside) {
+      if (!el || el.dataset.src !== m.src) {
+        stReleaseMedia(el);
+        el = new Audio();
+        if (stSession?.audioMonitor?.node) {
+          el.crossOrigin = "anonymous";
+          stPreviewAudioFallback(el, m.src);
+        }
+        el.src = convertFileSrc(m.src);
+        el.dataset.src = m.src;
+        stUi.audio.set(m.id, el);
+      }
       const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx";
-      let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * stUi.duckG);
+      let g = (m.vol / 100) * stBusAt(sfx ? "sfx" : "music", t) * (sfx ? 1 - gfa : (1 - gf) * duckGain);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
-      el.volume = clamp(g, 0, 1);
+      stPreviewVolume(el, stUi.audioCensorMask & (sfx ? 8 : 4) ? 0 : g, sfx ? 2 : 1);
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
-      else if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want;
-    } else if (!el.paused) el.pause();
+      // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
+      else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
+    } else if (el && !el.paused) el.pause();
   }
-  for (const [id, el] of stUi.audio) if (!live.has(id)) { el.pause(); stUi.audio.delete(id); }
+  for (const [id, el] of stUi.audio) if (!live.has(id)) { stReleaseMedia(el); stUi.audio.delete(id); }
+}
+
+function stMicPreviewFile(src) {
+  const session = stSession;
+  if (!session) return null;
+  session.micFiles ??= new Map();
+  return stAudioAnalysis(session.micFiles, "mic_preview", src, 120, 500, (file) => file,
+    () => stPlace(stUi.t), false, true);
+}
+function stReleaseMicPreview(session) {
+  for (const player of session.micPlayers || []) stReleaseMedia(player);
+  session.micPlayers = [];
+}
+function stSyncMicPreview(slot, src, time, gain, audible) {
+  const session = stSession;
+  const players = session.micPlayers ??= [];
+  let player = players[slot.k];
+  const file = stMicPreviewFile(src);
+  if (player && player.dataset.src !== file) {
+    stReleaseMedia(player);
+    players[slot.k] = player = null;
+  }
+  if (!file) return;
+  if (!player) {
+    player = players[slot.k] = new Audio();
+    if (session.audioMonitor?.node) {
+      player.crossOrigin = "anonymous";
+      stPreviewAudioFallback(player, file);
+    }
+    player.src = convertFileSrc(file);
+    player.dataset.src = file;
+  }
+  player.playbackRate = slot.v.playbackRate;
+  player.preservesPitch = slot.v.preservesPitch;
+  stPreviewVolume(player, gain, 3);
+  if (!audible || player.readyState < 1 || time >= player.duration) {
+    player.pause();
+    return;
+  }
+  if (!player.seeking && (player.paused || Math.abs(player.currentTime - time) > 0.1)) player.currentTime = time;
+  if (player.paused) player.play().catch(() => {});
 }
 
 // ---------------- playback ----------------
@@ -1800,10 +2537,33 @@ function stSeek(t) {
   stPlace(stUi.t);
   stKfRefresh();
 }
+function stScrubTo(time) {
+  const at = clamp(time, 0, stTotal());
+  if (!stUi.scrubAudioEnabled || at >= stTotal()) {
+    if (stUi.audioScrub) stStop();
+    stSeek(at);
+    return;
+  }
+  const now = performance.now();
+  const previous = stUi.audioScrub;
+  if (previous && now - previous.started < 55) {
+    previous.at = at;
+    return;
+  }
+  if (!previous) {
+    stUi.playing = true;
+    stUi.rate = 1;
+    stStartBleep();
+    stSession?.audioMonitor?.context.resume().catch(() => {});
+  }
+  stUi.audioScrub = { at, started: now, until: now + 140 };
+  stSeek(at);
+  if (!previous) stTick();
+}
 // sliders of an animated item show the value at the playhead, so refresh them when it moves
 function stKfRefresh() {
   const it = stSelItem();
-  if (stUi.playing || !kfAny(it)) return;
+  if (!stSession || stUi.playing || !kfAny(it)) return;
   clearTimeout(stUi.kfT);
   stUi.kfT = setTimeout(() => {
     if (document.activeElement?.closest?.(".st-insp")) return;  // don't yank a field being typed in
@@ -1812,39 +2572,115 @@ function stKfRefresh() {
     if (box && $(".st-insp")) $(".st-insp").scrollTop = y;
   }, 90);
 }
+function stSelectedRange(total = stTotal()) {
+  if (!stUi.reviewRange || stUi.rangeProject !== st) return null;
+  const { start, end } = stUi.reviewRange;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const a = clamp(Math.min(start, end), 0, total), b = clamp(Math.max(start, end), 0, total);
+  return b - a >= 0.1 ? { start: a, end: b } : null;
+}
+function stSetRangePoint(edge) {
+  if (!st.clips.length) return toast("Add a clip before setting a range.");
+  stStop();
+  if (stUi.rangeProject !== st) {
+    stUi.rangeProject = st;
+    stUi.reviewRange = {};
+  }
+  stUi.reviewRange[edge] = clamp(stUi.t, 0, stTotal());
+  stDrawTimeline();
+  toast(`Range ${edge} set at ${fmtT(stUi.t)}`);
+}
+function stRangeMenu(anchor) {
+  const range = stSelectedRange();
+  stMoreMenu(anchor, [
+    ["[", "Set range start", "At the playhead", () => stSetRangePoint("start")],
+    ["]", "Set range end", "At the playhead", () => stSetRangePoint("end")],
+    ...(range ? [
+      ["↻", "Loop preview", `${fmtT(range.start)} → ${fmtT(range.end)}`, () => {
+        stStop();
+        stSeek(range.start);
+        stUi.loopRange = true;
+        stToggle();
+      }],
+      ["⬆", "Export selected range", `Length ${fmtT(range.end - range.start)}`, () => stExportDialog(true)],
+    ] : []),
+    ...(stUi.rangeProject === st ? [["×", "Clear range", "", () => {
+      stStop();
+      stUi.rangeProject = null;
+      stUi.reviewRange = null;
+      stDrawTimeline();
+    }]] : []),
+  ]);
+}
 function stTick() {
   if (!stUi.playing) return;
-  if (!$("#stStage")) return stStop();
-  stUi.t = stUi.t0 + ((performance.now() - stUi.clock0) / 1000) * stUi.rate;
+  if (!stSession) return stStop();
+  const now = performance.now();
+  stUi.t = stUi.t0 + ((now - stUi.clock0) / 1000) * stUi.rate;
+  const scrub = stUi.audioScrub;
+  if (scrub && (now >= scrub.until || stUi.t >= stTotal())) {
+    stStop();
+    stSeek(scrub.at);
+    return;
+  }
+  const range = stUi.loopRange ? stSelectedRange() : null;
+  if (range && (stUi.t >= range.end || stUi.t < range.start)) {
+    const length = range.end - range.start;
+    const offset = Math.max(0, stUi.t - range.start) % length;
+    stUi.t = stUi.t0 = range.start + offset;
+    stUi.clock0 = now;
+  }
   if (stUi.t >= stTotal()) { stStop(); stSeek(stUi.rate === 1 ? 0 : stTotal()); return; }
   if (stUi.t <= 0 && stUi.rate < 0) { stStop(); stSeek(0); return; }
   stPlace(stUi.t);
-  stFollow();
+  if (!scrub) stFollow();
   stUi.raf = requestAnimationFrame(stTick);
 }
 function stToggle() {
-  if (stUi.playing) return stStop();
+  if (stUi.tracking) return;
+  if (stUi.audioScrub) {
+    const { at } = stUi.audioScrub;
+    stStop();
+    stSeek(at);
+  } else if (stUi.playing) return stStop();
   if (!st.clips.length) return;
-  if (stUi.t >= stTotal() - 0.05) stUi.t = 0;
+  if (!stUi.loopRange && stUi.t >= stTotal() - 0.05) stUi.t = 0;
   stUi.rate = 1;
   stUi.playing = true;
+  stStartBleep();
   stUi.clock0 = performance.now();
   stUi.t0 = stUi.t;
+  stSession?.audioMonitor?.context.resume().catch(() => {});
   $("#stPlay").textContent = "⏸";
   stTick();
 }
 // J / K / L shuttle: L = forward (press again for 2x, 4x), J = backward, K = stop
 function stShuttle(dir) {
-  if (!st.clips.length) return;
+  if (stUi.tracking || !st.clips.length) return;
+  stUi.loopRange = false;
   if (dir === 0) return stStop();
   const cur = stUi.playing ? stUi.rate : 0;
   const next = Math.sign(cur) === dir ? clamp(cur * 2, -8, 8) : dir;
   stUi.t0 = stUi.t; stUi.clock0 = performance.now();
+  stUi.audioScrub = null;
   stUi.rate = next;
-  if (!stUi.playing) { stUi.playing = true; $("#stPlay").textContent = "⏸"; stTick(); }
+  if (!stUi.playing) { stUi.playing = true; stStartBleep(); stSession?.audioMonitor?.context.resume().catch(() => {}); $("#stPlay").textContent = "⏸"; stTick(); }
   toast(next === 1 ? "Play" : `${next > 0 ? "▶▶" : "◀◀"} ${Math.abs(next)}×`, 900);
 }
 function stStop() {
+  stUi.audioScrub = null;
+  for (const player of stSession?.micPlayers || []) player?.pause();
+  const bleep = stSession?.bleep;
+  if (bleep) {
+    const now = bleep.context.currentTime;
+    bleep.gain.gain.cancelScheduledValues(now);
+    bleep.gain.gain.setValueAtTime(0, now);
+    bleep.level = 0;
+    bleep.context.suspend().catch(() => {});
+  }
+  stSession?.audioMonitor?.context.suspend().catch(() => {});
+  if (stSession?.audioMonitor?.node) stPaintAudioMeters([0, 0, 0, 0, 0, 0]);
+  stUi.loopRange = false;
   stUi.rate = 1;
   for (const el of stUi.ovEls.values()) el.querySelector("video")?.pause();
   stUi.playing = false;
@@ -1871,34 +2707,171 @@ function stSetTool(t) {
   const tl = $("#stTl");
   if (tl) tl.dataset.tool = t;
 }
+const ST_VOLUME_BUSES = ["game", "mic", "music", "sfx"];
+const stMasterGain = () => (st.masterVolume ?? 100) / 100;
+function stAutomationAt(points, t) {
+  if (!points?.length) return 1;
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid][0] <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  const from = points[lo - 1] || [0, 1], to = points[lo];
+  if (!to || to[0] <= from[0]) return from[1];
+  return from[1] + (to[1] - from[1]) * clamp((t - from[0]) / (to[0] - from[0]), 0, 1);
+}
+const stBusAt = (bus, t) => stBus(bus) * stAutomationAt(st.mix[bus].points, t);
+function stVolumeLane(bus, total, pps, lockKey) {
+  const width = total * pps, W = Math.min(8192, Math.max(1, Math.ceil(width))), H = 36;
+  const name = bus === "sfx" ? "SFX" : bus[0].toUpperCase() + bus.slice(1);
+  const mix = st.mix[bus], locked = !!st.trackLocks?.[lockKey];
+  const canvas = h("canvas", { width: W, height: H, class: "st-volume-lane", tabindex: locked ? -1 : 0,
+    "aria-label": name + " volume automation", style: `left:${ST_HEAD}px;width:${width}px`,
+    title: locked ? "Unlock the track to edit automation" : "Click to add, drag to adjust, right-click to remove. Keyboard: Enter adds at playhead, arrows adjust, Delete removes." });
+  const points = () => mix.points || [];
+  let active = null, drag = null;
+  const y = (gain) => 3 + (1 - gain / 2) * (H - 6);
+  const x = (time) => time / total * W;
+  function paint() {
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#10121bad";
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "#ffffff35";
+    ctx.beginPath(); ctx.moveTo(0, y(1)); ctx.lineTo(W, y(1)); ctx.stroke();
+    ctx.strokeStyle = "#fcc800";
+    ctx.beginPath();
+    ctx.moveTo(0, y(stAutomationAt(points(), 0)));
+    for (const [time, gain] of points()) {
+      if (time >= total) break;
+      ctx.lineTo(x(time), y(gain));
+    }
+    ctx.lineTo(W, y(stAutomationAt(points(), total)));
+    ctx.stroke();
+    for (const point of points()) {
+      if (point[0] > total) break;
+      ctx.fillStyle = point === active ? "#fff" : "#fcc800";
+      ctx.beginPath(); ctx.arc(x(point[0]), y(point[1]), 3, 0, 2 * Math.PI); ctx.fill();
+    }
+  }
+  const coords = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / r.width * total, 0, total),
+      clamp(2 * (1 - ((e.clientY - r.top) * H / r.height - 3) / (H - 6)), 0, 2)];
+  };
+  const nearest = (time, gain) => points().find(([t, v]) => Math.abs(t - time) * pps < 7 && Math.abs(y(v) - y(gain)) < 7);
+  const storedAt = (time) => points().find(([t]) => Math.abs(t - time) < 0.001);
+  const save = () => { stUi.revision++; stScheduleSave(); stRefreshFrame(); };
+  function add(time, gain) {
+    const fixed = Math.round(time * 1000) / 1000;
+    active = storedAt(fixed);
+    if (!active) {
+      mix.points ??= [];
+      active = [fixed, gain];
+      mix.points.push(active);
+      mix.points.sort((a, b) => a[0] - b[0]);
+    }
+  }
+  function remove(point) {
+    stPush();
+    mix.points = points().filter((item) => item !== point);
+    active = null;
+    save(); paint();
+  }
+  canvas.addEventListener("pointerdown", (e) => {
+    if (locked || e.button !== 0) return;
+    e.stopPropagation();
+    canvas.focus({ preventScroll: true });
+    const [time, gain] = coords(e);
+    stPush();
+    active = nearest(time, gain);
+    if (!active) add(time, gain);
+    drag = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    save(); paint();
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== drag || !active) return;
+    const [time, gain] = coords(e), index = points().indexOf(active);
+    active[0] = clamp(Math.round(time * 1000) / 1000, index ? points()[index - 1][0] + 0.001 : 0,
+      Math.max(active[0], Math.min(total, (points()[index + 1]?.[0] ?? Infinity) - 0.001)));
+    active[1] = gain;
+    save(); paint();
+  });
+  canvas.addEventListener("lostpointercapture", () => { drag = null; });
+  canvas.addEventListener("contextmenu", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const point = nearest(...coords(e));
+    if (!locked && point) remove(point);
+  });
+  canvas.addEventListener("keydown", (e) => {
+    if (locked || !["Enter", "Delete", "Backspace", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Enter") {
+      stPush(); add(stUi.t, stAutomationAt(points(), stUi.t)); save();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const i = points().indexOf(active);
+      active = points()[clamp(i + (e.key === "ArrowLeft" ? -1 : 1), 0, points().length - 1)];
+    } else if (active && (e.key === "Delete" || e.key === "Backspace")) remove(active);
+    else if (active) {
+      stPush(); active[1] = clamp(active[1] + (e.key === "ArrowUp" ? 0.05 : -0.05), 0, 2); save();
+    }
+    if (active) canvas.setAttribute("aria-label", `${name} volume at ${fmtT(active[0])}, ${Math.round(active[1] * 100)}%`);
+    paint();
+  });
+  paint();
+  return canvas;
+}
+
 function stDrawTimeline() {
   const tl = $("#stTl");
-  if (!tl || !st) return;
+  if (!tl || !stSession || !st) return;
   const scroll = tl.scrollLeft, scrollY = tl.scrollTop;
   const pps = stUi.pps, L = stTimes(), total = L.total;
-  const end = Math.max(total, ...st.titles.map((t) => t.at + t.dur), ...st.music.map((m) => m.at + m.dur), ...st.overlays.map((o) => o.at + o.dur), 10) + 10;
+  const end = stTimelineEnd() + 10;
   tl.innerHTML = "";
   tl.dataset.tool = stUi.tool;
   const inner = h("div", { class: "st-inner", style: `width:${ST_HEAD + end * pps}px` });
   // ruler + markers
   const ruler = h("div", { class: "st-ruler", id: "stRuler" }, h("div", { class: "st-lbl" }, h("span", { class: "muted small" }, "M = marker")));
-  const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((x) => x * pps >= 70) || 600;
+  const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((x) => x * pps >= 70) || 600 * Math.max(1, Math.ceil(70 / (600 * pps)));
   for (let x = 0; x <= end; x += step) ruler.append(h("span", { class: "st-tick", style: `left:${ST_HEAD + x * pps}px` }, fmtTime(x)));
+  const review = stSelectedRange(total);
+  if (review) ruler.append(h("div", { class: "st-review-range", title: `Selected range ${fmtT(review.start)} → ${fmtT(review.end)}`,
+    style: `left:${ST_HEAD + review.start * pps}px;width:${(review.end - review.start) * pps}px` }));
   for (const w of ["A", "B"]) if (stUi["mark" + w] != null) ruler.append(h("div", { class: "st-flag", "data-flag": w, title: `Flag ${w}: drag it, or press ${w === "A" ? "I" : "O"} to put it at the playhead`, style: `left:${ST_HEAD + stUi["mark" + w] * pps}px` }, w));
   if (stUi.markA != null && stUi.markB != null) ruler.append(h("div", { class: "st-flagspan", style: `left:${ST_HEAD + stUi.markA * pps}px;width:${(stUi.markB - stUi.markA) * pps}px` }));
-  for (const m of st.markers) ruler.append(h("div", { class: "st-marker", "data-marker": m.id, title: (m.label || "Marker") + " · double-click to rename or delete", style: `left:${ST_HEAD + m.t * pps}px` }, h("span", {}, m.label || "")));
+  for (const m of st.markers) ruler.append(h("div", {
+    class: "st-marker", "data-marker": m.id, role: "button", tabindex: "0",
+    "aria-label": `Jump to marker ${m.label || "unnamed"} at ${fmtT(m.t)}`,
+    title: (m.label || "Marker") + " · Enter/Space to jump · double-click for replay or marker options",
+    style: `left:${ST_HEAD + m.t * pps}px`,
+    onkeydown: (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault(); e.stopPropagation();
+      stStop(); stSeek(m.t); stFollow();
+    }
+  }, h("span", {}, m.label || "")));
+  for (const cut of st.cameraCuts || []) if (cut.t < total) {
+    ruler.append(h("button", { type: "button", class: "st-camera-cut", style: `left:${ST_HEAD + cut.t * pps}px`,
+      title: `Edit camera cut at ${fmtT(cut.t)}`, "aria-label": `Edit ${ST_CAMERA_ANGLES[cut.mode - 1]?.[1]} cut at ${fmtT(cut.t)}`,
+      onclick: () => { stSeek(cut.t); stCameraCutDialog(cut); } }, cut.mode));
+  }
   inner.append(ruler);
 
-  const header = (label, bus) => h("div", { class: "st-lbl" }, (() => {
-      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);  // "A1 Game" -> small "A1" + "Game"
+  const header = (label, bus, lockKey) => h("div", { class: "st-lbl" }, (() => {
+      const m = label.match(/^(FX\s?\d|CC|[A-Z]\d?)\s+(.+)$/);
       return m ? h("span", { class: "st-lname" }, h("i", {}, m[1].replace(/\s+/g, "")), m[2].trim()) : h("span", {}, label);
     })(),
-    bus ? h("span", { class: "st-lblbtns" },
-      h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M"),
-      h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S")) : null);
+    h("span", { class: "st-lblbtns" },
+      h("button", { class: "st-lock" + (st.trackLocks?.[lockKey] ? " locked" : ""), title: st.trackLocks?.[lockKey] ? "Unlock track" : "Lock track", "data-lock": lockKey, "aria-label": st.trackLocks?.[lockKey] ? "Unlock track" : "Lock track" }, st.trackLocks?.[lockKey] ? "🔒" : "🔓"),
+      bus ? h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M") : null,
+      bus ? h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S") : null));
   // tracks with nothing on them are drawn slim, so the busy ones get the room
-  const track = (kind, label, kids, bus, extra = "") => h("div", { class: `st-track k-${kind} ${extra}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind }, header(label, bus), ...kids);
-  const isSel = (kind, id) => stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"));
+  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: `st-track k-${kind} ${extra}${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids,
+    bus && total > 0 && stUi.showVolume ? stVolumeLane(bus, total, pps, lockKey) : null);
+  const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
       h("div", { class: "st-h l", "data-edge": "l" }), body, h("div", { class: "st-h r", "data-edge": "r" }),
@@ -1925,12 +2898,16 @@ function stDrawTimeline() {
   inner.append(track("sub", "CC  Subtitles", st.subs.map((x) => block("sub", x, x.at, x.dur, h("div", { class: "st-bbody" }, h("span", {}, x.words.map((w) => w.w).join(" ") || "…"))))));
   // V3 / V2: overlays
   for (const layer of [3, 2]) {
-    const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer).map((o) => {
-      const b = block("ov", o, o.at, o.dur, h("div", { class: "st-bbody" }, h("span", {}, (o.kind === "image" ? "🖼 " : "⧉ ") + o.name), h("small", {}, `${Math.round(o.w * 100)}%${o.kind === "video" && !o.mute ? " · 🔊" : ""}`)));
+    const row = track("ov", `V${layer}  Overlay`, st.overlays.filter((o) => o.layer === layer && o.dur > 0).map((o) => {
+      const b = block("ov", o, o.at, o.dur, h("div", { class: "st-bbody" }, h("span", {}, (o.kind === "image" ? "🖼 " : "⧉ ") + o.name), h("small", {}, `${stWebcamLinked(o) ? "Linked · " : ""}${Math.round(o.w * 100)}%${o.kind === "video" && !o.mute ? " · 🔊" : ""}`)));
+      if (o.webcamOf && st.layoutWebcam === false) {
+        b.classList.add("st-layout-hidden");
+        b.title = "Webcam hidden by the current layout";
+      }
       if (o.kind === "image") b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.5),rgba(20,20,24,.5)),url("${convertFileSrc(o.src)}")`;
       else { const th = stUi.thumbs.get(o.src); if (th) b.style.backgroundImage = `linear-gradient(rgba(20,20,24,.55),rgba(20,20,24,.55)),url("${th}")`; else stThumb(o.src); }
       return b;
-    }), null, "v" + layer);
+    }), null, "v" + layer, "ov:" + layer);
     row.dataset.layer = layer;
     inner.append(row);
   }
@@ -1938,10 +2915,10 @@ function stDrawTimeline() {
   // FX 2 / FX 1: effect regions (A -> B). Both layers add up; FX 2 sits on top of FX 1.
   for (const layer of [2, 1]) {
     const row = track("fxr", `FX ${layer}  Effects`, st.fxr.filter((r) => (r.layer || 1) === layer).map((r) => {
-      const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, "✦ " + stFxrName(r))));
+      const b = block("fxr", r, r.at, r.dur, h("div", { class: "st-bbody" }, h("span", {}, (r.bypassed ? "Off · " : "✦ ") + (r.targetOverlay ? (st.overlays.find((o) => o.id === r.targetOverlay)?.name || "Overlay") + " · " : "") + stFxrName(r))));
       b.append(h("i", { class: "st-fadein", style: `width:${r.rampIn * pps}px` }), h("i", { class: "st-fadeout", style: `width:${r.rampOut * pps}px` }));
       return b;
-    }), null, "fx" + layer);
+    }), null, "fx" + layer, "fxr:" + layer);
     row.dataset.layer = layer;
     inner.append(row);
   }
@@ -1958,6 +2935,18 @@ function stDrawTimeline() {
       h("div", { class: "st-fh l", "data-edge": "fl", title: "Drag to fade in", style: `left:${c.fadeIn * pps}px` }),
       h("div", { class: "st-fh r", "data-edge": "fr", title: "Drag to fade out", style: `right:${c.fadeOut * pps}px` }));
     if (ramp) b.append(stRampSpark(c, L.dur[i] * pps));
+    if (!(c.freeze > 0) && !st.trackLocks?.clip && !st.trackLocks?.title) {
+      const map = cMap(c);
+      for (const moment of stReplayEvents(c)) {
+        const elapsed = map.out(stClipFrameTime(c, moment));
+        const event = (c.kills || []).includes(moment) ? "kill" : "mark";
+        b.append(h("button", { type: "button", class: "st-replay-marker",
+          style: `left:${clamp(elapsed * pps, 5, Math.max(5, L.dur[i] * pps - 5))}px`,
+          "aria-label": `Add replay for ${event} at ${fmtT(L.start[i] + elapsed)}`,
+          title: `Add replay · ${event} at ${fmtT(L.start[i] + elapsed)}`,
+          onclick: () => stReplayDialog(c, moment) }, event === "kill" ? "◆" : "•"));
+      }
+    }
     vKids.push(b);
   });
   st.clips.forEach((c, i) => {
@@ -1982,7 +2971,7 @@ function stDrawTimeline() {
         has ? stWave(c.src, stream, w, 30, (x) => { const sv = m.src(x / pps); return Math.abs(m.v(sv) - 1) > 0.02 ? -1 : sv; }, c.mute ? "#555" : color) : h("small", { class: "st-noaud" }, stream ? "no separate mic track" : "no sound"));
       return b;
     });
-    inner.append(track("aud", label, kids, bus, bus));
+    inner.append(track("aud", label, kids, bus, bus, "clip"));
   }
   // A3 music / A4 sfx
   for (const [tk, bus, label, color] of [["music", "music", "A3  Music", "#3ddc84"], ["sfx", "sfx", "A4  SFX", "#ffb547"]])
@@ -1990,6 +2979,23 @@ function stDrawTimeline() {
       const w = m.dur * pps;
       const b = block("music", m, m.at, m.dur, h("div", { class: "st-bbody" }, h("span", {}, (tk === "sfx" ? "🔊 " : "♪ ") + m.name), h("small", {}, m.vol + "%")));
       b.prepend(stWave(m.src, 0, w, 34, (x) => m.from + x / pps, color));
+      if (tk === "music" && st.duck && st.duckSource === "mic") {
+        const duck = stMicDuckCurve();
+        if (duck?.gains) {
+          const line = document.createElement("canvas");
+          line.className = "st-duck-line";
+          line.setAttribute("aria-hidden", "true");
+          line.width = Math.max(1, Math.min(4096, Math.ceil(w)));
+          line.height = 24;
+          const ctx = line.getContext("2d");
+          ctx.fillStyle = "#fcc800";
+          for (let x = 0; x < line.width; x++) {
+            const reduction = 1 - stMicDuckGain(duck, m.at + x * m.dur / line.width);
+            if (reduction > 0.01) ctx.fillRect(x, 0, 1, Math.ceil(reduction * line.height));
+          }
+          b.append(line);
+        }
+      }
       if (tk !== "sfx" && pps * 60 / 200 > 5) {  // beat ticks (bars brighter), when they're far enough apart to read
         const bt = stBeats(m);
         if (bt) b.append(h("div", { class: "st-beats" }, ...bt.beats.map((t, i) => t >= m.at && t <= m.at + m.dur
@@ -1998,7 +3004,7 @@ function stDrawTimeline() {
       // volume line: drag it up / down (top = 200%, middle = 100%), double-click for 100%
       b.append(h("div", { class: "st-volline", "data-vol": m.id, title: `Volume ${m.vol}% · drag up or down, double-click for 100%`, style: `top:${(1 - m.vol / 200) * 100}%` }));
       return b;
-    }), bus, "t-" + tk));
+    }), bus, "t-" + tk, "music:" + tk));
 
   inner.append(h("div", { class: "st-after", style: `left:${ST_HEAD + total * pps}px` }));
   if (st.fadeStart > 0) inner.append(h("div", { class: "st-gfade l", style: `left:${ST_HEAD}px;width:${st.fadeStart * pps}px`, title: "Video fades in" }));
@@ -2022,31 +3028,94 @@ function stRampSpark(c, w) {
   svg.innerHTML = `<polyline points="${pts.join(" ")}" fill="none" stroke="#fcc800" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   return svg;
 }
-async function stThumb(src) {
-  if (stUi.thumbs.has(src)) return;
+function stThumb(src) {
+  const session = stSession;
+  if (!session || stUi.thumbs.has(src)) return;
   stUi.thumbs.set(src, "");
-  try {
+  session.thumbQueue = session.thumbQueue.then(async () => {
+    if (stSession !== session) return;
     const r = await rec("thumb\t" + src);
-    if (r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
-  } catch {}
+    if (stSession === session && r.ok) { stUi.thumbs.set(src, convertFileSrc(r.thumb)); stDrawTimeline(); }
+  }).catch(() => {});
 }
 
 // every edit point (for snapping and ↑ ↓)
 function stEditPoints(ignoreId) {
   const L = stTimes();
   const pts = [0, L.total];
-  L.start.forEach((x, i) => pts.push(x, x + L.dur[i]));
-  for (const x of [...st.titles, ...st.music, ...st.overlays]) if (x.id !== ignoreId) pts.push(x.at, x.at + x.dur);
-  for (const m of st.markers) pts.push(m.t);
+  L.start.forEach((x, i) => { if (st.clips[i]?.id !== ignoreId) pts.push(x, x + L.dur[i]); });
+  for (const x of [...st.titles, ...st.subs, ...st.music, ...st.overlays, ...st.fxr]) if (x.id !== ignoreId) pts.push(x.at, x.at + x.dur);
+  for (const m of [...st.markers, ...(st.cameraCuts || [])]) if (m.id !== ignoreId) pts.push(m.t);
   return pts;
+}
+function stZoomAt(factor, clientX = null) {
+  const tl = $("#stTl");
+  if (!tl) return;
+  const rect = tl.getBoundingClientRect(), oldPps = stUi.pps;
+  const anchorX = clientX == null ? ST_HEAD + stUi.t * oldPps - tl.scrollLeft : clientX - rect.left;
+  const anchorT = clientX == null ? stUi.t : stTimeAt(clientX);
+  stUi.pps = clamp(oldPps * factor, Math.min(4, oldPps, stFitScale(tl)), 300);
+  stSyncZoom(tl);
+  stDrawTimeline();
+  tl.scrollLeft = Math.max(0, ST_HEAD + anchorT * stUi.pps - anchorX);
+}
+function stTimelineEnd() {
+  return Math.max(
+    stTotal(),
+    ...st.titles.map((x) => x.at + x.dur),
+    ...st.subs.map((x) => x.at + x.dur),
+    ...st.music.map((x) => x.at + x.dur),
+    ...st.overlays.map((x) => x.at + x.dur),
+    ...st.fxr.map((x) => x.at + x.dur),
+    ...st.markers.map((x) => x.t),
+    stUi.markA ?? 0,
+    stUi.markB ?? 0,
+    1
+  );
+}
+function stFitScale(tl) {
+  return Math.max(1, tl.clientWidth - ST_HEAD - 40) / stTimelineEnd();
+}
+function stSyncZoom(tl) {
+  const slider = $("#stZoom");
+  if (!slider) return;
+  slider.min = Math.min(4, stUi.pps, stFitScale(tl));
+  slider.value = stUi.pps;
 }
 function stZoomFit() {
   const tl = $("#stTl");
   if (!tl) return;
-  stUi.pps = clamp((tl.clientWidth - ST_HEAD - 40) / Math.max(1, stTotal()), 4, 300);
-  if ($("#stZoom")) $("#stZoom").value = stUi.pps;
+  stUi.pps = Math.min(stFitScale(tl), 300);
+  stSyncZoom(tl);
   stDrawTimeline();
   tl.scrollLeft = 0;
+}
+function stZoomSelection() {
+  const tl = $("#stTl");
+  if (!tl) return;
+  const selected = stUi.multi.length ? stUi.multi : stUi.sel ? [stUi.sel] : [];
+  if (!selected.length) return toast("Select one or more timeline blocks first.");
+  const L = stTimes();
+  const ranges = selected.map(({ kind, id }) => {
+    if (kind === "trans") return null;
+    if (kind === "clip") {
+      const i = st.clips.findIndex((x) => x.id === id);
+      return i < 0 ? null : { start: L.start[i], end: L.start[i] + L.dur[i] };
+    }
+    const arr = kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : kind === "music" ? st.music : [];
+    const item = arr.find((x) => x.id === id);
+    return item ? { start: item.at, end: item.at + item.dur } : null;
+  }).filter((x) => x && Number.isFinite(x.start) && Number.isFinite(x.end));
+  if (!ranges.length) return toast("Select a timeline block to zoom to.");
+  const start = Math.max(0, Math.min(...ranges.map((x) => x.start)));
+  const end = Math.max(start + 0.25, ...ranges.map((x) => x.end));
+  const span = end - start;
+  const available = Math.max(80, tl.clientWidth - ST_HEAD - 64);
+  stUi.pps = Math.min(available / (span * 1.12), 300);
+  stSyncZoom(tl);
+  stDrawTimeline();
+  // The track labels stay pinned while the timeline scrolls.
+  tl.scrollLeft = Math.max(0, start * stUi.pps - 24);
 }
 function stSnap(t, ignoreId) {
   if (stUi.snap === false) return t;
@@ -2061,6 +3130,13 @@ function stJump(dir) {
   const t = stUi.t;
   const nxt = dir > 0 ? pts.find((p) => p > t + 0.01) : [...pts].reverse().find((p) => p < t - 0.01);
   if (nxt !== undefined) { stStop(); stSeek(nxt); stFollow(); }
+}
+function stJumpMarker(dir) {
+  const markers = [...st.markers].sort((a, b) => a.t - b.t);
+  const marker = dir > 0
+    ? markers.find((m) => m.t > stUi.t + 0.01)
+    : [...markers].reverse().find((m) => m.t < stUi.t - 0.01);
+  if (marker) { stStop(); stSeek(marker.t); stFollow(); }
 }
 function stTimeAt(clientX) {
   const tl = $("#stTl");
@@ -2082,6 +3158,7 @@ function stNearestCut(t) {
 }
 function stSetTransition(i, type) {
   if (i < 0 || i + 1 >= st.clips.length) return toast("Transitions go between two clips. Add another clip first.");
+  if (st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before changing transitions.");
   stPush();
   const c = st.clips[i];
   c.tr = type ? { type, dur: c.tr?.dur || 0.5, ease: c.tr?.ease || "inout", ...(c.tr?.audio ? { audio: c.tr.audio } : {}) } : null;
@@ -2103,6 +3180,174 @@ function stAddMarker() {
   st.markers.push({ id: uid(), t: Math.round(stUi.t * 100) / 100, label: "" });
   stChanged();
   toast("Marker added (double-click it to name it)", 1500);
+}
+
+function stReplayEvents(clip) {
+  return [...new Set([...(clip.kills || []), ...(clip.marks || [])])]
+    .filter((t) => t >= clip.in && t <= clip.out).sort((a, b) => a - b);
+}
+function stReplayWindow(clip, moment, length, speed) {
+  const duration = Math.min(length, clip.out - clip.in);
+  const start = clip.reverse
+    ? clamp(moment - duration * 0.4, clip.in, clip.out - duration)
+    : clamp(moment - duration * 0.6, clip.in, clip.out - duration);
+  const end = start + duration;
+  const center = clip.reverse ? start + end - moment : moment;
+  const rate = (t) => speed + (1 - speed) * clamp((Math.abs(t - center) - 0.18) / 0.22, 0, 1);
+  const ramp = speed === 1 ? [] : [start, center - 0.4, center - 0.18, center + 0.18, center + 0.4, end]
+    .filter((t, i, keys) => i === 0 || i === keys.length - 1 || (t > start && t < end))
+    .map((t) => [t, rate(t)]);
+  return { start, end, ramp };
+}
+function stReplaySource(t) {
+  const layout = stTimes();
+  const i = layout.start.findLastIndex((start, index) => t >= start && t < start + layout.dur[index]);
+  const clip = st.clips[i];
+  return clip ? { clip, source: stClipFrameTime(clip, cMap(clip).src(t - layout.start[i])) } : null;
+}
+function stInsertReplay(clip, source, length, speed) {
+  const i = st.clips.indexOf(clip);
+  if (i < 0 || clip.freeze > 0 || clip.out - clip.in < 0.2 || !Number.isFinite(source) || source < clip.in || source > clip.out) {
+    toast("Choose a moment inside a video clip to replay.");
+    return false;
+  }
+  if (st.trackLocks?.clip || st.trackLocks?.title) {
+    toast("Unlock the Video and Text tracks to insert a replay.");
+    return false;
+  }
+  const layout = stTimes();
+  const at = layout.start[i] + layout.dur[i], boundary = at - layout.tr[i];
+  const link = new Map(st.clips.map((c, index) => [c.id, index]));
+  const affected = [];
+  for (const [kind, items] of [["title", st.titles], ["sub", st.subs], ["ov", st.overlays], ["fxr", st.fxr], ["music", st.music]]) {
+    for (const item of items) {
+      const moves = stWebcamLinked(item) && link.has(item.webcamOf) ? link.get(item.webcamOf) > i : item.at >= boundary - 0.0001;
+      if (!moves) continue;
+      if (stIsLocked(kind, item)) {
+        toast("Unlock the tracks with clips or effects after the replay insertion point.");
+        return false;
+      }
+      affected.push(item);
+    }
+  }
+  const { start, end, ramp } = stReplayWindow(clip, source, length, speed);
+  const replay = { ...structuredClone(clip), id: uid(), name: "Replay · " + stNiceName(clip.name || "Clip"),
+    in: start, out: end, speed: 1, ramp, freeze: 0, slowAudio: "stretch",
+    fadeIn: 0, fadeOut: 0, camDone: true, tr: null };
+  const duration = cMap(replay).dur;
+  if (layout.tr[i] > 0) replay.tr = { ...clip.tr };
+  const overlap = replay.tr ? Math.min(layout.tr[i], 0.45 * duration) : 0;
+  const shift = duration + layout.tr[i] - (overlap <= 0.02 ? 0 : overlap);
+  stPush();
+  stSyncWebcams(); // learn the alignment of linked webcams before moving their clips
+  clip.tr = null;
+  st.clips.splice(i + 1, 0, replay);
+  for (const item of affected) item.at += shift;
+  for (const marker of [...st.markers, ...(st.cameraCuts || [])]) if (marker.t >= boundary - 0.0001) marker.t += shift;
+  for (const word of st.subWords) {
+    if (word.T0 >= boundary - 0.0001) { word.T0 += shift; word.T1 += shift; }
+  }
+  st.titles.push({ id: uid(), text: "REPLAY", at, dur: duration, pos: "custom", x: 0.15, y: 0.12,
+    size: 4, style: "box", color: "#fcc800", font: "Segoe UI", bold: true, boxColor: "#000000", boxAlpha: 0.8,
+    animIn: "none", animOut: "none" });
+  stUi.sel = { kind: "clip", id: replay.id };
+  stUi.multi = [];
+  stUi.t = at;
+  stChanged(true);
+  stFollow();
+  toast("Replay inserted after the clip.");
+  return true;
+}
+function stReplayDialog(clip, source) {
+  if (!clip || clip.freeze > 0 || !Number.isFinite(source)) return toast("Choose a moment inside a video clip to replay.");
+  stStop();
+  const project = st, previousFocus = document.activeElement;
+  const dlg = h("dialog", { class: "st-modal st-replay-dialog", "aria-labelledby": "stReplayHeading" });
+  const select = (label, options, selected) => h("select", { "aria-label": label },
+    options.map(([v, text]) => h("option", { value: v, selected: v === selected }, text)));
+  const length = select("Length", [[2, "2 seconds"], [3, "3 seconds"], [5, "5 seconds"]], 3);
+  const speed = select("Speed", [[0.25, "25%"], [0.5, "50%"], [0.75, "75%"], [1, "Normal"]], 0.5);
+  dlg.append(h("h2", { id: "stReplayHeading" }, "Instant replay"),
+    h("p", { class: "muted small" }, "Insert a replay after this clip with a lead-in and a REPLAY label."),
+    h("label", { class: "st-row" }, "Length (source footage)", length),
+    h("label", { class: "st-row" }, "Speed at the highlight", speed),
+    h("div", { class: "st-row end" },
+      h("button", { class: "btn ghost small", onclick: () => dlg.close() }, "Cancel"),
+      h("button", { class: "btn small", onclick: () => {
+        if (project !== st) return dlg.close();
+        if (stInsertReplay(clip, source, Number(length.value), Number(speed.value))) dlg.close();
+      } }, "Add replay")));
+  dlg.addEventListener("close", () => { dlg.remove(); if (previousFocus?.isConnected) previousFocus.focus(); }, { once: true });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+function stMarkerDialog(marker) {
+  const returnFocus = document.activeElement;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    dlg.remove();
+    if (returnFocus?.isConnected) returnFocus.focus();
+  };
+  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) close(); } });
+  const name = h("input", {
+    type: "text", value: marker.label || "", maxlength: 80,
+    placeholder: "e.g. First kill, clutch, best moment",
+    "aria-label": "Marker name",
+    onkeydown: (e) => {
+      if (e.key === "Enter") { e.preventDefault(); save(); }
+      e.stopPropagation();
+    }
+  });
+  const save = () => {
+    const label = name.value.trim();
+    if (label !== (marker.label || "")) {
+      stPush();
+      marker.label = label;
+      stChanged(true);
+    }
+    close();
+  };
+  const remove = () => {
+    stPush();
+    st.markers = st.markers.filter((x) => x.id !== marker.id);
+    stChanged(true);
+    close();
+    toast("Marker deleted", 1400);
+  };
+  dlg.append(h("div", { class: "st-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "stMarkerDialogTitle" },
+    h("h2", { id: "stMarkerDialogTitle" }, "Edit marker"),
+    h("p", { class: "muted small" }, `At ${fmtT(marker.t)} · Leave the name empty for an unnamed marker.`),
+    name,
+    h("div", { class: "st-row", style: "justify-content:flex-end;gap:8px" },
+      h("button", { class: "btn ghost small", onclick: close }, "Cancel"),
+      h("button", { class: "btn ghost small", onclick: () => {
+        const moment = stReplaySource(marker.t);
+        if (!moment) return toast("This marker is outside the video.");
+        close();
+        stReplayDialog(moment.clip, moment.source);
+      } }, "Add replay"),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn ghost small", style: "color:var(--danger)", onclick: remove }, "Delete"),
+      h("button", { class: "btn small", onclick: save }, "Save"))));
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== "Tab") return;
+    const items = [...dlg.querySelectorAll('input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el.getClientRects().length);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !dlg.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !dlg.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  }, true);
+  document.body.append(dlg);
+  name.focus();
+  name.select();
 }
 // split anything at a time (blade tool / S)
 // speed for just part of a clip: the section becomes its own block (with its own speed), eased in and out
@@ -2225,10 +3470,16 @@ function stBlockMenu(e, kind, id) {
   ctxMenu(e, [
     ["✂  Split at playhead", () => (kind === "clip" ? stSplit() : stSplitAt(kind, id, t)), { hint: "S", disabled: !inside }],
     ["⧉  Duplicate", stDuplicate, { hint: "Ctrl+D" }],
+    kind === "ov" && it?.webcamOf ? [it.camUnlinked ? "Relink and sync webcam" : "Unlink webcam",
+      () => stToggleWebcamLink(it)] : null,
     fxable ? "-" : null,
     fxable ? ["⎘  Copy effects", () => stCopyFx(), { hint: "Ctrl+Shift+C" }] : null,
     fxable ? ["📋  Paste effects", () => stPasteFx(), { hint: "Ctrl+Shift+V", disabled: !stUi.fxClip }] : null,
     kind === "clip" ? "-" : null,
+    kind === "clip" ? ["Instant replay at playhead", () => {
+      const i = st.clips.indexOf(it), local = t - stTimes().start[i];
+      stReplayDialog(it, stClipFrameTime(it, cMap(it).src(local)));
+    }, { disabled: !inside || it.freeze > 0 }] : null,
     kind === "clip" ? ["❄  Freeze frame at playhead", () => stFreezeAt(it), { disabled: !inside || it.freeze > 0 }] : null,
     kind === "clip" ? ["🔲  Blur an area here", () => stAddCensor("blur", t)] : null,
     kind === "clip" && stSpedUp(it) ? ["⏱  Remove speed (back to normal)", () => stRemoveSpeed(it)] : null,
@@ -2259,14 +3510,23 @@ function stFreezeAt(c) {
   toast("Freeze frame added (1.5 s). Change how long it holds on the right.");
 }
 function stSplitAt(kind, id, t) {
+  const lockArr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+  const lockItem = lockArr.find((x) => x.id === id);
+  if (stIsLocked(kind, lockItem)) return toast("This track is locked. Unlock it to split blocks.");
   if (kind === "sub") {
     const x = st.subs.find((y) => y.id === id);
     if (!x || t <= x.at + 0.1 || t >= x.at + x.dur - 0.1) return false;
     stPush();
     const f = (t - x.at) / x.dur;
-    const A = x.words.filter((w) => (w.a + w.b) / 2 < f), B = x.words.filter((w) => (w.a + w.b) / 2 >= f);
-    const y = { id: uid(), at: t, dur: x.at + x.dur - t, words: B.map((w) => ({ w: w.w, a: (w.a - f) / (1 - f), b: (w.b - f) / (1 - f) })) };
-    x.words = A.map((w) => ({ w: w.w, a: w.a / f, b: Math.min(1, w.b / f) }));
+    const y = { id: uid(), at: t, dur: x.at + x.dur - t, words: [] };
+    if (x.plain) {
+      y.plain = true;
+      y.words = structuredClone(x.words);
+    } else {
+      const A = x.words.filter((w) => (w.a + w.b) / 2 < f), B = x.words.filter((w) => (w.a + w.b) / 2 >= f);
+      y.words = B.map((w) => ({ w: w.w, a: (w.a - f) / (1 - f), b: (w.b - f) / (1 - f) }));
+      x.words = A.map((w) => ({ w: w.w, a: w.a / f, b: Math.min(1, w.b / f) }));
+    }
     x.dur = t - x.at;
     st.subs.push(y);
     st.subs.sort((a, b) => a.at - b.at);
@@ -2281,6 +3541,7 @@ function stSplitAt(kind, id, t) {
     stPush();
     const a = t - x.at;
     const y = { ...JSON.parse(JSON.stringify(x)), id: uid(), at: t, dur: x.dur - a };
+    if (kind === "ov" && x.webcamOf) x.camUnlinked = y.camUnlinked = true;
     if (kind !== "title" && kind !== "fxr") y.from = (x.from || 0) + a;
     x.dur = a;
     arr.push(y);
@@ -2292,11 +3553,14 @@ function stSplitAt(kind, id, t) {
   if (!c) return false;
   const src = cMap(c).src(t - L.start[i]);
   if (src - c.in < 0.1 || c.out - src < 0.1) return false;
+  const linked = st.overlays.filter((o) => stWebcamLinked(o) && o.webcamOf === c.id);
+  if (linked.some((o) => stIsLocked("ov", o))) { toast("Unlock the webcam track before splitting its gameplay clip."); return false; }
   stPush();
   const b = { ...JSON.parse(JSON.stringify(c)), id: uid(), in: src, fadeIn: 0 };
   stSyncWebcams();
-  for (const o of st.overlays.filter((x) => x.webcamOf === c.id))  // the second half keeps its face cam too
-    st.overlays.push({ ...JSON.parse(JSON.stringify(o)), id: uid(), webcamOf: b.id, camSig: null });
+  if (stWebcamCanSync(c)) for (const o of linked) {
+    st.overlays.push({ ...structuredClone(o), id: uid(), webcamOf: b.id, camSig: null });
+  }
   c.out = src; c.fadeOut = 0; c.tr = null;
   st.clips.splice(i + 1, 0, b);
   stUi.sel = { kind: "clip", id: b.id };
@@ -2309,10 +3573,7 @@ function stSetupTimelineInput() {
   tl.addEventListener("wheel", (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    const t = stTimeAt(e.clientX);
-    stUi.pps = clamp(stUi.pps * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 4, 300);
-    stDrawTimeline();
-    tl.scrollLeft = ST_HEAD + t * stUi.pps - (e.clientX - tl.getBoundingClientRect().left);
+    stZoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX);
   }, { passive: false });
   tl.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
   tl.addEventListener("drop", (e) => {
@@ -2320,15 +3581,19 @@ function stSetupTimelineInput() {
     let d;
     try { d = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
     const t = stTimeAt(e.clientX);
-    if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
-    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), Number(stRowAt(e.clientY)?.dataset.layer) || null);
     const row = stRowAt(e.clientY);
+    if (d.trans && st.trackLocks?.clip) return toast("The Video track is locked. Unlock it before adding transitions.");
+    if (d.trans) return stSetTransition(stNearestCut(t), d.trans);
+    if (d.fxPreset) return stDropPreset(d.fxPreset, stSnap(t), row?.dataset.kind === "fxr" ? Number(row.dataset.layer) || null : null, d.fxCategory, d.fxTarget);
     const kind = row?.dataset.kind;
+    if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
     else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), row.classList.contains("t-sfx") ? "sfx" : "music");
-    else stAddClip(d.src, d.name, t);
+    else stAddClip(d.src, d.name, stSnap(t));
   });
   tl.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest(".st-track");
+    if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) { e.preventDefault(); return toast("This track is locked. Unlock it to edit."); }
     const b = e.target.closest(".st-block");
     if (b) return stBlockMenu(e, b.dataset.kind, b.dataset.id);
     e.preventDefault();
@@ -2338,18 +3603,28 @@ function stSetupTimelineInput() {
     if (!mk) return;
     const m = st.markers.find((x) => x.id === mk.dataset.marker);
     if (!m) return;
-    const name = prompt("Marker name (leave empty and press OK to keep it unnamed, type DELETE to remove it):", m.label || "");
-    if (name === null) return;
-    stPush();
-    if (name.trim().toUpperCase() === "DELETE") st.markers = st.markers.filter((x) => x !== m);
-    else m.label = name.trim();
-    stChanged();
+    stMarkerDialog(m);
   });
   tl.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    // mute / solo buttons in the track headers
+    if (e.button !== 0 || e.target.closest(".st-replay-marker, .st-camera-cut, .st-volume-lane")) return;
+    // Track locks are project-level and protect every edit gesture on that lane.
+    const lock = e.target.closest(".st-lock");
+    if (lock) {
+      stPush();
+      st.trackLocks ??= {};
+      st.trackLocks[lock.dataset.lock] = !st.trackLocks[lock.dataset.lock];
+      stChanged(true);
+      return;
+    }
+    // mute / solo buttons remain available even when a track is locked
     const ms = e.target.closest(".st-ms");
     if (ms) { stPush(); const b = st.mix[ms.dataset.bus]; b[ms.dataset.ms] = !b[ms.dataset.ms]; stChanged(true); return; }
+    const lockRow = e.target.closest(".st-track");
+    const editTarget = e.target.closest(".st-block, .st-cut, .st-trans, .st-volline");
+    if (editTarget && lockRow?.dataset.lockKey && st.trackLocks?.[lockRow.dataset.lockKey]) {
+      e.preventDefault(); e.stopPropagation();
+      return toast("This track is locked. Unlock it to edit.");
+    }
     const vl = e.target.closest(".st-volline");
     if (vl) {
       e.preventDefault(); e.stopPropagation();
@@ -2365,8 +3640,8 @@ function stSetupTimelineInput() {
         tip.textContent = m.vol + "%";
         Object.assign(tip.style, { left: ev.clientX + 12 + "px", top: ev.clientY - 28 + "px" });
       };
-      window.addEventListener("pointermove", mv);
-      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true });
+      window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); $("#stVolTip")?.remove(); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const fl = e.target.closest(".st-flag");
@@ -2374,16 +3649,26 @@ function stSetupTimelineInput() {
       e.preventDefault();
       const w = fl.dataset.flag;
       const mv = (ev) => { stUi["mark" + w] = Math.round(stSnap(stTimeAt(ev.clientX)) * 100) / 100; stDrawTimeline(); };
-      window.addEventListener("pointermove", mv);
+      window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
       window.addEventListener("pointerup", () => {
         window.removeEventListener("pointermove", mv);
         if (stUi.markA != null && stUi.markB != null && stUi.markB < stUi.markA) [stUi.markA, stUi.markB] = [stUi.markB, stUi.markA];
         stDrawTimeline(); stRenderInspector();
-      }, { once: true });
+      }, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const mk = e.target.closest(".st-marker");
-    if (mk) { const m = st.markers.find((x) => x.id === mk.dataset.marker); if (m) { stStop(); stSeek(m.t); } return; }
+    if (mk) {
+      const m = st.markers.find((x) => x.id === mk.dataset.marker);
+      if (!m) return;
+      e.preventDefault();
+      stPush();
+      stUi.drag = { type: "marker", id: m.id, x0: e.clientX, moved: false, origT: m.t };
+      window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
+      return;
+    }
     const cut = e.target.closest(".st-cut, .st-trans");
     if (cut) {
       e.preventDefault();
@@ -2391,16 +3676,21 @@ function stSetupTimelineInput() {
       stPush();
       stUi.drag = { type: "roll", i, x0: e.clientX, moved: false, isCut: !!cut.dataset.cut, cx: e.clientX, cy: e.clientY,
         a: JSON.parse(JSON.stringify(st.clips[i])), b: JSON.parse(JSON.stringify(st.clips[i + 1])) };
-      window.addEventListener("pointermove", stDragMove);
-      window.addEventListener("pointerup", stDragEnd, { once: true });
+      window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+      window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
       return;
     }
     const b = e.target.closest(".st-block");
     if (!b && e.target.closest(".st-lbl")) return;
     if (!b) {
+      stUi.multi = [];
+      stUi.sel = null;
+      stRenderInspector();
+      stDrawTimeline();
       stStop();
       stUi.drag = { type: "scrub" };
-      stSeek(stTimeAt(e.clientX));
+      stScrubTo(stTimeAt(e.clientX));
     } else {
       let kind = b.dataset.kind, id = b.dataset.id;
       if (stUi.tool === "blade") {
@@ -2409,20 +3699,60 @@ function stSetupTimelineInput() {
         return;
       }
       if (kind === "clipA") kind = "clip"; // the audio of a V1 clip selects that clip
-      stUi.sel = { kind, id };
-      const it = stSelItem();
-      stPush();
-      const L = stTimes(), i = kind === "clip" ? st.clips.indexOf(it) : -1;
-      stUi.drag = { type: kind, id, edge: b.dataset.kind === "clipA" ? "" : e.target.dataset.edge || "", x0: e.clientX, orig: JSON.parse(JSON.stringify(it)), moved: false,
-        tool: b.dataset.kind === "clipA" ? "select" : stUi.tool, i,
-        prev: i > 0 ? JSON.parse(JSON.stringify(st.clips[i - 1])) : null, next: i >= 0 && i + 1 < st.clips.length ? JSON.parse(JSON.stringify(st.clips[i + 1])) : null,
-        order0: [...st.clips], trPrev: i > 0 && st.clips[i - 1].tr ? { ...st.clips[i - 1].tr } : null, trSelf: it.tr ? { ...it.tr } : null };
-      stRenderInspector();
-      stDrawTimeline();
+      if (e.shiftKey) {
+        const keyKind = kind === "clipA" ? "clip" : kind;
+        const at = stUi.multi.findIndex((x) => x.kind === keyKind && x.id === id);
+        if (at >= 0) stUi.multi.splice(at, 1); else stUi.multi.push({ kind: keyKind, id });
+        stUi.sel = stUi.multi.length ? stUi.multi[stUi.multi.length - 1] : null;
+        stDrawTimeline(); stRenderInspector(); e.preventDefault(); return;
+      }
+      const wasMulti = stUi.multi.some((x) => x.kind === kind && x.id === id);
+      if (wasMulti && stUi.multi.length > 1) {
+        const chosen = [...stUi.multi], sameKind = chosen.every((x) => x.kind === kind);
+        const arr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+        const group = chosen.map((x) => arr.find((v) => v.id === x.id)).filter(Boolean);
+        const sameLane = kind === "ov" ? group.every((x) => x.layer === group[0]?.layer) : kind === "fxr" ? group.every((x) => (x.layer || 1) === (group[0]?.layer || 1)) : kind === "music" ? group.every((x) => (x.track || "music") === (group[0]?.track || "music")) : true;
+        if (!sameKind || group.length !== chosen.length || !sameLane) {
+          toast("To move a group, select blocks from the same track.");
+          e.preventDefault(); return;
+        }
+        if (kind === "clip") {
+          const indices = group.map((x) => st.clips.indexOf(x)).sort((a, b) => a - b);
+          if (indices.some((x, j) => j && x !== indices[j - 1] + 1)) {
+            toast("Main video clips must be next to each other to move as a group.");
+            e.preventDefault(); return;
+          }
+          const L = stTimes(), first = indices[0];
+          stUi.sel = { kind, id };
+          stPush();
+          stUi.drag = { type: "multi", kind, ids: group.map((x) => x.id), originals: group.map((x) => JSON.parse(JSON.stringify(x))),
+            order0: [...st.clips], groupStart: L.start[first], x0: e.clientX, moved: false };
+        } else {
+          const anchor = group.find((x) => x.id === id) || group[0];
+          stUi.sel = { kind, id };
+          stPush();
+          stUi.drag = { type: "multi", kind, ids: group.map((x) => x.id), originals: group.map((x) => JSON.parse(JSON.stringify(x))),
+            anchorAt: anchor.at, anchorId: anchor.id, x0: e.clientX, moved: false };
+        }
+        stRenderInspector(); stDrawTimeline();
+      } else {
+        stUi.multi = [];
+        stUi.sel = { kind, id };
+        const it = stSelItem();
+        stPush();
+        const L = stTimes(), i = kind === "clip" ? st.clips.indexOf(it) : -1;
+        stUi.drag = { type: kind, id, edge: b.dataset.kind === "clipA" ? "" : e.target.dataset.edge || "", x0: e.clientX, orig: JSON.parse(JSON.stringify(it)), moved: false,
+          tool: b.dataset.kind === "clipA" ? "select" : stUi.tool, i,
+          prev: i > 0 ? JSON.parse(JSON.stringify(st.clips[i - 1])) : null, next: i >= 0 && i + 1 < st.clips.length ? JSON.parse(JSON.stringify(st.clips[i + 1])) : null,
+          order0: [...st.clips], trPrev: i > 0 && st.clips[i - 1].tr ? { ...st.clips[i - 1].tr } : null, trSelf: it.tr ? { ...it.tr } : null };
+        stRenderInspector();
+        stDrawTimeline();
+      }
     }
     e.preventDefault();
-    window.addEventListener("pointermove", stDragMove);
-    window.addEventListener("pointerup", stDragEnd, { once: true });
+    window.addEventListener("pointermove", stDragMoveFrame, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", stDragEnd, { once: true, signal: stSession?.controller.signal });
+      window.addEventListener("pointercancel", stDragCancel, { once: true, signal: stSession?.controller.signal });
   });
   // drag the picture to reframe the main clip
   $("#stStage").addEventListener("pointerdown", (e) => {
@@ -2439,19 +3769,86 @@ function stSetupTimelineInput() {
       if (freeY > 1) kfPut(c, "panY", lt, clamp(p0.panY - (ev.clientY - p0.y) / freeY, 0, 1));
       stPlace(stUi.t);
     };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+    window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
   });
 }
 // source seconds per timeline second for a clip (1 for ramps: close enough for trimming)
 const srcPer = (c) => (c.ramp?.length ? 1 : c.speed);
+let stDragFrame = 0, stDragPending = null;
+function stDragMoveFrame(e) {
+  stDragPending = e;
+  if (stDragFrame) return;
+  stDragFrame = requestAnimationFrame(() => {
+    stDragFrame = 0;
+    const latest = stDragPending;
+    stDragPending = null;
+    if (latest) stDragMove(latest);
+  });
+}
 function stDragMove(e) {
   const d = stUi.drag;
   if (!d) return;
-  if (d.type === "scrub") { stSeek(stTimeAt(e.clientX)); return; }
+  if (d.type === "scrub") { stScrubTo(stTimeAt(e.clientX)); return; }
   const dt = (e.clientX - d.x0) / stUi.pps;
   if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
   if (!d.moved) return;
+  if (d.type === "marker") {
+    const marker = st.markers.find((x) => x.id === d.id);
+    if (marker) {
+      marker.t = Math.round(clamp(stSnap(stTimeAt(e.clientX), marker.id), 0, stTotal()) * 100) / 100;
+      stDrawTimeline();
+    }
+    return;
+  }
+  if (d.type === "multi") {
+    if (d.kind === "clip") {
+      const selected = new Set(d.ids), group = d.originals.map((x) => ({ ...x }));
+      const rest = d.order0.filter((x) => !selected.has(x.id));
+      st.clips = rest;
+      const target = Math.max(0, stSnap(d.groupStart + dt));
+      const L = stTimes();
+      let insertAt = 0, best = Infinity;
+      for (let i = 0; i <= rest.length; i++) {
+        const cut = i < rest.length ? L.start[i] : L.total;
+        const dist = Math.abs(cut - target);
+        if (dist < best) { best = dist; insertAt = i; }
+      }
+      st.clips = [...rest.slice(0, insertAt), ...group, ...rest.slice(insertAt)];
+      stSyncWebcams();
+    } else {
+      const arr = d.kind === "title" ? st.titles : d.kind === "ov" ? st.overlays : d.kind === "sub" ? st.subs : d.kind === "fxr" ? st.fxr : st.music;
+      const originals = new Map(d.originals.map((x) => [x.id, x]));
+      const snapped = stSnap(d.anchorAt + dt, d.anchorId) - d.anchorAt;
+      const minAt = Math.min(...d.originals.map((x) => x.at));
+      const shift = Math.max(-minAt, snapped);
+      for (const item of arr) if (originals.has(item.id)) {
+        const original = originals.get(item.id);
+        item.at = Math.max(0, original.at + shift);
+        if (d.kind === "ov" && item.webcamOf) {
+          item.camUnlinked = !!original.camUnlinked || Math.abs(item.at - original.at) > 0.0001;
+        }
+      }
+      const row = stRowAt(e.clientY);
+      if (d.kind === "ov" && row?.dataset.kind === "ov") {
+        const layer = Number(row.dataset.layer) || 2;
+        if (st.trackLocks?.["ov:" + layer]) { if (!d.lockWarned) toast("That overlay track is locked."); d.lockWarned = true; }
+        else for (const item of arr) if (originals.has(item.id)) item.layer = layer;
+      }
+      if (d.kind === "fxr" && row?.dataset.kind === "fxr") {
+        const layer = Number(row.dataset.layer) || 1;
+        if (st.trackLocks?.["fxr:" + layer]) { if (!d.lockWarned) toast("That Effects track is locked."); d.lockWarned = true; }
+        else for (const item of arr) if (originals.has(item.id)) item.layer = layer;
+      }
+      if (d.kind === "music" && row?.dataset.kind === "music") {
+        const track = row.classList.contains("t-sfx") ? "sfx" : "music";
+        if (st.trackLocks?.["music:" + track]) { if (!d.lockWarned) toast("That audio track is locked."); d.lockWarned = true; }
+        else for (const item of arr) if (originals.has(item.id)) item.track = track;
+      }
+    }
+    stDrawTimeline();
+    return;
+  }
   if (d.type === "roll") {
     // roll: move the cut, the clip before gets longer and the one after shorter (or the other way)
     const A = st.clips[d.i], B = st.clips[d.i + 1];
@@ -2460,6 +3857,7 @@ function stDragMove(e) {
     const k = clamp(dt, lo, hi);
     A.out = d.a.out + k * srcPer(A);
     B.in = d.b.in + k * srcPer(B);
+    stSyncWebcams();
     stDrawTimeline();
     stUi.t = clamp(stTimes().start[d.i + 1], 0, stTotal());
     stPlace(stUi.t);
@@ -2472,8 +3870,19 @@ function stDragMove(e) {
     if (d.edge === "fl") it.fadeIn = Math.round(clamp(o.fadeIn + dt, 0, len / 2) * 20) / 20;
     else if (d.edge === "fr") it.fadeOut = Math.round(clamp(o.fadeOut - dt, 0, len / 2) * 20) / 20;
     else if ((d.edge === "l" || d.edge === "r") && stSectionRoll(d, it, o, dt)) { /* moved the border of a speed section */ }
-    else if (d.edge === "l") it.in = clamp(o.in + dt * srcPer(it), 0, o.out - 0.2);
-    else if (d.edge === "r") it.out = clamp(o.out + dt * srcPer(it), o.in + 0.2, o.dur);
+    else if (d.edge === "l" || d.edge === "r") {
+      // Trim against timeline time, not raw source time: this keeps the edge aligned
+      // with nearby cuts, markers and the playhead even when the clip is sped up.
+      const L0 = stTimes(), ci = st.clips.indexOf(it), start0 = L0.start[ci] || 0;
+      const edge0 = start0 + (d.edge === "l" ? 0 : cOut(o));
+      const target = edge0 + dt;
+      const snapped = stSnap(target, it.id);
+      const fps = Math.max(1, Number(st.preset === "custom" ? (st.custom?.fps || 60) : (ST_PRESETS[st.preset]?.fps || 60)));
+      const frameTarget = Math.round(snapped * fps) / fps;
+      const trimDt = frameTarget - edge0;
+      if (d.edge === "l") it.in = clamp(o.in + trimDt * srcPer(it), 0, o.out - 0.2);
+      else it.out = clamp(o.out + trimDt * srcPer(it), o.in + 0.2, o.dur);
+    }
     else if (d.tool === "slip") {
       // same length, different part of the footage
       const len2 = o.out - o.in, k = clamp(o.in - dt * srcPer(it), 0, o.dur - len2);
@@ -2492,7 +3901,7 @@ function stDragMove(e) {
       // (crossfade made / changed by sliding onto a neighbour)
     } else {
       if (d.fade) { stRestoreFades(d, it); d.fade = null; }
-      const t = stTimeAt(e.clientX);
+      const t = stSnap(stTimeAt(e.clientX), it.id);
       const rest = st.clips.filter((c) => c.id !== it.id);
       let i = 0, acc = 0;
       while (i < rest.length && acc + cOut(rest[i]) / 2 < t) { acc += cOut(rest[i]); i++; }
@@ -2515,10 +3924,26 @@ function stDragMove(e) {
       it.at = Math.max(0, stSnap(o.at + dt, it.id));
       // move between V2 / V3 or Music / SFX by dragging up or down
       const row = stRowAt(e.clientY);
-      if (d.type === "ov" && row?.dataset.kind === "ov") it.layer = Number(row.dataset.layer) || it.layer;
-      if (d.type === "fxr" && row?.dataset.kind === "fxr") it.layer = Number(row.dataset.layer) || 1;
-      if (d.type === "music" && row?.dataset.kind === "music") it.track = row.classList.contains("t-sfx") ? "sfx" : "music";
+      if (d.type === "ov" && row?.dataset.kind === "ov") {
+        const layer = Number(row.dataset.layer) || 2;
+        if (st.trackLocks?.["ov:" + layer]) { if (!d.lockWarned) toast("That overlay track is locked."); d.lockWarned = true; }
+        else it.layer = layer;
+      }
+      if (d.type === "fxr" && row?.dataset.kind === "fxr") {
+        const layer = Number(row.dataset.layer) || 1;
+        if (st.trackLocks?.["fxr:" + layer]) { if (!d.lockWarned) toast("That Effects track is locked."); d.lockWarned = true; }
+        else it.layer = layer;
+      }
+      if (d.type === "music" && row?.dataset.kind === "music") {
+        const track = row.classList.contains("t-sfx") ? "sfx" : "music";
+        if (st.trackLocks?.["music:" + track]) { if (!d.lockWarned) toast("That audio track is locked."); d.lockWarned = true; }
+        else it.track = track;
+      }
     }
+  }
+  if (d.type === "ov" && it.webcamOf) {
+    it.camUnlinked = !!o.camUnlinked || Math.abs(it.at - o.at) > 0.0001 || Math.abs(it.dur - o.dur) > 0.0001 ||
+      Math.abs((it.from || 0) - (o.from || 0)) > 0.0001;
   }
   if (d.type === "clip") stSyncWebcams();
   stDrawTimeline();
@@ -2607,7 +4032,7 @@ function stTrimGhost(it, o, d, e) {
     const shift = cut * pps, i = st.clips.indexOf(it);
     const ids = new Set(st.clips.slice(i).map((c) => c.id));
     const sel = [...ids].map((id) => `.st-block[data-id="${id}"]`);
-    for (const o of st.overlays) if (ids.has(o.webcamOf)) sel.push(`.st-block[data-id="${o.id}"]`);
+    for (const o of st.overlays) if (stWebcamLinked(o) && ids.has(o.webcamOf)) sel.push(`.st-block[data-id="${o.id}"]`);
     for (const c of st.clips.slice(Math.max(0, i - 1))) sel.push(`[data-cut="${c.id}"]`, `[data-trans="${c.id}"]`);
     document.querySelectorAll(sel.join(",")).forEach((x) => (x.style.transform = `translateX(${shift}px)`));
     blk.parentElement.append(h("div", { class: "st-trimghost l", style: `left:${blk.offsetLeft}px;top:${blk.offsetTop}px;height:${blk.offsetHeight}px;width:${shift}px` },
@@ -2619,15 +4044,41 @@ function stTrimGhost(it, o, d, e) {
     : `Starts at ${fmtT(it.in)}` + (cut > 0.01 ? ` · cutting ${cut.toFixed(1)} s` : cut < -0.01 ? ` · adding ${(-cut).toFixed(1)} s` : "");
   document.body.append(h("div", { class: "st-trimtip", style: `left:${e.clientX + 14}px;top:${e.clientY - 34}px` }, tip));
 }
-function stDragEnd() {
+function stDragCancel() {
+  // A cancelled pointer has no pointer-up. Apply any already-received movement,
+  // then release the drag cleanly and keep the last valid edit.
+  if (stDragFrame) cancelAnimationFrame(stDragFrame);
+  stDragFrame = 0;
+  const pending = stDragPending;
+  stDragPending = null;
+  if (pending) stDragMove(pending);
+  document.querySelectorAll(".st-trimtip").forEach((x) => x.remove());
+  window.removeEventListener("pointermove", stDragMoveFrame);
+  window.removeEventListener("pointerup", stDragEnd);
+  const d = stUi.drag;
+  stUi.drag = null;
+  if (d?.type === "scrub") { stStop(); return; }
+  if (!d) return;
+  if (!d.moved) { stUi.undo.pop(); stUpdateHistoryButtons(); stRenderInspector(); return; }
+  if (d.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: d.fade.owner };
+  stChanged(true);
+}
+function stDragEnd(e) {
+  // Apply the pointer-up position too, and cancel any queued frame before committing the edit.
+  if (stDragFrame) cancelAnimationFrame(stDragFrame);
+  stDragFrame = 0;
+  stDragPending = null;
+  if (e) stDragMove(e);
   document.querySelectorAll(".st-trimtip").forEach((x) => x.remove());
   if (stUi.drag?.fade?.dur >= 0.05) stUi.sel = { kind: "trans", id: stUi.drag.fade.owner };  // show its settings
-  window.removeEventListener("pointermove", stDragMove);
+  window.removeEventListener("pointermove", stDragMoveFrame);
+  window.removeEventListener("pointercancel", stDragCancel);
   const d = stUi.drag;
   stUi.drag = null;
   if (!d || d.type === "scrub") return;
   if (!d.moved) {
-    stUi.undo.pop();
+    stUi.undo.pop(); stUpdateHistoryButtons();
+    if (d.type === "marker") { stStop(); stSeek(d.origT); return; }
     if (d.type === "roll") {
       if (d.isCut) stTransMenu(d.i, d.cx - 20, d.cy + 12);
       else { stUi.sel = { kind: "trans", id: st.clips[d.i].id }; stRenderInspector(); stDrawTimeline(); }
@@ -2658,15 +4109,88 @@ function stSplit() {
   const c = st.clips[i];
   if (!c || !stSplitAt("clip", c.id, t)) toast("Move the playhead inside a clip to split it");
 }
-function stDelete() {
+function stDelete(ripple = false) {
+  if (stUi.multi.length) {
+    const chosen = [...stUi.multi];
+    const selectedItems = chosen.map((x) => {
+      const arr = x.kind === "clip" ? st.clips : x.kind === "title" ? st.titles : x.kind === "ov" ? st.overlays : x.kind === "sub" ? st.subs : x.kind === "fxr" ? st.fxr : st.music;
+      return [x.kind, arr.find((v) => v.id === x.id)];
+    });
+    if (selectedItems.some(([kind, item]) => stIsLocked(kind, item))) return toast("A selected track is locked. Unlock it before deleting.");
+
+    if (ripple) {
+      // A ripple operation needs one unambiguous track. Mixed-track selections
+      // remain available through ordinary Delete rather than shifting unrelated lanes.
+      const laneKey = (x) => {
+        if (x.kind === "ov") return `ov:${st.overlays.find((v) => v.id === x.id)?.layer || 2}`;
+        if (x.kind === "fxr") return `fxr:${st.fxr.find((v) => v.id === x.id)?.layer || 1}`;
+        if (x.kind === "music") return `music:${st.music.find((v) => v.id === x.id)?.track || "music"}`;
+        return x.kind;
+      };
+      const lanes = new Set(chosen.map(laneKey));
+      if (lanes.size !== 1) return toast("Ripple-delete one track at a time. Use Delete for mixed-track selections.");
+      const kind = chosen[0].kind;
+      const arr = kind === "clip" ? st.clips : kind === "title" ? st.titles : kind === "ov" ? st.overlays : kind === "sub" ? st.subs : kind === "fxr" ? st.fxr : st.music;
+      const L = kind === "clip" ? stTimes() : null;
+      const intervals = chosen.map((x) => {
+        const i = arr.findIndex((v) => v.id === x.id), item = arr[i];
+        if (!item) return null;
+        return kind === "clip" ? { id: x.id, start: L.start[i], end: L.start[i] + L.dur[i] - (L.tr[i] || 0) } : { id: x.id, start: item.at, end: item.at + item.dur };
+      }).filter(Boolean).sort((a, b) => a.start - b.start);
+      if (intervals.length !== chosen.length) return toast("One of the selected blocks is no longer on the timeline.");
+      for (let i = 1; i < intervals.length; i++) if (intervals[i].start < intervals[i - 1].end - 0.001) return toast("Ripple-delete overlapping selections separately.");
+      stPush();
+      const removed = new Set(chosen.map((x) => x.id));
+      if (kind === "clip") {
+        st.clips = st.clips.filter((v) => !removed.has(v.id));
+        const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
+        for (const item of st.titles) if (!st.trackLocks?.title) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.subs) if (!st.trackLocks?.sub) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.overlays) if (!stWebcamLinked(item) && !stIsLocked("ov", item)) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.music) if (!st.trackLocks?.[`music:${item.track || "music"}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const item of st.fxr) if (!st.trackLocks?.[`fxr:${item.layer || 1}`]) item.at = Math.max(0, item.at - shiftAt(item.at));
+        for (const m of [...st.markers, ...(st.cameraCuts || [])]) m.t = Math.max(0, m.t - shiftAt(m.t));
+      } else {
+        const shiftAt = (at) => intervals.reduce((sum, q) => sum + (q.start <= at + 0.001 ? q.end - q.start : 0), 0);
+        const lane = laneKey(chosen[0]);
+        for (const item of arr) if (!removed.has(item.id) && laneKey({ kind, id: item.id }) === lane && !stIsLocked(kind, item)) {
+          item.at = Math.max(0, item.at - shiftAt(item.at));
+        }
+        const kept = arr.filter((v) => !removed.has(v.id));
+        if (kind === "title") st.titles = kept;
+        else if (kind === "ov") st.overlays = kept;
+        else if (kind === "sub") st.subs = kept;
+        else if (kind === "fxr") st.fxr = kept;
+        else st.music = kept;
+      }
+    } else {
+      stPush();
+      for (const x of chosen) {
+        if (x.kind === "clip") st.clips = st.clips.filter((v) => v.id !== x.id);
+        else if (x.kind === "title") st.titles = st.titles.filter((v) => v.id !== x.id);
+        else if (x.kind === "ov") st.overlays = st.overlays.filter((v) => v.id !== x.id);
+        else if (x.kind === "sub") st.subs = st.subs.filter((v) => v.id !== x.id);
+        else if (x.kind === "fxr") st.fxr = st.fxr.filter((v) => v.id !== x.id);
+        else st.music = st.music.filter((v) => v.id !== x.id);
+      }
+    }
+    stUi.multi = []; stUi.sel = null; stChanged(true); return;
+  }
   const s = stUi.sel;
   if (!s) return toast("Click a clip, transition, text, overlay or audio block first");
+  if (stIsLocked(s.kind, stSelItem())) return toast("This track is locked. Unlock it before deleting.");
   // a speed section: Del takes the speed off (keeps the footage); Del again deletes the footage
   if (s.kind === "clip") {
     const c = st.clips.find((x) => x.id === s.id);
     const k = st.clips.indexOf(c);
     const touches = (q) => q && c && q.src === c.src && (Math.abs(q.out - c.in) < 0.02 || Math.abs(c.out - q.in) < 0.02);
     if (stSpedUp(c) && (c.speedSec || touches(st.clips[k - 1]) || touches(st.clips[k + 1]))) return stRemoveSpeed(c);
+  }
+  const item = stSelItem();
+  let rippleBy = 0, rippleAt = 0;
+  if (ripple && item) {
+    if (s.kind === "clip") { const L = stTimes(), i = st.clips.indexOf(item); rippleAt = L.start[i]; rippleBy = Math.max(0, L.dur[i] - (L.tr[i] || 0)); }
+    else { rippleAt = item.at + item.dur; rippleBy = item.dur; }
   }
   stPush();
   if (s.kind === "trans") { const c = st.clips.find((x) => x.id === s.id); if (c) c.tr = null; }
@@ -2676,16 +4200,32 @@ function stDelete() {
   else if (s.kind === "sub") st.subs = st.subs.filter((x) => x.id !== s.id);
   else if (s.kind === "fxr") st.fxr = st.fxr.filter((x) => x.id !== s.id);
   else st.music = st.music.filter((x) => x.id !== s.id);
-  stUi.sel = null;
+  if (rippleBy > 0) {
+    const shiftLater = (arr, allowed = () => true) => { for (const x of arr) if (allowed(x) && x.at >= rippleAt - 0.001) x.at = Math.max(0, x.at - rippleBy); };
+    if (s.kind === "clip") {
+      shiftLater(st.titles, () => !st.trackLocks?.title);
+      shiftLater(st.overlays, (x) => !stWebcamLinked(x) && !stIsLocked("ov", x));
+      shiftLater(st.subs, () => !st.trackLocks?.sub);
+      shiftLater(st.music, (x) => !st.trackLocks?.[`music:${x.track || "music"}`]);
+      shiftLater(st.fxr, (x) => !st.trackLocks?.[`fxr:${x.layer || 1}`]);
+      for (const m of [...st.markers, ...(st.cameraCuts || [])]) if (m.t >= rippleAt - 0.001) m.t = Math.max(0, m.t - rippleBy);
+    } else if (s.kind === "title") shiftLater(st.titles);
+    else if (s.kind === "ov") shiftLater(st.overlays, (x) => !stWebcamLinked(x) && (x.layer || 2) === (item.layer || 2));
+    else if (s.kind === "sub") shiftLater(st.subs);
+    else if (s.kind === "fxr") shiftLater(st.fxr, (x) => (x.layer || 1) === (item.layer || 1));
+    else if (s.kind === "music") shiftLater(st.music, (x) => (x.track || "music") === (item.track || "music"));
+  }
+  stUi.multi = []; stUi.sel = null;
   stChanged(true);
 }
 function stDuplicate() {
   const it = stSelItem(), s = stUi.sel;
   if (!it || s.kind === "trans") return;
+  if (stIsLocked(s.kind, it)) return toast("This track is locked. Unlock it before duplicating.");
   stPush();
   const y = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (s.kind === "clip") { y.tr = null; st.clips.splice(st.clips.indexOf(it) + 1, 0, y); }
-  else { y.at = it.at + it.dur; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music).push(y); }
+  else { y.at = it.at + it.dur; if (s.kind === "ov" && y.webcamOf) y.camUnlinked = true; (s.kind === "title" ? st.titles : s.kind === "ov" ? st.overlays : s.kind === "sub" ? st.subs : s.kind === "fxr" ? st.fxr : st.music).push(y); }
   stUi.sel = { kind: s.kind, id: y.id };
   stChanged(true);
 }
@@ -2695,10 +4235,11 @@ stUi.active = false;
 document.addEventListener("pointerdown", (e) => { stUi.active = !!e.target.closest?.(".studio"); }, true);
 window.addEventListener("blur", () => { stUi.active = false; });
 const ST_KEYS = [
-  ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Home  End", "Go to the start / end"]]],
-  ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete the selected item"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"], ["Ctrl + Shift + C", "Copy the selected item's effects"], ["Ctrl + Shift + V", "Paste effects onto the selected item"]]],
+  ["Playback", [["Space", "Play / pause"], ["J  K  L", "Rewind · stop · fast forward (press again for faster)"], ["← →", "One frame back / forward"], ["Shift + ← →", "One second back / forward"], ["↑ ↓", "Jump to the previous / next cut or marker"], ["Alt + ↑ ↓", "Jump to the previous / next marker only"], ["Home  End", "Go to the start / end"]]],
+  ["Multicam", [["1  2  3", "Switch camera angles while Multicam is open"]]],
+  ["Editing", [["S", "Split at the playhead"], ["Delete", "Delete selected item(s)"], ["Shift + Delete", "Ripple delete and close the gap"], ["Shift + click", "Select multiple timeline blocks"], ["Ctrl + D", "Duplicate the selected item"], ["T", "Add a transition at the nearest cut"], ["M", "Add a marker"], ["I  O", "Set the start (A) / end (B) of the selected FX region"], ["Ctrl + Z", "Undo"], ["Ctrl + Y", "Redo"], ["Ctrl + Shift + C", "Copy the selected item's effects"], ["Ctrl + Shift + V", "Paste effects onto the selected item"]]],
   ["Tools", [["A", "Select tool"], ["B", "Blade (click to cut)"], ["Y", "Slip (move what's inside a clip)"], ["U", "Slide (move a clip between its neighbours)"], ["Esc", "Deselect / back to the select tool"]]],
-  ["Timeline", [["+  -", "Zoom in / out"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
+  ["Timeline", [["+  -", "Zoom around the playhead"], ["Ctrl + mouse wheel", "Zoom around the mouse"], ["Shift + Z", "Zoom to fit the whole video"], ["Zoom selection button", "Zoom in on the selected timeline block(s)"], ["Right-click", "Menu for any block on the timeline"], ["?", "Show / hide this list"]]],
 ];
 function stShortcuts() {
   const old = $("#stKeys");
@@ -2717,8 +4258,13 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" && document.activeElement.type !== "range" && document.activeElement.type !== "checkbox" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (e.key === "Escape" && $("#stKeys")) { $("#stKeys").remove(); return; }
   if (e.key === "?") { e.preventDefault(); stShortcuts(); return; }
-  if (!stUi.active || document.querySelector(".st-modalbg")) return;
+  if (!stUi.active || document.querySelector(".st-modalbg, dialog[open]")) return;
   const k = e.key.toLowerCase();
+  if (stUi.multicam && !e.ctrlKey && !e.altKey && !e.metaKey && (k === "1" || k === "2" || k === "3")) {
+    e.preventDefault();
+    if (!e.repeat) stSwitchCamera(Number(k));
+    return;
+  }
   if (e.ctrlKey && e.shiftKey && k === "c") { e.preventDefault(); stCopyFx(); return; }
   if (e.ctrlKey && e.shiftKey && k === "v") { e.preventDefault(); stPasteFx(); return; }
   if (e.shiftKey && k === "z" && !e.ctrlKey) { stZoomFit(); return; }
@@ -2728,14 +4274,15 @@ document.addEventListener("keydown", (e) => {
   else if (e.ctrlKey) return;
   else if (k === " ") { e.preventDefault(); stToggle(); }
   else if (k === "s" || k === "c") stSplit();
-  else if (k === "delete" || k === "backspace") stDelete();
-  else if (k === "escape") { stUi.sel = null; stSetTool("select"); stRenderInspector(); stDrawTimeline(); }
+  else if (k === "delete" || k === "backspace") stDelete(e.shiftKey);
+  else if (k === "escape") { stUi.multi = []; stUi.sel = null; stUi.drag = null; stSetTool("select"); stRenderInspector(); stDrawTimeline(); }
+  else if (e.altKey && (k === "arrowup" || k === "arrowdown")) { e.preventDefault(); stJumpMarker(k === "arrowdown" ? 1 : -1); }
   else if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); stStop(); stSeek(stUi.t + (k === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : 1 / 60)); }
   else if (k === "arrowup" || k === "arrowdown") { e.preventDefault(); stJump(k === "arrowdown" ? 1 : -1); }
   else if (k === "home") stSeek(0);
   else if (k === "end") stSeek(stTotal());
-  else if (k === "=" || k === "+") { stUi.pps = clamp(stUi.pps * 1.25, 4, 300); stDrawTimeline(); }
-  else if (k === "-") { stUi.pps = clamp(stUi.pps / 1.25, 4, 300); stDrawTimeline(); }
+  else if (k === "=" || k === "+") stZoomAt(1.25);
+  else if (k === "-") stZoomAt(1 / 1.25);
   else if (k === "t") { const i = stNearestCut(stUi.t); if (i >= 0) stSetTransition(i, st.clips[i].tr?.type || "dissolve"); }
   else if (k === "m") stAddMarker();
   else if (k === "i") stSetFlag("A");
@@ -2781,7 +4328,7 @@ function stMakeTemplate(parts) {
   if (outroLen) t.outro = structuredClone(st.clips[n - 1]);
   if (parts.titles) t.titles = st.titles.map(pin);
   if (parts.overlays) t.overlays = st.overlays.filter((o) => !o.webcamOf).map(pin);
-  if (parts.fx) t.fxr = st.fxr.filter((r) => !r.censor).map(pin);  // blur boxes belong to one video
+  if (parts.fx) t.fxr = st.fxr.filter((r) => !r.censor && !r.targetOverlay).map(pin);  // clip-specific regions stay with the project
   if (parts.music) t.music = st.music.map(pin);
   if (parts.subs) t.subStyle = structuredClone(st.subStyle);
   if (parts.look) { const c = st.clips[introLen ? 1 : 0]; t.look = structuredClone(Object.fromEntries(ST_LOOK_KEYS.map((k) => [k, c[k]]))); }
@@ -2813,6 +4360,131 @@ function stApplyTemplate(t) {
   stChanged(true);
   if (t.shape) stLayout();
 }
+const ST_WEBCAM_LAYOUT = { x: 0.83, y: 0.79, w: 0.26, opacity: 1, radius: 0.08, borderW: 0.012, border: "#ffffff" };
+const ST_LAYOUT_PRESETS = [
+  { name: "Gameplay + Facecam", hint: "16:9 · corner webcam · inputs", data: {
+    canvas: "16:9", fill: "crop", preset: "yt1080", webcam: ST_WEBCAM_LAYOUT, showInputs: true,
+    inputsPos: { x: 0.02, y: 0.035, s: 0.9 }, subStyle: { x: 0.5, y: 0.8, size: 6 } } },
+  { name: "Vertical Shorts", hint: "9:16 · upper webcam · centered captions", data: {
+    canvas: "9:16", fill: "crop", preset: "shorts", webcam: { ...ST_WEBCAM_LAYOUT, x: 0.75, y: 0.16, w: 0.42 }, showInputs: false,
+    inputsPos: { x: 0.03, y: 0.05, s: 0.85 }, subStyle: { x: 0.5, y: 0.69, size: 6, bold: true } } },
+  { name: "Clean Gameplay", hint: "16:9 · webcam and inputs hidden", data: {
+    canvas: "16:9", fill: "crop", preset: "yt1080", webcam: false, showInputs: false,
+    inputsPos: { x: 0.02, y: 0.035, s: 1 }, subStyle: { x: 0.5, y: 0.86, size: 5 } } },
+];
+const stVisibleOverlays = () => st.layoutWebcam === false ? st.overlays.filter((o) => !o.webcamOf) : st.overlays;
+function stApplyWebcamStyle(overlay, style) {
+  if (!style) return;
+  for (const key of Object.keys(ST_WEBCAM_LAYOUT)) {
+    if (!Object.hasOwn(style, key)) continue;
+    overlay[key] = style[key];
+    if (overlay.kf) delete overlay.kf[key];
+  }
+}
+function stCaptureLayout() {
+  const visible = st.overlays.filter((o) => o.webcamOf);
+  const camera = visible.find((o) => stUi.t >= o.at && stUi.t < o.at + o.dur) || visible[0];
+  const style = { ...ST_WEBCAM_LAYOUT, ...(st.layoutWebcam || {}) };
+  if (camera) for (const key of Object.keys(style)) {
+    if (camera[key] != null) style[key] = kfAt(camera, key, stUi.t - camera.at);
+  }
+  return {
+    v: 1, kind: "layout", canvas: st.canvas, fill: st.fill, preset: st.preset,
+    ...(st.fill === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
+    webcam: st.layoutWebcam === false ? false : style,
+    showInputs: stInputsVisible(), inputsPos: { ...(st.inputsPos ?? iovPos()) },
+    subStyle: structuredClone(st.subStyle),
+  };
+}
+function stApplyLayout(data) {
+  if (!Object.hasOwn(ST_CANVAS, data.canvas) || !["crop", "fit", "blur", "split", "camtop"].includes(data.fill)) {
+    return toast("This layout uses an unsupported canvas or fill mode.");
+  }
+  stPush();
+  st.canvas = data.canvas;
+  st.fill = data.fill;
+  if (data.fill === "camtop") st.camBand = data.camBand ?? 0.32;
+  st.preset = Object.hasOwn(ST_PRESETS, data.preset) ? data.preset : "custom";
+  st.layoutWebcam = data.webcam === false ? false : { ...ST_WEBCAM_LAYOUT, ...data.webcam };
+  for (const camera of st.overlays) {
+    if (camera.webcamOf && !stIsLocked("ov", camera)) stApplyWebcamStyle(camera, st.layoutWebcam);
+  }
+  st.showInputs = data.showInputs !== false;
+  st.inputsPos = { ...data.inputsPos };
+  st.subStyle = { ...ST_SUBSTYLE0, ...data.subStyle };
+  stUi.sel = null;
+  stUi.multi = [];
+  stChanged(true);
+  stSyncCanvasControls();
+  if (st.layoutWebcam !== false) stAttachWebcams();
+  return true;
+}
+async function stLayoutsDialog() {
+  stStop();
+  const project = st, previousFocus = document.activeElement;
+  let records;
+  try { records = (await invoke("template_list")) || []; }
+  catch (error) { return toast("Couldn't load layouts: " + error); }
+  if (st !== project || !stSession) return;
+  const dlg = h("dialog", { class: "st-modal st-layout-dialog", "aria-labelledby": "stLayoutsHeading" });
+  const saved = h("div", { class: "tpl-list" });
+  const nameIn = h("input", { type: "text", class: "tpl-name", "aria-label": "Layout name", maxlength: 60, placeholder: "Layout name" });
+  let saving = false;
+  const saveButton = h("button", { class: "btn", onclick: async () => {
+    if (saving || st !== project) return;
+    const name = nameIn.value.replace(/[\\/:*?"<>|]/g, "_").trim();
+    if (!name) { nameIn.focus(); return; }
+    if (ST_LAYOUT_PRESETS.some((item) => item.name.toLowerCase() === name.toLowerCase()))
+      return toast("Choose a name different from the built-in layouts.");
+    const existing = records.find((item) => item.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      if (existing.data?.kind !== "layout") return toast("A project template already uses that name.");
+      if (!(await askConfirm(`Replace the layout "${existing.name}"?`, { host: dlg })) || st !== project || !dlg.open) return;
+    }
+    const fileName = existing?.name ?? name;
+    const data = stCaptureLayout();
+    saving = saveButton.disabled = true;
+    try { await invoke("template_save", { name: fileName, template: data }); }
+    catch (error) { return toast("Couldn't save layout: " + error); }
+    finally { saving = saveButton.disabled = false; }
+    records = [{ name: fileName, data }, ...records.filter((item) => item !== existing)];
+    nameIn.value = "";
+    render();
+    toast(`Saved "${fileName}"`);
+  } }, "Save current layout");
+  const row = ({ name, data, hint }, removable = false) => h("div", { class: "tpl-row" },
+    h("div", { class: "tpl-info" }, h("b", {}, name), h("span", { class: "muted small" }, hint || data.canvas)),
+    h("button", { class: "btn small", "aria-label": `Apply ${name}`, onclick: () => {
+      if (st !== project) return dlg.close();
+      if (!stApplyLayout(data)) return;
+      dlg.close();
+      toast(`Applied "${name}"`);
+    } }, "Apply"),
+    removable ? h("button", { class: "btn ghost small", "aria-label": `Delete ${name}`, onclick: async () => {
+      if (!(await askConfirm(`Delete the layout "${name}"?`, { host: dlg }))) return;
+      try { await invoke("template_delete", { name }); }
+      catch (error) { return toast("Couldn't delete layout: " + error); }
+      records = records.filter((item) => item.name !== name);
+      render();
+    } }, "Delete") : null);
+  function render() {
+    const stored = records.filter((item) => item.data?.kind === "layout");
+    saved.replaceChildren(...(stored.length ? stored.map((item) => row(item, true)) : [
+      h("p", { class: "muted small" }, "Save your current layout to reuse it on another project."),
+    ]));
+  }
+  dlg.append(h("h2", { id: "stLayoutsHeading" }, "Layouts"),
+    h("p", { class: "muted small" }, "Reuse webcam placement, caption style and input overlay settings."),
+    h("div", { class: "tpl-list" }, ...ST_LAYOUT_PRESETS.map((item) => row(item))),
+    h("h3", {}, "Saved layouts"), saved,
+    h("div", { class: "st-row" }, nameIn, saveButton),
+    h("div", { class: "st-row end" }, h("button", { class: "btn ghost small", onclick: () => dlg.close() }, "Close")));
+  render();
+  dlg.addEventListener("close", () => { dlg.remove(); if (previousFocus?.isConnected) previousFocus.focus(); }, { once: true });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 async function stTemplatesDialog() {
   let list = [];
   try { list = (await invoke("template_list")) || []; } catch {}
@@ -2825,7 +4497,8 @@ async function stTemplatesDialog() {
   const short = { intro: "Intro", outro: "Outro" };
   const summary = (d) => (d.parts || []).map((k) => short[k] || ST_TPL_PARTS.find((p) => p[0] === k)?.[1]).filter(Boolean).join(" · ");
   const drawList = () => {
-    listBox.replaceChildren(...(list.length ? list.map((tp) => h("div", { class: "tpl-row" },
+    const templates = list.filter((item) => item.data?.kind !== "layout");
+    listBox.replaceChildren(...(templates.length ? templates.map((tp) => h("div", { class: "tpl-row" },
       h("div", { class: "tpl-info" }, h("b", {}, tp.name), h("span", { class: "muted small" }, summary(tp.data))),
       h("button", { class: "btn small", onclick: () => { stApplyTemplate(tp.data); close(); toast(`"${tp.name}" added to this video`, 2500); } }, "Use"),
       h("button", { class: "btn ghost small", title: "Delete template", onclick: async () => {
@@ -2835,8 +4508,10 @@ async function stTemplatesDialog() {
       } }, "🗑"))) : [h("p", { class: "muted small" }, "No templates yet. Make one from a video you like below, then use it on any other video.")]));
   };
   const save = async () => {
-    const name = nameIn.value.trim();
+    const name = nameIn.value.replace(/[\\/:*?"<>|]/g, "_").trim();
     if (!name) { nameIn.focus(); return toast("Give the template a name first"); }
+    if (list.some((x) => x.data?.kind === "layout" && x.name.toLowerCase() === name.toLowerCase()))
+      return toast("A layout already uses that name.");
     if (list.some((x) => x.name.toLowerCase() === name.toLowerCase()) && !(await askConfirm(`Replace the template "${name}"?`))) return;
     const data = stMakeTemplate(Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, v && !!has(k)])));
     try { await invoke("template_save", { name, template: data }); }
@@ -2868,13 +4543,17 @@ async function stTemplatesDialog() {
 // ---------------- Projects page ----------------
 let projFilter = "";
 async function stOpenProject(name) {
-  if (st && stUi.file !== name) await stSave();
+  if (st && stUi.file !== name) { try { await stSave(); } catch { /* stSave reports the error; project navigation should continue. */ } }
   if (!st || stUi.file !== name) {
     const pj = await invoke("studio_load", { name });
     if (!pj) return toast("Couldn't open that project");
-    st = stMigrate(Object.assign(newStudio(), pj));
+    try {
+      st = stMigrate(Object.assign(newStudio(), stReadProjectEffects(pj)));
+    } catch (error) {
+      return toast(error.message || "Couldn't open that project");
+    }
     st.name = name;
-    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
+    stUi.file = name; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.multi = []; stUi.drag = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   }
   edTab = "studio";
   go("editor");
@@ -2885,10 +4564,10 @@ function stUniqueName(base, list) {
   for (let n = 2; ; n++) if (!names.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
 }
 async function stNewProject(list) {
-  if (st) await stSave();
+  if (st) { try { await stSave(); } catch { /* stSave reports the error; creating a project should continue. */ } }
   st = newStudio();
   st.name = stUniqueName("My video", list || (await invoke("studio_list").catch(() => [])));
-  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.t = 0;
+  stUi.file = ""; stUi.undo = []; stUi.redo = []; stUi.sel = null; stUi.multi = []; stUi.drag = null; stUi.t = 0; stUi.revision = 0; stUi.savedRevision = 0;
   edTab = "studio";
   go("editor");
 }
@@ -2914,7 +4593,7 @@ function stAgo(secs) {
 }
 async function renderProjects() {
   const view = $("#view");
-  if (st && (st.clips.length || st.titles.length || st.music.length)) await stSave();
+  if (st) { try { await stSave(); } catch { /* stSave already displays Save failed; keep rendering Projects. */ } }
   let list = await invoke("studio_list").catch(() => []);
   const grid = h("div", { class: "proj-grid" });
   const draw = () => {
@@ -2994,7 +4673,7 @@ function stFillFor(p) {
   if (p.canvas === "9:16" && st.canvas !== "9:16") return stUi.vLayout || "crop";
   return "blur";
 }
-function stBuildSpec(fileName, presetKey) {
+function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
   const p = ST_PRESETS[presetKey] || ST_PRESETS.yt1080;
   const [w, hgt] = stDims(p);
   const fps = p.fps ?? st.custom.fps;
@@ -3004,8 +4683,9 @@ function stBuildSpec(fileName, presetKey) {
   const dir = exportsDir(st.clips[0].src);
   return {
     out: dir + name + ".mp4",
+    ...(range ? { rangeStart: range.start, rangeEnd: range.end } : {}),
     segments: st.clips.map((c, i) => ({ src: c.src, start: c.in, end: c.out, speed: c.speed, slowAudio: c.slowAudio || "tape", volume: c.vol, mute: c.mute, fadeIn: c.fadeIn, fadeOut: c.fadeOut, fadeColor: c.fadeColor,
-      zoom: c.zoom, panX: c.panX, panY: c.panY, ...kfOut(c), brightness: c.bright, contrast: c.contrast, saturation: c.sat,
+      zoom: c.zoom, panX: c.panX, panY: c.panY, opacity: c.opacity, ...kfOut(c), brightness: c.bright, contrast: c.contrast, saturation: c.sat,
       ramp: c.ramp?.length ? c.ramp : undefined,
       color: { exposure: c.color.exposure, temp: c.color.temp, tint: c.color.tint, highlights: c.color.hi, shadows: c.color.sh, vibrance: c.color.vib,
         splitShadows: c.color.splitSh, splitHighlights: c.color.splitHi, splitAmount: c.color.splitAmt },
@@ -3015,9 +4695,15 @@ function stBuildSpec(fileName, presetKey) {
       transition: c.tr && i + 1 < st.clips.length ? { type: c.tr.type, dur: c.tr.dur, ease: c.tr.ease, audio: stTrAudioMode(c.tr) } : undefined })),
     fadeStart: st.fadeStart || 0, fadeEnd: st.fadeEnd || 0, fadeMusic: st.fadeMusic !== false,
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
-    duck: !!st.duck, duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
+    duck: !!st.duck && st.duckSource === "mix", duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
+    ...stMicDuckExport(),
+    ...(st.masterVolume != null && st.masterVolume !== 100 ? { masterVolume: st.masterVolume } : {}),
+    audioAutomation: Object.fromEntries(ST_VOLUME_BUSES.filter((bus) => st.mix[bus].points?.length)
+      .map((bus) => [bus, st.mix[bus].points])),
+    ...(st.masterLimiter ? { limiterDb: st.limiterDb ?? -1 } : {}),
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
+      ...(r.targetOverlay ? { targetOverlay: r.targetOverlay } : {}),
       x: r.box.x, y: r.box.y, w: r.box.w, h: r.box.h, mode: r.censor, amount: r.camt ?? 0.6, round: !!r.round, ...kfOut(r) })),
     visualizers: st.fxr.filter((r) => r.viz && r.at < total).map((r) => {
       const z = { ...ST_VIZ0, ...r.viz }, vd = stVizData(r);
@@ -3027,66 +4713,105 @@ function stBuildSpec(fileName, presetKey) {
         thick: z.thick, round: !!z.round, opacity: z.opacity, color: z.color, outline: z.outline, outlineColor: z.outlineColor, glow: z.glow, glowColor: z.glowColor || z.color,
         shadowX: z.shadowX, shadowY: z.shadowY, shadowBlur: z.shadowBlur, shadowColor: z.shadowColor, shadowOpacity: z.shadowOpacity, data: btoa(b64) };
     }),
-    fxRegions: st.fxr.filter((r) => !r.censor && !r.viz && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur), rampIn: r.rampIn, rampOut: r.rampOut,
-      blur: r.blur, sharpen: r.sharpen, glow: r.glow, vignette: r.vignette, shake: r.shake, chroma: r.chroma, zoom: r.zoom,
-      grain: r.grain || 0, letterbox: r.letterbox || 0, pixelate: r.pixelate || 0, posterize: r.posterize || 0,
-      motionBlur: r.motionBlur || 0, zoomBlur: r.zoomBlur || 0, glitch: r.glitch || 0, vhs: r.vhs || 0, colorPop: r.colorPop || 0, popHue: r.popHue || 0,
-      exposure: r.exposure, temp: r.temp, tint: r.tint, highlights: r.hi, shadows: r.sh, vibrance: r.vib, contrast: r.contrast, saturation: r.sat })),
-    overlays: st.overlays.filter((o) => o.at < total).map((o) => ({ src: o.src, image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at),
+    audioCensors: st.fxr.filter((r) => r.audioCensor && !r.bypassed && r.at < total).map((r) => ({
+      start: r.at, end: Math.min(total, r.at + r.dur), ...r.audioCensor,
+    })),
+    fxRegions: st.fxr.filter((r) => !r.audioCensor && !r.censor && !r.viz && !r.bypassed && r.at < total)
+      .map((r) => stExportFxRegion(r, total, kfOut(r))),
+    ...(st.cameraCuts?.length ? { cameraCuts: st.cameraCuts.filter((cut) => cut.t < total).map(({ t, mode }) => ({ t, mode })) } : {}),
+    overlays: stVisibleOverlays().filter((o) => o.dur > 0 && o.at < total).map(stOverlayWithPresets).map((o) => ({ id: o.id, src: o.src, ...(o.webcamOf && o.kind === "video" ? { webcam: true } : {}), image: o.kind === "image", at: o.at, from: o.from || 0, dur: Math.min(o.dur, total - o.at), duration: o.dur,
       x: o.x, y: o.y, w: o.w, opacity: o.opacity, radius: o.radius, borderW: o.borderW, border: o.border, volume: o.vol, mute: o.mute, fadeIn: o.fadeIn, fadeOut: o.fadeOut, layer: o.layer, ...kfOut(o),
-      ...(() => { const e = { ...ST_OVFX0, ...o }; return { rot: e.rot, spin: e.spin, flipH: e.flipH, flipV: e.flipV, blur: e.blur, bright: e.bright, contrast: e.contrast, sat: e.sat,
-        glow: e.glow, glowColor: e.glowColor, shadowOpacity: e.shadowOpacity, shadowBlur: e.shadowBlur, shadowX: e.shadowX, shadowY: e.shadowY, shadowColor: e.shadowColor, anim: e.anim, animDur: e.animDur }; })() })),
+      ...Object.fromEntries(ST_OVERLAY_PARAMETERS.map((key) => [key, o[key] ?? ST_OVFX0[key]])) })),
     width: w, height: hgt, fill: stFillFor(p), aspect: p.canvas || st.canvas, ...(stFillFor(p) === "camtop" ? { camBand: st.camBand ?? 0.32 } : {}),
-    titles: [...stSubsToTitles(total), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
+    ...(subtitles !== "burn" ? { subtitleSrt: stFormatSrt(st.subs, range, total) } : {}),
+    titles: [...(subtitles === "srt" ? [] : stSubsToTitles(total)), ...st.titles.filter((t) => t.text.trim() && t.at < total).sort((a, b) => a.at - b.at).map((t) => ({ text: t.text, start: t.at, end: Math.min(total, t.at + t.dur), pos: t.pos, size: t.size, color: t.color, style: t.style,
       font: t.font, bold: t.bold, x: t.x, y: t.y, outline: t.outline, outlineW: t.outlineW, boxColor: t.boxColor, boxAlpha: t.boxAlpha, animIn: t.animIn, animOut: t.animOut, ...kfOut(t) }))],
     audio: st.music.filter((m) => m.at < total).map((m) => ({ src: m.src, track: m.track || "music", at: m.at, from: m.from, dur: Math.min(m.dur, total - m.at), volume: m.vol, fadeIn: m.fadeIn, fadeOut: m.fadeOut })),
-    inputs: S.ui?.showInputs !== false, exact: true, ...inputsPlacement(), render: get("export.render") || "auto",
+    inputs: stInputsVisible(), exact: true, ...inputsPlacement(st.inputsPos), render: get("export.render") || "auto",
     maxFps: fps || 0, targetMB: p.targetMB || 0, bitrateKbps: p.targetMB ? 0 : p.kbps || st.custom.mbps * 1000,
   };
 }
-// the queue: jobs run one after another in the recorder; it keeps going if you close the dialog
+// The queue keeps running after the export dialog closes.
 const stQueue = [];
 let stQueueRunning = false;
-function stQueueAdd(fileName, presetKey) {
+function stQueueAdd(fileName, presetKey, range = null, subtitles = "burn") {
   const p = ST_PRESETS[presetKey];
-  const spec = stBuildSpec(fileName, presetKey);
+  const duck = stMicDuckCurve();
+  if (duck?.pending) return toast("Mic analysis is still running. Try again when it finishes.");
+  if (duck?.failed) return toast("Mic analysis failed. Reopen Studio to retry, or turn off ducking to export.");
+  const spec = structuredClone(stBuildSpec(fileName, presetKey, range, subtitles));
   const name = spec.out.split("\\").pop();
   if (stQueue.some((j) => j.spec.out.toLowerCase() === spec.out.toLowerCase() && j.status !== "done")) return toast(name + " is already in the queue");
-  stQueue.push({ id: uid(), name, label: p.label + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
+  stQueue.push({ id: uid(), name, label: p.label + (range ? ` · ${fmtT(range.start)} → ${fmtT(range.end)}` : "") + (spec.fill === "split" ? " · full + zoom" : spec.fill === "blur" && p.canvas !== st.canvas ? " · blurred" : ""), spec, status: "waiting", progress: 0 });
+  stDrawQueue();
+  return true;
+}
+async function stExportCommand(cmd) {
+  return JSON.parse(await invoke("studio_export", { cmd }));
+}
+function stCancelExport(job) {
+  if (job.status !== "running" || job.cancelRequest) return;
+  job.cancelRequest = job.startRequest.then(async (started) => {
+    if (!started.ok || job.status !== "running") return;
+    const reply = await stExportCommand("export_cancel");
+    if (!reply.ok) throw new Error(reply.error || "Studio could not cancel the export");
+  }).catch((error) => toast(String(error)));
   stDrawQueue();
 }
 async function stQueueRun() {
   if (stQueueRunning) return;
-  if (!(await ensureRecorder())) return;
   stQueueRunning = true;
-  for (const j of stQueue) {
-    if (j.status !== "waiting") continue;
-    j.status = "running";
-    stDrawQueue();
-    let r;
-    try { r = await rec("export\t" + JSON.stringify(j.spec)); } catch (e) { r = { ok: false, error: String(e) }; }
-    if (!r.ok) { j.status = "failed"; j.error = r.error; stDrawQueue(); continue; }
-    const t0 = Date.now();
-    for (;;) {
-      await waitMs(500);
-      let s;
-      try { s = await rec("export_status"); } catch { continue; }
-      j.progress = s.progress || 0;
-      j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
-      if (s.running) { stDrawQueue(); continue; }
-      if (s.error) { j.status = s.error === "cancelled" ? "cancelled" : "failed"; j.error = s.error; }
-      else { j.status = "done"; j.out = s.out; j.renderer = s.renderer; j.stats = s.stats; }
-      break;
+  let finished = 0, last;
+  try {
+    for (const j of stQueue) {
+      if (j.status !== "waiting") continue;
+      j.status = "running";
+      j.startRequest = stExportCommand("export\t" + JSON.stringify(j.spec))
+        .catch((error) => ({ ok: false, error: String(error) }));
+      stDrawQueue();
+      const started = await j.startRequest;
+      if (!started?.ok) {
+        j.status = "failed";
+        j.error = started?.error || "Studio could not start the export";
+      }
+      const t0 = Date.now();
+      while (j.status === "running") {
+        await waitMs(500);
+        let status;
+        try {
+          status = await stExportCommand("export_status");
+          if (typeof status?.running !== "boolean") throw new Error("Invalid export status response");
+        } catch (error) {
+          j.status = "failed";
+          j.error = String(error);
+          break;
+        }
+        j.progress = clamp(Number(status.progress) || 0, 0, 1);
+        j.eta = j.progress > 0.03 ? ((Date.now() - t0) / j.progress) * (1 - j.progress) / 1000 : 0;
+        if (status.running) { stDrawQueue(); continue; }
+        if (status.error) { j.status = status.error === "cancelled" ? "cancelled" : "failed"; j.error = status.error; }
+        else if (status.out) {
+          j.status = "done"; j.out = status.out; j.renderer = status.renderer; j.stats = status.stats;
+          j.subtitleOut = status.subtitleOut; j.subtitleError = status.subtitleError;
+          if (j.subtitleError) toast("Video exported. Couldn't save its SRT: " + j.subtitleError, 6000);
+          finished++; last = j;
+        }
+        else { j.status = "failed"; j.error = "Studio ended the export without returning an output file."; }
+        break;
+      }
+      // A late cancel must finish before the worker can be replaced by another job.
+      await j.cancelRequest;
+      delete j.cancelRequest;
+      delete j.startRequest;
+      stDrawQueue();
     }
+  } finally {
+    stQueueRunning = false;
     stDrawQueue();
   }
-  stQueueRunning = false;
-  const done = stQueue.filter((j) => j.status === "done").length;
-  if (done) {
-    const last = [...stQueue].reverse().find((j) => j.status === "done");
-    exportDoneToast(last?.out, (done > 1 ? `${done} videos exported` : "Export done") + (last?.renderer ? ` · ${last.renderer.split(" ·")[0]}` : ""), last?.stats);
+  if (finished) {
+    exportDoneToast(last.out, (finished > 1 ? `${finished} videos exported` : "Export done") + (last.renderer ? ` · ${last.renderer.split(" · ")[0]}` : ""), last.stats);
   }
-  stDrawQueue();
 }
 function stDrawQueue() {
   const box = $("#stQueue");
@@ -3098,23 +4823,31 @@ function stDrawQueue() {
     box.append(h("div", { class: "st-qrow " + j.status },
       h("div", { class: "st-qname" }, h("b", {}, j.name), h("small", {}, j.label)),
       j.status === "running" ? h("div", { class: "st-qprog" }, h("div", { class: "ed-progress" }, h("div", { style: `width:${pct}%` })), h("small", {}, `${pct}%${j.eta ? " · " + fmtTime(j.eta) + " left" : ""}`)) :
-        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
+        h("small", { class: "st-qstat" }, j.status === "done" ? "✓ Done" + (j.stats?.fps ? " · " + exportSpeed(j.stats) : "") + (j.renderer ? " · " + j.renderer.split(" (")[0] : "") + (j.subtitleOut ? " · SRT saved" : j.subtitleError ? " · SRT failed" : "") : j.status === "failed" ? "✕ " + (j.error || "failed") : j.status === "cancelled" ? "Cancelled" : "Waiting"),
       j.status === "done" ? h("button", { class: "btn ghost small", onclick: () => invoke("show_in_folder", { path: j.out }) }, "Show") :
-      j.status === "running" ? h("button", { class: "btn ghost small", onclick: () => rec("export_cancel") }, "Cancel") :
-      h("button", { class: "x", title: "Remove", onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
+      j.status === "running" ? h("button", { class: "btn ghost small", disabled: !!j.cancelRequest, onclick: () => stCancelExport(j) }, j.cancelRequest ? "Cancelling…" : "Cancel") :
+      j.status === "failed" ? h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", disabled: stQueueRunning, onclick: () => {
+          j.status = "waiting"; j.progress = 0; j.eta = 0; j.error = ""; stQueueRun();
+        } }, "Retry"),
+        h("button", { class: "x", title: "Remove", disabled: stQueueRunning, onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")) :
+      h("button", { class: "x", title: "Remove", disabled: stQueueRunning, onclick: () => { stQueue.splice(stQueue.indexOf(j), 1); stDrawQueue(); } }, "✕")));
   }
   const waiting = stQueue.filter((j) => j.status === "waiting").length;
   box.append(h("div", { class: "st-row end" },
     h("button", { class: "btn ghost small", onclick: () => { for (let i = stQueue.length - 1; i >= 0; i--) if (stQueue[i].status !== "running" && stQueue[i].status !== "waiting") stQueue.splice(i, 1); stDrawQueue(); } }, "Clear finished"),
     h("button", { class: "btn small", disabled: !waiting || stQueueRunning, onclick: stQueueRun }, stQueueRunning ? "Exporting…" : `▶ Export queue (${waiting})`)));
 }
-function stExportDialog() {
+function stExportDialog(rangeOnly = false) {
   stStop();
   if (!st.clips.length) return toast("Add at least one clip first");
   const body = h("div", { class: "st-exp" });
   const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } },
     h("div", { class: "st-modal wide" }, h("div", { class: "st-row" }, h("h2", {}, "Export video"), h("span", { class: "spacer" }), h("button", { class: "x", onclick: () => dlg.remove() }, "✕")), body,
       h("h4", {}, "Render queue"), h("div", { id: "stQueue", class: "st-queue" })));
+  const selectedRange = stSelectedRange();
+  let useRange = rangeOnly === true && !!selectedRange;
+  let subtitles = "burn";
   let nameIn;
   const draw = () => {
     body.innerHTML = "";
@@ -3126,12 +4859,18 @@ function stExportDialog() {
         h("b", {}, v.label), h("small", {}, v.canvas || "any shape")))));
     const [w, hgt] = stDims(p);
     const fps = p.fps ?? st.custom.fps;
-    const total = stTotal();
+    const range = useRange ? selectedRange : null;
+    const total = range ? range.end - range.start : stTotal();
+    const hasSubs = st.subs.some((cue) => cue.at < (range?.end ?? total) && cue.at + cue.dur > (range?.start ?? 0) && stCueText(cue));
+    const captionMode = () => hasSubs ? subtitles : "burn";
+    if (selectedRange) body.append(h("label", { class: "ed-check" },
+      h("input", { type: "checkbox", checked: useRange, onchange: (e) => { useRange = e.target.checked; draw(); } }),
+      h("span", {}, `Export selected range (${fmtT(selectedRange.start)} → ${fmtT(selectedRange.end)})`)));
     body.append(h("p", { class: "muted small" }, p.note));
     if (st.preset === "custom")
       body.append(h("div", { class: "st-row" },
         h("select", { onchange: (e) => { st.custom.short = Number(e.target.value); draw(); } }, [[720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "4K"]].map(([v, l]) => h("option", { value: v, selected: st.custom.short === v }, l))),
-        h("select", { onchange: (e) => { st.custom.fps = Number(e.target.value); draw(); } }, [[30, "30 fps"], [60, "60 fps"], [0, "Same as clips"]].map(([v, l]) => h("option", { value: v, selected: st.custom.fps === v }, l))),
+        h("select", { onchange: (e) => { st.custom.fps = Number(e.target.value); draw(); } }, [[30, "Up to 30 fps"], [60, "Up to 60 fps"], [0, "Same as first clip"]].map(([v, l]) => h("option", { value: v, selected: st.custom.fps === v }, l))),
         h("input", { type: "number", min: 2, max: 150, value: st.custom.mbps, style: "width:80px", onchange: (e) => { st.custom.mbps = clamp(Number(e.target.value) || 16, 2, 150); draw(); } }), h("span", { class: "muted small" }, "Mbps")));
     // smart vertical: a 9:16 version of a 16:9 project
     if (p.canvas === "9:16" && st.canvas !== "9:16") {
@@ -3141,14 +4880,18 @@ function stExportDialog() {
           h("i", { class: "st-vlpic " + k }, h("span", {}), h("span", {})), h("b", {}, l), h("small", {}, d)))));
     } else if (p.canvas && p.canvas !== st.canvas) body.append(h("p", { class: "muted small" }, `Your project is ${st.canvas}; this ${p.canvas} version gets a blurred background.`));
     body.append(h("div", { class: "st-kv" },
-      h("span", {}, "Size"), h("b", {}, `${w}×${hgt}`), h("span", {}, "Frame rate"), h("b", {}, fps ? fps + " fps" : "same as clips"),
+      h("span", {}, "Size"), h("b", {}, `${w}×${hgt}`), h("span", {}, "Frame rate"), h("b", {}, fps ? `Up to ${fps} fps` : "Same as first clip"),
       h("span", {}, "Length"), h("b", {}, fmtT(total)),
       h("span", {}, p.targetMB ? "File size" : "Bitrate"), h("b", {}, p.targetMB ? `under ${Math.ceil(p.targetMB)} MB` : `${((p.kbps || st.custom.mbps * 1000) / 1000).toFixed(0)} Mbps · about ${Math.round((p.kbps || st.custom.mbps * 1000) * total / 8000)} MB`)));
     if (p.max && total > p.max) body.append(h("p", { class: "warnline" }, `⚠ ${p.label} allows up to ${fmtTime(p.max)}; this video is ${fmtTime(total)}. Trim it down or it may be rejected.`));
     const suffix = { shorts: "_shorts", tiktok: "_tiktok", reels: "_reels", x: "_x", discord10: "_discord", discord50: "_discord", yt1440: "_1440p", yt4k: "_4k" }[st.preset] || "";
-    nameIn = h("input", { type: "text", value: st.name + suffix, style: "flex:1" });
+    nameIn = h("input", { type: "text", value: st.name + (range ? "_range" : "") + suffix, style: "flex:1" });
     body.append(h("div", { class: "st-row" }, h("span", { class: "muted small" }, "File name"), nameIn, h("span", { class: "muted small" }, ".mp4")),
-      inputsCheck("Show my inputs (keys + mouse)"),
+      stInputsCheck("Show my inputs (keys + mouse)"),
+      hasSubs ? h("label", { class: "st-row" }, "Subtitles",
+        h("select", { "aria-label": "Subtitle export", onchange: (e) => { subtitles = e.target.value; } },
+          ...[["burn", "Burn into video"], ["srt", "Save as .srt"], ["both", "Both"]].map(([v, label]) =>
+            h("option", { value: v, selected: v === subtitles }, label)))) : null,
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Draw effects with"),
         h("div", { class: "seg" }, [["auto", "Auto"], ["gpu", "GPU"], ["cpu", "CPU"]].map(([v, l]) => h("button", { class: (get("export.render") || "auto") === v ? "on" : "",
           title: v === "auto" ? "Graphics card, falls back to the CPU if needed" : v === "gpu" ? "Graphics card: fastest for heavy effects" : "All CPU cores",
@@ -3156,14 +4899,13 @@ function stExportDialog() {
       h("div", { class: "st-row end" },
         h("button", { class: "btn ghost", onclick: () => {
           stUi.vLayout ??= "crop";
-          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k);
+          for (const k of ["yt1080", "shorts", "tiktok"]) stQueueAdd(st.name + (range ? "_range" : "") + ({ yt1080: "", shorts: "_shorts", tiktok: "_tiktok" }[k]), k, range, captionMode());
         } }, "+ Queue YouTube, Shorts & TikTok"),
-        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset) }, "+ Add to queue"),
+        h("button", { class: "btn ghost", onclick: () => stQueueAdd(nameIn.value, st.preset, range, captionMode()) }, "+ Add to queue"),
         h("button", { class: "btn", onclick: async () => {
-          const spec = stBuildSpec(nameIn.value, st.preset);
+          const spec = stBuildSpec(nameIn.value, st.preset, range);
           if (clips.some((c) => c.path.toLowerCase() === spec.out.toLowerCase()) && !(await askConfirm(`${spec.out.split("\\").pop()} already exists. Replace it?`))) return;
-          stQueueAdd(nameIn.value, st.preset);
-          stQueueRun();
+          if (stQueueAdd(nameIn.value, st.preset, range, captionMode()) === true) stQueueRun();
         } }, "Export now")));
   };
   draw();
@@ -3221,8 +4963,8 @@ function stRampEditor(c) {
       stDrawTimeline();
       stPlace(stUi.t);
     };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+    window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+    window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
   });
   svg.addEventListener("dblclick", (e) => {
     stPush();
@@ -3244,6 +4986,90 @@ function stDrawRampHead() {
   line.setAttribute("x2", x);
 }
 
+// Opt-in monitoring uses the Studio session only. Ordinary playback retains
+// the existing HTML media path until the user asks to monitor the mix.
+function stPreviewAudioFallback(media, path) {
+  media.addEventListener("error", () => {
+    if (!media.crossOrigin) return;
+    media.removeAttribute("crossorigin");
+    media.src = convertFileSrc(path);
+    if (!stSession?.audioMonitor?.warned) {
+      if (stSession?.audioMonitor) stSession.audioMonitor.warned = true;
+      toast("Some preview audio could not be routed. Export still includes it.");
+    }
+  }, { once: true, signal: stSession?.controller.signal });
+}
+async function stStartAudioMonitor() {
+  const session = stSession;
+  if (!session || session.audioMonitor || !st.clips.length) return;
+  try {
+    const context = new AudioContext();
+    const monitor = session.audioMonitor = { context, routes: new Map(), node: null };
+    await Promise.all([context.resume(), context.audioWorklet.addModule("studio-audio-worklet.js")]);
+    if (stSession !== session) return;
+    const node = monitor.node = new AudioWorkletNode(context, "studio-audio-monitor",
+      { numberOfInputs: 4, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
+    node.connect(context.destination);
+    node.port.onmessage = (event) => { if (stSession === session && stUi.playing) stPaintAudioMeters(event.data); };
+    stSetPreviewLimiter();
+    // Reload audio and overlay media with CORS enabled before routing it.
+    stReleaseMicPreview(session);
+    for (const el of stUi.audio.values()) stReleaseMedia(el);
+    stUi.audio.clear();
+    for (const el of stUi.ovEls.values()) { stReleaseMedia(el.querySelector("video")); el.remove(); }
+    stUi.ovEls.clear();
+    if (!stUi.playing) await context.suspend();
+    if (stSession !== session) return;
+    stPlace(stUi.t);
+    stRenderInspector();
+  } catch {
+    if (stSession !== session) return;
+    session.audioMonitor?.context.close().catch(() => {});
+    session.audioMonitor = null;
+    toast("Audio monitoring is unavailable in this preview. Export settings are still available.");
+  }
+}
+function stSetPreviewLimiter() {
+  const monitor = stSession?.audioMonitor;
+  if (!monitor?.node) return;
+  const enabled = st.masterLimiter && !monitor.bypass;
+  monitor.node.parameters.get("ceiling").value = enabled ? 10 ** ((st.limiterDb ?? -1) / 20) : 0;
+  monitor.node.parameters.get("master").value = stMasterGain();
+}
+function stPreviewVolume(media, volume, bus) {
+  const monitor = stSession?.audioMonitor;
+  let route = monitor?.routes.get(media);
+  if (!route && monitor?.node && media.crossOrigin && media.readyState >= 2) {
+    try {
+      const gain = monitor.context.createGain();
+      const source = monitor.context.createMediaElementSource(media);
+      source.connect(gain);
+      route = { source, gain, bus: -1 };
+      monitor.routes.set(media, route);
+    } catch {}
+  }
+  if (!route) { media.volume = clamp(volume * stMasterGain(), 0, 1); return; }
+  if (route.bus !== bus) {
+    route.gain.disconnect();
+    route.gain.connect(monitor.node, 0, bus);
+    route.bus = bus;
+  }
+  media.volume = 1;
+  route.gain.gain.value = media.muted ? 0 : Math.max(0, volume);
+}
+const ST_METER_LABELS = ["Game", "Music", "SFX", "Mic", "Before limiter", "Output"];
+function stPaintAudioMeters(peaks) {
+  for (let i = 0; i < ST_METER_LABELS.length; i++) {
+    const el = $("#stMeter" + i);
+    if (!el) continue;
+    const peak = peaks[i];
+    const db = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
+    el.firstChild.value = clamp(db + 60, 0, 60);
+    el.classList.toggle("over", peak >= 1);
+    el.lastChild.textContent = Number.isFinite(db) ? db.toFixed(1) + " dBFS" : "−∞";
+  }
+}
+
 // ---------------- mixer ----------------
 const ST_MICCLEAN = [[0, "Off"], [0.35, "Light"], [0.6, "Normal"], [1, "Strong"]];
 function stMixerPanel() {
@@ -3253,11 +5079,32 @@ function stMixerPanel() {
     return h("div", { class: "st-mixrow" },
       h("span", { title: note }, label),
       h("input", { type: "range", min: 0, max: 200, step: 5, value: b.vol, onpointerdown: stPush,
-        oninput: (e) => { b.vol = Number(e.target.value); out.textContent = b.vol + "%"; stPlace(stUi.t); clearTimeout(stUi.saveT); stUi.saveT = setTimeout(stSave, 800); } }), out,
+        oninput: (e) => { b.vol = Number(e.target.value); out.textContent = b.vol + "%"; stUi.revision++; if (key === "mic" && st.duck) stDrawTimeline(); stPlace(stUi.t); stScheduleSave(); } }), out,
       h("button", { class: "st-ms" + (b.mute ? " m" : ""), title: "Mute", onclick: () => { stPush(); b.mute = !b.mute; stChanged(true); } }, "M"),
       h("button", { class: "st-ms" + (b.solo ? " s" : ""), title: "Solo", onclick: () => { stPush(); b.solo = !b.solo; stChanged(true); } }, "S"));
   };
+  const monitor = stSession?.audioMonitor;
   return panel("Mixer",
+    stSlider("Master volume", 0, 200, 1, () => st.masterVolume ?? 100, (value) => {
+      st.masterVolume = value;
+      stSetPreviewLimiter();
+    }, (value) => value + "%"),
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !!st.masterLimiter, onchange: (e) => {
+      stPush(); st.masterLimiter = e.target.checked; stSetPreviewLimiter(); stChanged(true);
+    } }), h("span", {}, "Master limiter")),
+    st.masterLimiter ? stSlider("Ceiling", -12, -0.1, 0.1, () => st.limiterDb ?? -1, (v) => {
+      st.limiterDb = v; stSetPreviewLimiter();
+    }, (v) => v.toFixed(1) + " dB") : null,
+    monitor?.node ? h("div", { class: "st-audio-meters" },
+      ...ST_METER_LABELS.map((label, i) => h("label", { class: "st-audio-meter" }, label,
+        h("span", { id: "stMeter" + i }, h("meter", { min: 0, max: 60, value: 0, "aria-label": label + " level" }), h("output", {}, "−∞")))),
+      st.masterLimiter ? h("button", { class: "btn ghost small", "aria-pressed": String(!!monitor.bypass), onclick: (e) => {
+        monitor.bypass = !monitor.bypass;
+        e.currentTarget.setAttribute("aria-pressed", String(monitor.bypass));
+        e.currentTarget.textContent = monitor.bypass ? "Hear with limiter" : "Hear without limiter";
+        stSetPreviewLimiter();
+      } }, monitor.bypass ? "Hear with limiter" : "Hear without limiter") : null)
+      : h("button", { class: "btn ghost small", disabled: !!monitor || !st.clips.length, onclick: stStartAudioMonitor }, "Monitor preview audio"),
     row("game", "Game", "A1: game sound of your clips (plus picture-in-picture sound)"),
     row("mic", "Mic", "A2: your voice, when it was recorded as its own track"),
     h("div", { class: "st-micclean" },
@@ -3269,11 +5116,27 @@ function stMixerPanel() {
     row("music", "Music", "A3"),
     row("sfx", "SFX", "A4: sound effects"),
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.duck, onchange: (e) => { stPush(); st.duck = e.target.checked; stChanged(true); } }),
-      h("span", {}, "Lower the music under game sound & voice", h("small", {}, "Ducking: music dips automatically when something happens, then comes back."))),
-    st.duck ? stSlider("Music dips to", 5, 80, 5, () => st.duckLevel, (v) => (st.duckLevel = v), (v) => v + "%") : null,
+      h("span", {}, st.duck && st.duckSource === "mix" ? "Duck under game & voice" : "Duck under mic",
+        h("small", {}, "Mic mode uses the separate A2 track. Dips appear on A3 Music."))),
+    st.duck ? stSlider("Amount", 0, 100, 1, () => 100 - st.duckLevel, (v) => (st.duckLevel = 100 - v), (v) => v + "%") : null,
+    st.duck ? h("details", { class: "st-micclean", open: !!stUi.duckAdvanced, ontoggle: (e) => { stUi.duckAdvanced = e.currentTarget.open; } },
+      h("summary", {}, "Advanced ducking"),
+      h("label", { class: "st-row" }, "Trigger",
+        h("select", { onchange: (e) => { stPush(); st.duckSource = e.target.value; stChanged(true); } },
+          h("option", { value: "mic", selected: st.duckSource === "mic" }, "Separate mic"),
+          h("option", { value: "mix", selected: st.duckSource === "mix" }, "Game & voice"))),
+      ...(st.duckSource === "mic" ? [
+        stSlider("Threshold", -60, -10, 1, () => st.duckThreshold, (v) => (st.duckThreshold = v), (v) => v + " dBFS"),
+        stSlider("Fade down", 20, 500, 10, () => st.duckAttack, (v) => (st.duckAttack = v), (v) => v + " ms"),
+        stSlider("Fade up", 80, 2000, 10, () => st.duckRelease, (v) => (st.duckRelease = v), (v) => v + " ms"),
+      ] : [])) : null,
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: st.cutFade > 0, onchange: (e) => { stPush(); st.cutFade = e.target.checked ? 0.04 : 0; stChanged(true); } }),
       h("span", {}, "Soften audio at cuts", h("small", {}, "A tiny fade at every hard cut so the sound doesn't click or pop."))),
-    h("p", { class: "muted small" }, "The preview plays the game track at your Game level; the Mic track is only separate in the export."));
+    h("label", { class: "ed-check" },
+      h("input", { type: "checkbox", checked: !!stUi.scrubAudioEnabled, onchange: (e) => {
+        stUi.scrubAudioEnabled = e.target.checked;
+        if (!stUi.scrubAudioEnabled && stUi.audioScrub) stStop();
+      } }), h("span", {}, "Audio scrubbing", h("small", {}, "Hear short previews as you move the playhead on the timeline."))));
 }
 
 
@@ -3283,6 +5146,28 @@ function stMixerPanel() {
 const KF_BOX = new Set(["x", "y", "w", "h"]);  // blur / visualizer boxes keep these in it.box
 function kfStatic(it, prop) { return it.box && KF_BOX.has(prop) ? it.box[prop] : it[prop]; }
 function kfSetStatic(it, prop, v) { if (it.box && KF_BOX.has(prop)) it.box[prop] = v; else it[prop] = v; }
+const ST_KF_CURVES = [
+  ["Linear", "linear"], ["Ease in", [0.42, 0, 1, 1]],
+  ["Ease out", [0, 0, 0.58, 1]], ["Ease in/out", [0.42, 0, 0.58, 1]],
+  ["Classic smooth", "smooth"],
+];
+function kfBezier(ease) {
+  return Array.isArray(ease) && ease.length === 4 && ease.every((v) => Number.isFinite(v) && v >= 0 && v <= 1);
+}
+function kfBezierCoord(t, a, b) {
+  return ((1 - t) * (3 * ((1 - t) * a + t * b)) + t * t) * t;
+}
+function kfProgress(p, ease) {
+  if (ease === "linear" || p <= 0 || p >= 1) return p;
+  if (!kfBezier(ease)) return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2;
+    if (kfBezierCoord(mid, ease[0], ease[2]) < p) lo = mid;
+    else hi = mid;
+  }
+  return kfBezierCoord((lo + hi) / 2, ease[1], ease[3]);
+}
 function kfAt(it, prop, t, def = kfStatic(it, prop)) {
   const k = it?.kf?.[prop];
   if (!k?.length) return def;
@@ -3292,8 +5177,7 @@ function kfAt(it, prop, t, def = kfStatic(it, prop)) {
   let i = 1;
   while (k[i][0] < t) i++;
   const [t0, v0] = k[i - 1], [t1, v1] = k[i];
-  let p = (t - t0) / Math.max(1e-6, t1 - t0);
-  if (it.kfEase !== "linear") p = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  const p = kfProgress((t - t0) / Math.max(1e-6, t1 - t0), it.kfEase);
   return v0 + (v1 - v0) * p;
 }
 const kfHas = (it, prop) => !!it?.kf?.[prop]?.length;
@@ -3316,7 +5200,7 @@ function kfToggle(it, prop, t) {
 function stItemLt(kind, it) {
   if (kind === "clip") {
     const L = stTimes(), i = st.clips.indexOf(it), lt = stUi.t - (L.start[i] ?? 0);
-    return lt >= 0 && lt < (L.dur[i] ?? 0) ? cMap(it).src(lt) : it.in;
+    return stClipFrameTime(it, lt >= 0 && lt < (L.dur[i] ?? 0) ? cMap(it).src(lt) : it.in);
   }
   return stUi.t - it.at;
 }
@@ -3324,16 +5208,117 @@ function stItemLt(kind, it) {
 function kfTimes(kind, it) {
   if (!kfAny(it)) return [];
   const ts = [...new Set(Object.values(it.kf).flat().map(([t]) => +t.toFixed(3)))];
-  return kind === "clip" ? ts.map((t) => (t - it.in) / (it.speed || 1)) : ts;
+  return kind === "clip" ? ts.map((t) => cMap(it).out(stClipFrameTime(it, t))) : ts;
 }
 // a slider that can be keyframed: the ◆ adds / removes a key at the playhead
 function stKfSlider(kind, it, prop, label, min, max, step, fmt) {
-  const lt = () => stItemLt(kind, it);
+  const boundTime = kind === "fxr" || (kind === "ov" && Object.hasOwn(ST_OVERLAY_ANIMATED, prop));
+  const lt = () => {
+    const localTime = stItemLt(kind, it);
+    return boundTime ? clamp(localTime, 0, it.dur) : localTime;
+  };
   const row = stSlider(label, min, max, step, () => kfAt(it, prop, lt()), (v) => kfPut(it, prop, lt(), v), fmt);
   const here = kfIdx(it, prop, lt()) >= 0, has = kfHas(it, prop);
   row.append(h("button", { class: "st-kf" + (here ? " on" : has ? " has" : ""), title: here ? "Remove the keyframe here" : "Add a keyframe here (animate this)",
+    "aria-label": (here ? "Remove " : "Add ") + label + " keyframe",
     onclick: () => { stPush(); kfToggle(it, prop, lt()); stChanged(true); } }, "◆"));
   return row;
+}
+function stKfCurveEditor(it) {
+  const W = 264, H = 124, pad = 12;
+  const px = (v) => pad + v * (W - pad * 2);
+  const py = (v) => H - pad - v * (H - pad * 2);
+  const canvas = h("canvas", { width: W, height: H, "aria-hidden": "true" });
+  const graph = h("div", { class: "st-kfgraph" }, canvas);
+  let controls = kfBezier(it.kfEase) ? [...it.kfEase]
+    : it.kfEase === "linear" ? [0.33, 0.33, 0.67, 0.67] : [0.42, 0, 0.58, 1];
+  let drag = null;
+  const handles = [0, 2].map((index) => {
+    const move = (x, y) => {
+      const next = [...controls];
+      next[index] = Math.round(clamp(x, 0, 1) * 1000) / 1000;
+      next[index + 1] = Math.round(clamp(y, 0, 1) * 1000) / 1000;
+      if (next[index] === controls[index] && next[index + 1] === controls[index + 1]) return;
+      if (!drag?.changed) stPush();
+      if (drag) drag.changed = true;
+      controls = next;
+      it.kfEase = controls;
+      stUi.revision++;
+      stScheduleSave();
+      stRefreshFrame();
+      draw();
+    };
+    const finish = (e) => {
+      if (e.pointerId !== drag?.id) return;
+      const changed = drag.changed;
+      drag = null;
+      if (changed) stUpdateHistoryButtons();
+    };
+    return h("button", { type: "button", class: "st-kfhandle", title: "Drag or use arrow keys",
+      onpointerdown: (e) => {
+        if (e.button !== 0 || drag) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY, fromX: controls[index], fromY: controls[index + 1], changed: false };
+      },
+      onpointermove: (e) => {
+        if (e.pointerId !== drag?.id) return;
+        const rect = graph.getBoundingClientRect();
+        move(drag.fromX + (e.clientX - drag.x) * W / rect.width / (W - pad * 2),
+          drag.fromY - (e.clientY - drag.y) * H / rect.height / (H - pad * 2));
+      },
+      onpointerup: finish, onpointercancel: finish, onlostpointercapture: finish,
+      onkeydown: (e) => {
+        const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] }[e.key];
+        if (!delta) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.shiftKey ? 0.05 : 0.01;
+        move(controls[index] + delta[0] * step, controls[index + 1] + delta[1] * step);
+        stUpdateHistoryButtons();
+      },
+    });
+  });
+  graph.append(...handles);
+  const presets = ST_KF_CURVES.map(([name, value]) => h("button", { type: "button", class: "btn ghost small", onclick: () => {
+    stPush();
+    it.kfEase = Array.isArray(value) ? [...value] : value;
+    stChanged(true);
+  } }, name));
+  function draw() {
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = "#555";
+    ctx.strokeRect(px(0), py(1), px(1) - px(0), py(0) - py(1));
+    ctx.beginPath();
+    for (let i = 0; i < handles.length; i++) {
+      const x = controls[i * 2], y = controls[i * 2 + 1];
+      ctx.moveTo(px(i), py(i));
+      ctx.lineTo(px(x), py(y));
+      handles[i].style.left = px(x) / W * 100 + "%";
+      handles[i].style.top = py(y) / H * 100 + "%";
+      handles[i].setAttribute("aria-label", `Curve handle ${i + 1}, time ${Math.round(x * 100)}%, progress ${Math.round(y * 100)}%`);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(0));
+    for (let i = 1; i <= 96; i++) ctx.lineTo(px(i / 96), py(kfProgress(i / 96, it.kfEase)));
+    ctx.strokeStyle = "#fcc800";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    for (let i = 0; i < presets.length; i++) {
+      const active = String(ST_KF_CURVES[i][1]) === String(it.kfEase || "smooth");
+      presets[i].classList.toggle("on", active);
+      presets[i].setAttribute("aria-pressed", String(active));
+    }
+  }
+  draw();
+  return h("details", { class: "st-kfcurve", open: !!stUi.kfCurveOpen,
+    ontoggle: (e) => { stUi.kfCurveOpen = e.currentTarget.open; } },
+    h("summary", {}, "Easing curve"),
+    h("p", { class: "muted small" }, "Applies between all keyframes on this item. Drag a handle to customize the curve."),
+    h("div", { class: "st-kfpresets" }, ...presets), graph,
+    h("div", { class: "st-kfaxes muted small" }, h("span", {}, "Progress ↑"), h("span", {}, "Time →")));
 }
 function stKfPanel(kind, it) {
   if (!kfAny(it)) return panel("Keyframes",
@@ -3346,66 +5331,260 @@ function stKfPanel(kind, it) {
     h("div", { class: "st-row" },
       h("button", { class: "btn ghost small", disabled: prev === undefined, onclick: () => stSeek(prev + 0.001) }, "◀ Previous"),
       h("button", { class: "btn ghost small", disabled: next === undefined, onclick: () => stSeek(next + 0.001) }, "Next ▶")),
-    stSegBtns([["smooth", "Smooth"], ["linear", "Steady"]], it.kfEase || "smooth", (v) => (it.kfEase = v)),
+    Object.values(it.kf).some((keys) => keys.length >= 2) ? stKfCurveEditor(it)
+      : h("p", { class: "muted small" }, "Add a second keyframe to a setting to edit its easing."),
     h("button", { class: "btn ghost small", onclick: () => { stPush(); for (const p of Object.keys(it.kf)) kfSetStatic(it, p, kfAt(it, p, stItemLt(kind, it))); delete it.kf; stChanged(true); } }, "Remove all keyframes"));
 }
 
 // ---------------- overlays in the preview ----------------
-function stSyncOverlays(t, gf) {
+function stWebcamRegionFrame(el, video, overlay, t, width, height) {
+  let slot = el.fxSlot;
+  if (!slot) {
+    const k = uid();
+    const elements = {
+      Fxc: h("canvas", { class: "st-fxc hidden" }), Pix: h("canvas", { class: "st-pix hidden" }),
+      Grain: h("div", { class: "st-grain" }), Vig: h("div", { class: "st-vig" }),
+      BarT: h("div", { class: "st-bar t" }), BarB: h("div", { class: "st-bar b" }),
+    };
+    const flash = h("div", { class: "st-fade" });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "0");
+    svg.setAttribute("height", "0");
+    svg.style.position = "absolute";
+    const filter = document.createElementNS(svg.namespaceURI, "filter");
+    filter.id = "stF" + k;
+    filter.setAttribute("color-interpolation-filters", "sRGB");
+    svg.append(filter);
+    const box = h("div", { class: "st-clipbox" }, video, ...Object.values(elements), flash, svg);
+    el.prepend(box);
+    slot = el.fxSlot = { k, v: video, box, elements, flash, overlay: {} };
+  }
+  const base = stClipDefaults({ in: 0, zoom: 1, panX: 0.5, panY: 0.5, bright: 1, contrast: 1, sat: 1 });
+  const effect = stEffClip(base, t, overlay.id);
+  const motion = stMotion(effect.c, t, 0, true);
+  motion.z *= effect.zoom;
+  motion.px = effect.panX;
+  motion.py = effect.panY;
+  slot.overlay.width = width;
+  slot.overlay.height = height;
+  stFrame(slot, effect.c, 0, motion);
+  slot.flash.style.cssText = `background:#fff;opacity:${motion.flash}`;
+}
+
+const ST_CAMERA_ANGLES = [[1, "Gameplay"], [2, "Facecam"], [3, "Gameplay + facecam"]];
+function stCameraModeAt(t) {
+  const cuts = st.cameraCuts || [];
+  let lo = 0, hi = cuts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cuts[mid].t <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return cuts[lo - 1]?.mode ?? 3;
+}
+function stCameraAt(overlays, t) {
+  let camera = null;
+  for (const o of overlays) {
+    if (o.webcamOf && o.kind === "video" && t >= o.at && t < o.at + o.dur &&
+        (!camera || (o.layer || 2) >= (camera.layer || 2))) camera = o;
+  }
+  return camera;
+}
+function stWriteCameraCut(t, mode, edited = null) {
+  const cuts = st.cameraCuts ??= [];
+  const time = Math.floor(clamp(t, 0, Math.max(0, stTotal() - 0.001)) * 1000 + 1e-8) / 1000;
+  const exact = cuts.find((cut) => Math.abs(cut.t - time) < 0.001);
+  if (!edited && (exact?.mode === mode || (!exact && stCameraModeAt(time) === mode))) return;
+  if (!edited && !exact && cuts.length >= 10000) return toast("This project has reached the camera cut limit.");
+  stPush();
+  st.cameraCuts = cuts.filter((cut) => cut !== edited && cut !== exact);
+  st.cameraCuts.push({ id: edited?.id || exact?.id || uid(), t: time, mode });
+  st.cameraCuts.sort((a, b) => a.t - b.t);
+  stUi.revision++;
+  stScheduleSave();
+  stDrawTimeline();
+  stPlace(stUi.t);
+}
+function stSwitchCamera(mode) {
+  if (!st.clips.length || stUi.tracking) return;
+  if (mode === 2 && !stCameraAt(stVisibleOverlays(), stUi.t)) return toast("There’s no linked webcam at this point.");
+  stWriteCameraCut(stUi.t, mode);
+}
+function stCameraCutDialog(cut) {
+  stStop();
+  const project = st;
+  const dlg = h("dialog", { class: "st-modal st-camera-dialog", "aria-label": "Edit camera cut" });
+  const time = h("input", { type: "number", min: 0, max: stTotal(), step: 0.001, value: cut.t, "aria-label": "Cut time in seconds" });
+  const angle = h("select", { "aria-label": "Camera angle" }, ST_CAMERA_ANGLES.map(([mode, label]) =>
+    h("option", { value: mode, selected: mode === cut.mode }, label)));
+  dlg.append(h("h2", {}, "Edit camera cut"),
+    h("label", { class: "st-row" }, "Time (seconds)", time),
+    h("label", { class: "st-row" }, "Angle", angle),
+    h("div", { class: "st-row end" },
+      h("button", { class: "btn ghost small", onclick: () => dlg.close() }, "Cancel"),
+      h("button", { class: "btn ghost small", onclick: () => {
+        if (st === project) { stPush(); st.cameraCuts = st.cameraCuts.filter((item) => item !== cut); stChanged(); }
+        dlg.close();
+      } }, "Delete cut"),
+      h("button", { class: "btn small", onclick: () => {
+        if (!time.reportValidity() || time.value === "") return;
+        if (st === project) stWriteCameraCut(Number(time.value), Number(angle.value), cut);
+        dlg.close();
+      } }, "Save")));
+  dlg.addEventListener("close", () => dlg.remove(), { once: true });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+function stCameraMonitors() {
+  return h("div", { class: "st-camera-monitors hidden", id: "stCameraMonitors", role: "group", "aria-label": "Multicam angles" },
+    ...ST_CAMERA_ANGLES.map(([mode, label]) =>
+      h("button", { class: "st-camera-angle", "data-angle": mode, "aria-pressed": "false", onclick: () => stSwitchCamera(mode) },
+        mode === 3 ? null : h("canvas", { width: 160, height: 90, "aria-hidden": "true" }),
+        h("span", {}, `${mode} ${label}`))));
+}
+function stPaintCameraMonitors(game, camera, mode) {
+  const host = $("#stCameraMonitors");
+  if (!host || !stUi.multicam) return;
+  const buttons = host.querySelectorAll("button");
+  for (const b of buttons) b.setAttribute("aria-pressed", String(Number(b.dataset.angle) === mode));
+  buttons[1].disabled = !camera;
+  const now = performance.now();
+  if (stUi.playing && now - (stUi.cameraPaint ?? 0) < 75) return;
+  stUi.cameraPaint = now;
+  [game, camera ? stUi.ovEls.get(camera.id)?.querySelector("video") : null].forEach((v, i) => {
+    const canvas = buttons[i].firstChild, ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
+    ctx.fillStyle = "#080808";
+    ctx.fillRect(0, 0, W, H);
+    if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+    const scale = Math.min(W / v.videoWidth, H / v.videoHeight), w = v.videoWidth * scale, h = v.videoHeight * scale;
+    try { ctx.drawImage(v, (W - w) / 2, (H - h) / 2, w, h); } catch {}
+  });
+}
+
+function stSyncOverlays(t, gf, mode, camera) {
   const host = $("#stOvs");
   if (!host) return;
   const SW = $("#stStage").clientWidth, SH = $("#stStage").clientHeight;
-  const ids = new Set(st.overlays.map((o) => o.id));
-  for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { el.querySelector("video")?.pause(); el.remove(); stUi.ovEls.delete(id); }
-  for (const o of st.overlays) {
+  const overlays = stVisibleOverlays(), ids = new Set(overlays.map((o) => o.id));
+  for (const [id, el] of stUi.ovEls) if (!ids.has(id) || !host.contains(el)) { stReleaseMedia(el.querySelector("video")); el.remove(); stUi.ovEls.delete(id); }
+  for (const o of overlays) {
     let el = stUi.ovEls.get(o.id);
     if (!el || el.dataset.src !== o.src) {
+      stReleaseMedia(el?.querySelector("video"));
       el?.remove();
-      const media = o.kind === "image" ? h("img", { src: convertFileSrc(o.src), draggable: false }) : h("video", { src: convertFileSrc(o.src), preload: "auto", playsinline: true });
+      const media = o.kind === "image" ? h("img", { src: convertFileSrc(o.src), draggable: false })
+        : h("video", { preload: "auto", playsinline: true, crossorigin: stSession?.audioMonitor?.node ? "anonymous" : null });
+      if (o.kind !== "image") {
+        if (media.crossOrigin) stPreviewAudioFallback(media, o.src);
+        if (o.webcamOf) for (const event of ["loadeddata", "seeked"])
+          media.addEventListener(event, () => { if (!stUi.playing) stRefreshFrame(); }, { signal: stSession?.controller.signal });
+        media.src = convertFileSrc(o.src);
+      }
       el = h("div", { class: "st-ov", "data-id": o.id }, media, h("div", { class: "st-ovborder" }), h("div", { class: "st-ovhandle" }));
       el.dataset.src = o.src;
-      el.addEventListener("pointerdown", (e) => stOvDrag(e, o.id));
+      el.addEventListener("pointerdown", (e) => { if (!el.classList.contains("st-camera-full")) stOvDrag(e, o.id); });
       host.append(el);
       stUi.ovEls.set(o.id, el);
     }
     const lt = t - o.at, on = lt >= 0 && lt < o.dur;
+    const full = mode === 2 && o === camera;
     el.classList.toggle("hidden", !on);
-    el.classList.toggle("sel", stUi.sel?.kind === "ov" && stUi.sel.id === o.id);
+    el.classList.toggle("st-camera-off", !!o.webcamOf && (mode === 1 || (mode === 2 && !full)));
+    el.classList.toggle("st-camera-full", full);
+    el.classList.toggle("sel", !full && stUi.sel?.kind === "ov" && stUi.sel.id === o.id);
     const v = el.querySelector("video");
-    if (!on) { if (v && !v.paused) v.pause(); continue; }
+    if (!on) { if (v && !v.paused) v.pause(); if (el.fxSlot) el.fxSlot.trail = null; continue; }
     let fade = 1;
     if (o.fadeIn > 0 && lt < o.fadeIn) fade = Math.min(fade, lt / o.fadeIn);
     if (o.fadeOut > 0 && o.dur - lt < o.fadeOut) fade = Math.min(fade, (o.dur - lt) / o.fadeOut);
-    const ox = kfAt(o, "x", lt), oy = kfAt(o, "y", lt), w = kfAt(o, "w", lt) * SW, hh = w * o.aspect, short = Math.min(w, hh);
-    const fx = stOvFxNow({ ...o, rot: kfAt(o, "rot", lt, o.rot || 0) }, lt, SH);
+    const aspect = full && v?.videoWidth ? v.videoHeight / v.videoWidth : o.aspect;
+    const ox = full ? 0.5 : kfAt(o, "x", lt), oy = full ? 0.5 : kfAt(o, "y", lt);
+    const w = full ? Math.max(SW, SH / aspect) : kfAt(o, "w", lt) * SW;
+    const hh = w * aspect, short = Math.min(w, hh);
+    const fx = stOvFxNow(o, lt, SH, w);
     Object.assign(el.style, { left: ox * SW - w / 2 + "px", top: oy * SH - hh / 2 + "px", width: w + "px", height: hh + "px", zIndex: o.layer,
-      opacity: clamp(kfAt(o, "opacity", lt) * fade * fx.op, 0, 1), borderRadius: o.radius * short + "px", transform: fx.transform, filter: fx.filter });
-    Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
+      opacity: full ? 1 : clamp(kfAt(o, "opacity", lt) * fade * fx.op, 0, 1), borderRadius: (full ? 0 : o.radius * short) + "px", transform: full ? `scale(${o.flipH ? -1 : 1}, ${o.flipV ? -1 : 1})` : fx.transform, filter: fx.filter });
+    Object.assign(el.querySelector(".st-ovborder").style, { borderRadius: o.radius * short + "px", border: !full && o.borderW > 0 ? `${o.borderW * short}px solid ${o.border}` : "none" });
     if (v) {
+      if (st.fxr.some((r) => !r.censor && !r.bypassed && r.targetOverlay === o.id && t >= r.at && t < r.at + r.dur)) {
+        stWebcamRegionFrame(el, v, o, t, w, hh);
+      } else if (el.fxSlot) {
+        const { box, elements } = el.fxSlot;
+        el.prepend(v);
+        v.removeAttribute("style");
+        box.remove();
+        for (const cv of [elements.Fxc, elements.Pix]) cv.width = cv.height = 0;
+        el.fxSlot = null;
+      }
       const want = o.from + lt, fwd = stUi.playing && stUi.rate > 0;
-      if (v.readyState >= 1 && Math.abs(v.currentTime - want) > (fwd ? 0.25 : 0.04)) v.currentTime = want;
+      // Keep picture-in-picture video aligned without repeatedly restarting an in-flight seek.
+      if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
       v.playbackRate = fwd ? clamp(stUi.rate, 0.0625, 16) : 1;
       v.muted = o.mute || stUi.rate !== 1;
-      v.volume = clamp((o.vol / 100) * fade * stBus("game") * (1 - gf), 0, 1);
+      stPreviewVolume(v, (stUi.audioCensorMask & 1) ? 0 : (o.vol / 100) * fade * stBusAt("game", t) * (1 - gf), 0);
       if (fwd && v.paused) v.play().catch(() => {});
       if (!fwd && !v.paused) v.pause();
     }
   }
 }
 // ---- image / picture-in-picture effects ----
-const ST_OVFX0 = { rot: 0, spin: 0, flipH: false, flipV: false, blur: 0, bright: 1, contrast: 1, sat: 1, glow: 0, glowColor: "#ffffff",
-  shadowOpacity: 0, shadowBlur: 16, shadowX: 8, shadowY: 8, shadowColor: "#000000", anim: "none", animDur: 0.4 };
+const ST_OVERLAY_PRESETS = {
+  monochrome: ["Monochrome", { sat: 0, contrast: 1.2 }],
+  softFocus: ["Soft focus", { blur: 5, bright: 1.08, contrast: 0.92 }],
+  neonEdge: ["Neon edge", { glow: 38, glowColor: "#4cc3ff" }],
+  cameraShake: ["Camera shake", { shake: 0.8 }],
+  popIn: ["Pop in", { anim: "pop", animDur: 0.4 }],
+};
+
+function stActiveOverlayPresets(overlay) {
+  if (Array.isArray(overlay.activePresets)) return overlay.activePresets;
+  // Older builds wrote preset values directly. An exact static match can be
+  // toggled off using defaults because the earlier values were never saved.
+  return Object.entries(ST_OVERLAY_PRESETS)
+    .filter(([, [, settings]]) => Object.entries(settings).every(([key, value]) => overlay[key] === value && !kfHas(overlay, key)))
+    .map(([id]) => id);
+}
+
+function stToggleOverlayPreset(overlay, id) {
+  const active = stActiveOverlayPresets(overlay);
+  if (!Array.isArray(overlay.activePresets)) {
+    for (const preset of active) {
+      for (const key of Object.keys(ST_OVERLAY_PRESETS[preset][1])) overlay[key] = ST_OVFX0[key];
+    }
+  }
+  overlay.activePresets = active.includes(id) ? active.filter((preset) => preset !== id) : [...active, id];
+}
+
+function stOverlayWithPresets(overlay) {
+  if (!Array.isArray(overlay.activePresets) || !overlay.activePresets.length) return overlay;
+  const effective = { ...overlay, kf: { ...overlay.kf } };
+  for (const id of overlay.activePresets) {
+    if (!Object.hasOwn(ST_OVERLAY_PRESETS, id)) continue;
+    const [, settings] = ST_OVERLAY_PRESETS[id];
+    Object.assign(effective, settings);
+    for (const key of Object.keys(settings)) delete effective.kf[key];
+  }
+  return effective;
+}
+
 // the CSS that matches what the export draws at time lt into the overlay
-function stOvFxNow(o, lt, SH) {
+function stOvFxNow(overlay, lt, SH, width) {
+  const o = stOverlayWithPresets(overlay);
   const e = { ...ST_OVFX0, ...o }, S = SH / 1080;
-  let rot = e.rot + e.spin * lt, scale = 1, dy = 0, op = 1;
+  for (const [key, [min, max]] of Object.entries(ST_OVERLAY_ANIMATED)) {
+    e[key] = clamp(kfAt(o, key, lt, e[key]), min, max);
+  }
+  let rot = kfAt(o, "rot", lt, e.rot) + e.spin * lt, scale = 1, dy = 0, op = 1;
   if (e.anim !== "none" && lt < e.animDur) {
     const k = clamp(lt / e.animDur, 0, 1), out3 = 1 - Math.pow(1 - k, 3);
     if (e.anim === "pop") { const c1 = 1.70158, c3 = c1 + 1; scale = 0.5 + 0.5 * (1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2)); op = k; }
     else if (e.anim === "slide") { dy = (1 - out3) * 0.15 * SH; op = k; }
     else { rot -= (1 - out3) * 180; scale = Math.max(0.01, out3); }
   }
-  const transform = `translateY(${dy}px) rotate(${rot}deg) scale(${(e.flipH ? -1 : 1) * scale}, ${(e.flipV ? -1 : 1) * scale})`;
+  const travel = e.shake * width * 0.035;
+  const dx = travel * (Math.sin(31 * lt) + 0.5 * Math.sin(53 * lt));
+  dy += travel * (Math.sin(27 * lt) + 0.5 * Math.sin(47 * lt));
+  const transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(${(e.flipH ? -1 : 1) * scale}, ${(e.flipV ? -1 : 1) * scale})`;
   const f = [];
   if (e.blur > 0) f.push(`blur(${(e.blur * S) / 2}px)`);
   if (e.bright !== 1) f.push(`brightness(${e.bright})`);
@@ -3420,7 +5599,24 @@ function stOvFxPanels(o) {
   const swatches = (key, cols) => h("div", { class: "st-row" }, ...cols.map((c) =>
     h("button", { class: "st-swatch" + (o[key] === c ? " on" : ""), style: `background:${c}`, onclick: () => { stPush(); o[key] = c; stChanged(true); } })),
     h("input", { type: "color", value: o[key], onchange: (e) => { stPush(); o[key] = e.target.value; stChanged(true); } }));
+  const active = stActiveOverlayPresets(o);
+  const percent = (v) => Math.round(v * 100) + "%";
   return [
+    panel(o.webcamOf ? "Webcam effects" : "Overlay effects",
+      h("div", { class: "st-looks" }, Object.entries(ST_OVERLAY_PRESETS).map(([id, [label]]) => {
+        const on = active.includes(id);
+        return h("button", { type: "button", class: on ? "on" : "", "aria-pressed": String(on), onclick: () => {
+          stPush();
+          stToggleOverlayPreset(o, id);
+          stChanged(true);
+        } }, label);
+      })),
+      stKfSlider("ov", o, "shake", "Shake", 0, 1, 0.01, percent),
+      o.kind !== "image" ? h("button", { class: "btn ghost small", onclick: () => stAddFxRegion(null, null, o) },
+        o.webcamOf ? "Add webcam FX block" : "Add overlay FX block") : null),
+    o.kind !== "image" ? panel(o.webcamOf ? "Webcam masks" : "Overlay masks",
+      h("div", { class: "st-row" }, Object.entries(ST_CENSOR_NAMES).map(([mode, label]) =>
+        h("button", { class: "btn ghost small", onclick: () => stAddCensor(mode, stUi.t, o) }, label)))) : null,
     panel("Rotate & flip",
       stKfSlider("ov", o, "rot", "Rotation", -180, 180, 1, (v) => Math.round(v) + "°"),
       h("div", { class: "st-row" },
@@ -3430,12 +5626,12 @@ function stOvFxPanels(o) {
         h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(o, { rot: 0, spin: 0, flipH: false, flipV: false }); stChanged(true); } }, "Reset")),
       stSlider("Spin", -360, 360, 5, () => o.spin, (v) => (o.spin = v), (v) => (v ? Math.round(v) + "°/s" : "off"))),
     panel("Adjust",
-      stSlider("Brightness", 0, 2, 0.01, () => o.bright, (v) => (o.bright = v), (v) => Math.round(v * 100) + "%"),
-      stSlider("Contrast", 0, 2, 0.01, () => o.contrast, (v) => (o.contrast = v), (v) => Math.round(v * 100) + "%"),
-      stSlider("Saturation", 0, 2, 0.01, () => o.sat, (v) => (o.sat = v), (v) => (v === 0 ? "black & white" : Math.round(v * 100) + "%")),
-      stSlider("Blur", 0, 60, 0.5, () => o.blur, (v) => (o.blur = v), (v) => (v ? v + " px" : "off"))),
+      stKfSlider("ov", o, "bright", "Brightness", 0, 2, 0.01, percent),
+      stKfSlider("ov", o, "contrast", "Contrast", 0, 2, 0.01, percent),
+      stKfSlider("ov", o, "sat", "Saturation", 0, 2, 0.01, (v) => (v === 0 ? "black & white" : percent(v))),
+      stKfSlider("ov", o, "blur", "Blur", 0, 60, 0.5, (v) => (v ? v + " px" : "off"))),
     panel("Glow",
-      stSlider("Size", 0, 100, 1, () => o.glow, (v) => (o.glow = v), (v) => (v ? v + " px" : "off")),
+      stKfSlider("ov", o, "glow", "Size", 0, 100, 1, (v) => (v ? v + " px" : "off")),
       swatches("glowColor", ["#ffffff", "#fcc800", "#e0234e", "#4cc3ff", "#3ddc84", "#b06cff"])),
     panel("Drop shadow",
       stSlider("Strength", 0, 1, 0.01, () => o.shadowOpacity, (v) => (o.shadowOpacity = v), (v) => (v ? Math.round(v * 100) + "%" : "off")),
@@ -3476,31 +5672,131 @@ function stOvDrag(e, id) {
     }
     stPlace(stUi.t);
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }
 
 // ---------------- waveforms ----------------
 function stPeaks(src) {
-  const hit = stUi.peaks.get(src);
-  if (hit) return hit.data || null;
-  const job = { data: null, tries: 0 };
-  stUi.peaks.set(src, job);
+  return stAudioAnalysis(stUi.peaks, "peaks", src, 60, 1200, (j) => ({
+    rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))),
+  }), () => {
+    stUi.micDuck = null;
+    clearTimeout(stUi.waveT);
+    stUi.waveT = setTimeout(stDrawTimeline, 150);
+  }, true);
+}
+
+function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw, redrawOnFailure = false, fileOnly = false) {
+  const session = stSession;
+  if (!session) return null;
+  const hit = cache.get(src);
+  if (hit) return hit.data;
+  const job = { data: null, done: false };
+  cache.set(src, job);
+  const { signal } = session.controller;
+  let tries = 0, timer = 0;
+  const cancel = () => clearTimeout(timer);
   const ask = async () => {
+    await stAnalysisStopped;
+    if (signal.aborted) return;
     try {
-      const r = await rec("peaks\t" + src);
-      if (r.ok && r.file) {
-        const j = await (await fetch(convertFileSrc(r.file))).json();
-        job.data = { rate: j.rate, streams: (j.streams || []).map((b) => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0))) };
-        clearTimeout(stUi.waveT);
-        stUi.waveT = setTimeout(stDrawTimeline, 150);
+      session.requestedAnalysis = true;
+      const request = rec(kind + "\t" + src);
+      session.analysisRequests.add(request);
+      let reply;
+      try { reply = await request; }
+      finally { session.analysisRequests.delete(request); }
+      if (signal.aborted) return;
+      if (reply.ok && reply.file) {
+        const data = fileOnly ? reply.file : await (await fetch(convertFileSrc(reply.file), { signal })).json();
+        if (signal.aborted) return;
+        job.data = decode(data);
+      } else if (reply.pending && tries++ < retries) {
+        timer = setTimeout(ask, delay);
         return;
       }
-      if (r.pending && job.tries++ < 60) setTimeout(ask, 1200);
-    } catch { if (job.tries++ < 5) setTimeout(ask, 3000); }
+    } catch {
+      if (!signal.aborted && tries++ < 5) {
+        timer = setTimeout(ask, 3000);
+        return;
+      }
+    }
+    job.done = true;
+    if (!signal.aborted && (job.data || redrawOnFailure)) redraw();
+    signal.removeEventListener("abort", cancel);
   };
+  signal.addEventListener("abort", cancel, { once: true });
   ask();
   return null;
+}
+// Generate one timeline gain curve from the separate mic's cached peaks. Preview
+// and export interpolate the same samples, including when starting at a range.
+function stMicDuckCurve() {
+  if (!st.duck || st.duckSource !== "mic" || st.duckLevel >= 100 ||
+      !st.music.some((m) => m.track !== "sfx") || !stBus("mic") || !stBus("music")) return null;
+  const cached = stUi.micDuck;
+  if (cached?.project === st && cached.revision === stUi.revision) return cached.curve;
+  const layout = stTimes(), mic = stBus("mic");
+  const tracks = [];
+  let pending = false, failed = false;
+  st.clips.forEach((clip, i) => {
+    if (clip.mute || !clip.vol || clip.freeze > 0) return;
+    const data = stPeaks(clip.src);
+    if (!data) {
+      if (stUi.peaks.get(clip.src)?.done) failed = true;
+      else pending = true;
+      return;
+    }
+    if (data.streams[1]?.length && data.rate > 0) tracks.push({ clip, i, data, map: cMap(clip) });
+  });
+  const curve = { pending, failed };
+  stUi.micDuck = { project: st, revision: stUi.revision, curve };
+  if (!tracks.length) return curve;
+
+  // Bound work and payload for very long projects.
+  const step = Math.max(0.02, layout.total / 90000);
+  const levels = new Uint8Array(Math.ceil(layout.total / step) + 1);
+  const threshold = 10 ** (st.duckThreshold / 20);
+  for (const { clip, i, data, map } of tracks) {
+    const peaks = data.streams[1], start = layout.start[i], dur = layout.dur[i];
+    const first = Math.ceil(start / step), end = Math.min(levels.length, Math.ceil((start + dur) / step));
+    for (let k = first; k < end; k++) {
+      const local = k * step - start, source = map.src(local);
+      if (clip.slowAudio === "mute" && Math.abs(map.v(source) - 1) > 0.02) continue;
+      const index = clamp(Math.floor(stClipFrameTime(clip, source) * data.rate + 1e-7), 0, peaks.length - 1);
+      const peak = (peaks[index] / 255) ** 2 * stClipGain(layout, i, local) * mic * stAutomationAt(st.mix.mic.points, k * step);
+      if (peak >= threshold) levels[k] = 1;
+    }
+  }
+
+  for (const r of st.fxr) {
+    if (!r.audioCensor || r.bypassed || !["mic", "all"].includes(r.audioCensor.bus)) continue;
+    levels.fill(0, Math.ceil(r.at / step), Math.ceil((r.at + r.dur) / step));
+  }
+  const floor = st.duckLevel / 100;
+  const down = step * 1000 * (1 - floor) / st.duckAttack;
+  const up = step * 1000 * (1 - floor) / st.duckRelease;
+  let gain = 1, holdUntil = -1;
+  for (let k = 0; k < levels.length; k++) {
+    if (levels[k]) holdUntil = k * step + 0.12;
+    levels[k] = Math.round(gain * 255);
+    gain = k * step <= holdUntil ? Math.max(floor, gain - down) : Math.min(1, gain + up);
+  }
+  curve.gains = levels;
+  curve.step = step;
+  return curve;
+}
+function stMicDuckGain(curve, t) {
+  if (!curve?.gains) return 1;
+  const f = clamp(t / curve.step, 0, curve.gains.length - 1);
+  const i = Math.floor(f);
+  const a = curve.gains[i], b = curve.gains[Math.min(i + 1, curve.gains.length - 1)];
+  return (a + (b - a) * (f - i)) / 255;
+}
+function stMicDuckExport() {
+  const curve = stMicDuckCurve();
+  return curve?.gains ? { micDuckStep: curve.step, micDuckGains: Array.from(curve.gains) } : {};
 }
 // loudness of the game + mic tracks around time t (0..1), from the waveform
 function stGameLevel(t) {
@@ -3553,11 +5849,8 @@ const ST_LOOKS = [
   ["noir", "Noir", { sat: 0, contrast: 1.35, sh: -0.2 }],
   ["night", "Night", { temp: -0.6, exposure: -0.35, sat: 0.7, splitSh: "#102050", splitHi: "#9fb8ff", splitAmt: 0.5 }],
 ];
-const ST_GRADE0 = { exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
-const ST_FXKEYS = ["blur", "sharpen", "glow", "vignette", "shake", "chroma", "grain", "letterbox", "pixelate", "posterize", "motionBlur", "zoomBlur", "glitch", "vhs", "colorPop"];
-const ST_FX0 = { blur: 0, sharpen: 0, vignette: 0, shake: 0, glow: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0,
-  motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, mirror: "none", flash: false, punch: false };
 function stClipDefaults(c) {
+  c.opacity ??= 1;
   // fill in missing settings IN PLACE: the inspector holds references to these objects
   c.color ??= {};
   for (const [k, v] of Object.entries(ST_GRADE0)) if (c.color[k] === undefined) c.color[k] = v;
@@ -3634,15 +5927,16 @@ function stFilterFor(k, c) {
   return `url(#stF${k})`;
 }
 // shake / punch-in / kill flash for a clip at output time t and source time src (same formulas as the export)
-function stMotion(c, t, src) {
+function stMotion(c, t, src, overlay = false) {
   const fx = c.fx || ST_FX0;
-  let z = 1, ox = 0, oy = 0, flash = 0;
+  let z = 1, ox = 0, oy = 0, flash = fx.lightFlash || 0;
   if (fx.shake > 0) {
     const A = fx.shake * 0.025;
     ox = A * (Math.sin(t * 13.1) + 0.5 * Math.sin(t * 29.7 + 1.3) + 0.25 * Math.sin(t * 51.3 + 2.1)) / 1.75;
     oy = A * (Math.sin(t * 11.3 + 0.7) + 0.5 * Math.sin(t * 23.9 + 2.4) + 0.25 * Math.sin(t * 47.1)) / 1.75;
     z *= 1 + 2.2 * A;
   }
+  if (overlay) return { z, ox, oy, flash };
   for (const k of stKills(c)) {
     const dk = src - k;
     if (dk < 0 || dk > 0.4) continue;
@@ -3713,14 +6007,14 @@ function stColorPanel(c) {
 // effects come in four groups so the list stays short
 const ST_FX_GROUPS = {
   Look: [["Blur", "blur"], ["Sharpen", "sharpen"], ["Glow", "glow"], ["Vignette", "vignette"], ["Color pop", "colorPop"]],
-  Motion: [["Shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
+  Motion: [["Camera shake", "shake"], ["Ghost trail", "motionBlur"], ["Zoom blur", "zoomBlur"]],
   Stylize: [["RGB split", "chroma"], ["Glitch", "glitch"], ["Pixelate", "pixelate"], ["Posterize", "posterize"]],
   Retro: [["Film grain", "grain"], ["VHS / CRT", "vhs"], ["Cinema bars", "letterbox"]],
 };
 // the clip inspector is split into tabs; each panel belongs to one
 const ST_CLIP_TABS = [["clip", "Clip"], ["speed", "Speed"], ["color", "Color"], ["fx", "Effects"]];
 const ST_TAB_EXTRA = { "st-fxhint": "fx", "st-fxfoot": "fx" };
-const ST_TAB_OF = { Speed: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Zoom & position": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
+const ST_TAB_OF = { Speed: "speed", Smoothness: "speed", "Speed for a section": "speed", Fades: "clip", Audio: "clip", "Instant replay": "clip", "Zoom & position": "clip", "Vertical reframe": "clip", Color: "color", Look: "fx", Motion: "fx", Stylize: "fx", Retro: "fx", "Kill effects": "fx" };
 function stClipTabs(box) {
   stUi.clipTab ??= "clip";
   const panels = [...box.children];
@@ -3859,8 +6153,8 @@ document.addEventListener("pointerdown", (e) => {
     kfPut(ti, "y", lt0, clamp(p0.ty + (ev.clientY - p0.y) / stage.height, 0, 1));
     stPaint();
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }, true);
 
 // ---------------- AI subtitles ----------------
@@ -3922,6 +6216,7 @@ async function stEnsureModel(status) {
   }
 }
 async function stGenerateSubs(source) {
+  if (st.trackLocks?.sub) return toast("The Subtitles track is locked. Unlock it before generating subtitles.");
   if (!st.clips.length) return toast("Add clips first");
   if (st.subs.length && !(await askConfirm("Replace the subtitles you already have?"))) return;
   const status = (msg) => { const el = $("#stSubStatus"); if (el) el.textContent = msg; };
@@ -3966,13 +6261,83 @@ async function stGenerateSubs(source) {
   stChanged(true);
   status(all.length ? `✓ ${all.length} words. Click a subtitle on the CC track to fix a word.` : "No speech found. Try 'All sound', or another language in Settings.");
 }
+const ST_SRT_LIMIT = 8 * 1024 * 1024;
+function stCueText(cue) {
+  return cue.words.map((word) => word.w).join(" ").trim();
+}
+function stParseSrt(text) {
+  const timestamp = (value) => {
+    const m = /^(\d{2,6}):([0-5]\d):([0-5]\d)[,.](\d{3})$/.exec(value);
+    return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000 : NaN;
+  };
+  const cues = [];
+  let skipped = 0;
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+  for (const block of normalized ? normalized.split(/\n[ \t]*\n+/) : []) {
+    const lines = block.split("\n");
+    if (/^\s*\d+\s*$/.test(lines[0])) lines.shift();
+    const times = /^\s*(\S+)\s*-->\s*(\S+)(?:\s+.*)?$/.exec(lines.shift() || "");
+    const start = times ? timestamp(times[1]) : NaN, end = times ? timestamp(times[2]) : NaN;
+    const content = lines.join("\n").replace(/<\/?(?:b|i|u|s|font)\b[^>]*>/gi, "").trim();
+    if (!(end > start) || !content) { skipped++; continue; }
+    cues.push({ start, end, text: content });
+  }
+  return { cues: cues.sort((a, b) => a.start - b.start || a.end - b.end), skipped };
+}
+function stFormatSrt(cues, range, total) {
+  const start = range?.start ?? 0, end = Math.min(range?.end ?? total, total);
+  const stamp = (ms) => [
+    Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60,
+  ].map((part) => String(part).padStart(2, "0")).join(":") + "," + String(ms % 1000).padStart(3, "0");
+  const blocks = [];
+  for (const cue of [...cues].sort((a, b) => a.at - b.at)) {
+    const a = Math.round((Math.max(cue.at, start) - start) * 1000);
+    const b = Math.round((Math.min(cue.at + cue.dur, end) - start) * 1000);
+    const text = stCueText(cue).replace(/\r\n?/g, "\n").replace(/\n[ \t]*\n+/g, "\n");
+    if (b > a && text) blocks.push(`${blocks.length + 1}\n${stamp(a)} --> ${stamp(b)}\n${text}\n`);
+  }
+  return blocks.join("\n");
+}
+async function stImportSrt(file) {
+  if (!file || !st?.clips.length || st.trackLocks?.sub) return toast("Add a clip and unlock the Subtitles track first.");
+  if (file.size > ST_SRT_LIMIT) return toast("Choose an SRT file under 8 MB.");
+  const project = st, session = stSession;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
+      : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+    const { cues, skipped } = stParseSrt(new TextDecoder(encoding, { fatal: true }).decode(bytes));
+    if (st !== project || stSession !== session) return;
+    const total = stTotal();
+    const usable = cues.filter((cue) => cue.start < total);
+    if (!usable.length) return toast("No valid SRT captions fit this timeline.");
+    if (st.subs.length && !(await askConfirm("Replace the current subtitles? You can undo the import."))) return;
+    if (st !== project || stSession !== session || st.trackLocks?.sub || stTotal() !== total) return;
+    stPush();
+    st.subWords = [];
+    st.subs = usable.map(({ start, end, text }) => ({
+      id: uid(), at: start, dur: Math.min(total, end) - start,
+      plain: true, words: [{ w: text, a: 0, b: 1 }],
+    }));
+    stUi.sel = { kind: "sub", id: st.subs[0].id };
+    stUi.multi = [];
+    stChanged(true);
+    const omitted = skipped + cues.length - usable.length;
+    toast(`Imported ${usable.length} captions${omitted ? ` · ${omitted} skipped` : ""}.`);
+  } catch {
+    toast("Couldn't read the SRT file. Save it as UTF-8 and try again.");
+  }
+}
 function stSubPanel() {
+  const fileIn = h("input", { type: "file", accept: ".srt", hidden: true,
+    onchange: (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) stImportSrt(file); } });
   return h("div", { class: "st-subgen" },
     h("b", {}, "🗨 Auto subtitles"),
     h("p", { class: "muted small" }, "Writes what's said in your clips, timed word by word. Runs offline on your PC."),
     h("div", { class: "st-row" },
       h("button", { class: "btn small", onclick: () => stGenerateSubs("mic") }, "From my mic"),
-      h("button", { class: "btn ghost small", onclick: () => stGenerateSubs("all") }, "From all sound")),
+      h("button", { class: "btn ghost small", onclick: () => stGenerateSubs("all") }, "From all sound"),
+      h("button", { class: "btn ghost small", disabled: !st.clips.length || !!st.trackLocks?.sub, onclick: () => fileIn.click() }, "Import SRT"), fileIn),
     h("div", { class: "muted small", id: "stSubStatus" }),
     h("button", { class: "linkbtn small", onclick: () => go("app") }, "Model & language settings →"));
 }
@@ -4016,16 +6381,16 @@ function stSubEl(t, SH) {
   // pop: the spoken word grows quickly with a little overshoot, then stays a bit bigger (same curve as the export)
   const popAt = (t0) => { if (!ss.pop) return 1; const p = clamp((t - t0) / 0.16, 0, 1); return 1 + ss.pop * (0.6 * (1 - Math.pow(1 - p, 3)) + 0.5 * Math.sin(p * Math.PI)); };
   const wStart = (i) => (i <= 0 ? sb.at : sb.at + sb.words[i].a * sb.dur);
-  const kind = ss.mode === "word" ? "none" : ss.hlKind || "color";
+  const kind = sb.plain || ss.mode === "word" ? "none" : ss.hlKind || "color";
   const spans = sb.words.flatMap((w, i) => {
     const on = i === cur;
     let css = "";
     if (on && kind === "color") css += `color:${ss.hl};`;
     if (on && kind === "box") css += `background:${ss.hlBox};color:${ss.hlText};-webkit-text-stroke:0;text-shadow:none;padding:0 .18em;margin:0 -.18em;border-radius:.12em;`;
-    if (on && ss.pop) css += `font-size:${popAt(wStart(i))}em;line-height:0;`;  // grows and pushes its neighbours aside, like the export
+    if (!sb.plain && on && ss.pop) css += `font-size:${popAt(wStart(i))}em;line-height:0;`;  // grows and pushes its neighbours aside, like the export
     return [i ? " " : "", h("span", { class: on ? "on" : "", style: css }, subText(w.w))];
   });
-  return h("div", { class: `st-sub st-title ${ss.style}${sel ? " sel" : ""}`, style: `left:${ss.x * 100}%;top:${ss.y * 100}%;font-size:${px}px;color:${ss.color};font-family:'${ss.font}';font-weight:${ss.bold ? 900 : 400};--o:${Math.max(1, px / 14)}px;--oc:#000` },
+  return h("div", { class: `st-sub st-title ${ss.style}${sb.plain ? " st-sub-plain" : ""}${sel ? " sel" : ""}`, style: `left:${ss.x * 100}%;top:${ss.y * 100}%;font-size:${px}px;color:${ss.color};font-family:'${ss.font}';font-weight:${ss.bold ? 900 : 400};--o:${Math.max(1, px / 14)}px;--oc:#000` },
     h("span", {}, ...spans));
 }
 // export: one title per word-slice so the spoken word lights up
@@ -4042,7 +6407,7 @@ function stSubsToTitles(total) {
       const base = { start, end: Math.min(total, end), pos: "custom", x: ss.x, y: ss.y, size: ss.size, color: ss.color, style: ss.style, font: ss.font, bold: ss.bold,
         outline: "#000000", outlineW: 1, boxColor: "#000000", boxAlpha: 0.6, animIn: "none", animOut: "none" };
       if (end > start + 0.01)
-        out.push(ss.mode === "word" ? { ...base, text: ws[i], ...(ss.pop ? { hlStart: 0, hlLen: ws[i].length, hlColor: ss.color, hlPop: ss.pop } : {}) }
+        out.push(sb.plain ? { ...base, text: full } : ss.mode === "word" ? { ...base, text: ws[i], ...(ss.pop ? { hlStart: 0, hlLen: ws[i].length, hlColor: ss.color, hlPop: ss.pop } : {}) }
           : (ss.hlKind || "color") === "none" && !ss.pop ? { ...base, text: full }
           : { ...base, text: full, hlStart: off, hlLen: ws[i].length, hlPop: ss.pop || 0,
               hlColor: ss.hlKind === "box" ? ss.hlText : ss.hlKind === "none" ? ss.color : ss.hl, ...(ss.hlKind === "box" ? { hlBox: ss.hlBox } : {}) });
@@ -4065,8 +6430,8 @@ document.addEventListener("pointerdown", (e) => {
     if (Math.abs(ss.x - 0.5) < 0.012) ss.x = 0.5;
     stPaint();
   };
-  window.addEventListener("pointermove", mv);
-  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true });
+  window.addEventListener("pointermove", mv, { signal: stSession?.controller.signal });
+  window.addEventListener("pointerup", () => { window.removeEventListener("pointermove", mv); stChanged(true); }, { once: true, signal: stSession?.controller.signal });
 }, true);
 
 // ---------------- beat sync ----------------
@@ -4265,24 +6630,80 @@ function stAutoEditDialog() {
 }
 
 // ---------------- effect regions (A -> B) ----------------
-const ST_FXR0 = { rampIn: 0.2, rampOut: 0.2, blur: 0, sharpen: 0, glow: 0, vignette: 0, shake: 0, chroma: 0, grain: 0, letterbox: 0, pixelate: 0, posterize: 0, motionBlur: 0, zoomBlur: 0, glitch: 0, vhs: 0, colorPop: 0, popHue: 0, zoom: 1, panX: 0, panY: 0,
-  exposure: 0, temp: 0, tint: 0, hi: 0, sh: 0, vib: 0, contrast: 1, sat: 1, splitSh: "#808080", splitHi: "#808080", splitAmt: 0, look: "none" };
 const ST_FXR_PRESETS = [
-  ["Hit shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }],
-  ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }],
-  ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }],
-  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }],
-  ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }],
-  ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }],
-  ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }],
-  ["Flashbang", { exposure: 2, glow: 0.6, rampIn: 0.05, rampOut: 1.2 }],
-  ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }],
-  ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }],
-  ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }],
-  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }],
-  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }],
-  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }],
+  ["Chromatic recoil", { kf: { chroma: [[0, 0], [0.13, 0.85], [0.45, 0]], shake: [[0, 0.6], [0.4, 0]], zoom: [[0, 1.12], [0.6, 1]] } }, "Animated"],
+  ["Neon surges", { kf: { glow: [[0, 0], [0.22, 0.8], [0.45, 0.18], [0.65, 0.65], [1, 0]], colorPop: [[0, 0], [0.45, 0.95], [1, 0]] }, popHue: 300 }, "Animated"],
+  ["Tape recovery", { kf: { glitch: [[0, 0.9], [0.28, 0.2], [0.5, 0]], vhs: [[0, 1], [0.45, 0.65], [1, 0]], pixelate: [[0, 0.6], [0.33, 0]] } }, "Animated"],
+  ["Lens snap", { kf: { blur: [[0, 0.65], [0.3, 0]], sharpen: [[0, 0], [0.35, 0.65], [1, 0]], zoomBlur: [[0, 0.5], [0.3, 0]] } }, "Animated"],
+  ["Impact punch", { kf: { zoom: [[0, 1], [0.12, 1.28], [0.65, 1]], lightFlash: [[0, 0], [0.12, 0.54], [0.4, 0]] } }, "Animated"],
+  ["Rack focus", { blur: 0.65, glow: 0.3, kf: { strength: [[0, 1], [0.48, 0], [1, 0]] } }, "Animated"],
+  ["Crash zoom", { zoomBlur: 0.55, kf: { zoom: [[0, 1], [0.42, 1.52], [0.72, 1.52], [1, 1]], strength: [[0, 0.25], [0.42, 1], [1, 0]] } }, "Animated"],
+  ["Side sweep", { zoomBlur: 0.3, kf: { zoom: [[0, 1.3], [0.8, 1.3], [1, 1]], panX: [[0, -1], [0.8, 1]] } }, "Animated"],
+  ["Signal dropout", { glitch: 0.7, pixelate: 0.35, chroma: 0.45, kf: { strength: [[0, 0], [0.18, 1], [0.34, 0], [0.52, 0.8], [0.78, 0]] } }, "Animated"],
+  ["Afterimage", { motionBlur: 0.7, glow: 0.3, kf: { strength: [[0, 0], [0.24, 0.95], [1, 0]] } }, "Animated"],
+  ["Light sweep", { glow: 0.45, temp: 0.35, kf: { strength: [[0, 0], [0.4, 1], [1, 0]], lightFlash: [[0, 0], [0.4, 0.45], [0.75, 0]] } }, "Animated"],
+  ["Neon noir", { sat: 0.86, contrast: 1.23, splitAmt: 0.72, splitSh: "#443390", splitHi: "#ff65a7", glow: 0.43, vignette: 0.48 }, "Color & Light"],
+  ["Cold steel", { temp: -0.5, sat: 0.68, contrast: 1.25, sharpen: 0.28, vignette: 0.25 }, "Color & Light"],
+  ["Arcade bloom", { sat: 1.36, contrast: 1.1, glow: 0.52, posterize: 0.45, chroma: 0.22 }, "Distortion"],
+  ["Camera shake", { shake: 0.7, chroma: 0.4, rampIn: 0.05, rampOut: 0.3 }, "Motion"],
+  ["Glitch hit", { glitch: 0.8, chroma: 0.3, rampIn: 0.02, rampOut: 0.2 }, "Distortion"],
+  ["Rush", { zoomBlur: 0.7, zoom: 1.15, rampIn: 0.15, rampOut: 0.3 }, "Motion"],
+  ["Smooth trail", { motionBlur: 0.7, glow: 0.4, rampIn: 0.3, rampOut: 0.3 }, "Motion"],
+  ["Retro tape", { vhs: 0.8, sat: 0.85, rampIn: 0.1, rampOut: 0.1 }, "Distortion"],
+  ["Red only", { colorPop: 1, popHue: 0, rampIn: 0.2, rampOut: 0.2 }, "Color & Light"],
+  ["Zoom in", { zoom: 1.35, rampIn: 0.4, rampOut: 0.4 }, "Motion"],
+  ["Flashbang", { exposure: 2, glow: 0.6, rampIn: 0.05, rampOut: 1.2 }, "Color & Light"],
+  ["B&W moment", { sat: 0, contrast: 1.25, vignette: 0.5 }, "Color & Light"],
+  ["Dreamy", { blur: 0.25, glow: 0.7, vignette: 0.4, sat: 1.2 }, "Color & Light"],
+  ["Intense", { contrast: 1.3, sat: 1.4, vignette: 0.6, sharpen: 0.4, chroma: 0.3 }, "Color & Light"],
+  ["Cinematic bars", { letterbox: 0.8, contrast: 1.1, grain: 0.3, rampIn: 0.4, rampOut: 0.4 }, "Color & Light"],
+  ["Old film", { grain: 0.7, sat: 0.3, vignette: 0.6, contrast: 1.15, temp: 0.3 }, "Color & Light"],
+  ["Whip zoom", { zoom: 1.45, panX: 0.65, zoomBlur: 0.42, rampIn: 0.12, rampOut: 0.45 }, "Motion"],
+  ["Handheld drift", { shake: 0.25, zoom: 1.08, rampIn: 0.5, rampOut: 0.5 }, "Motion"],
+  ["Signal tear", { glitch: 0.65, vhs: 0.45, chroma: 0.45, rampIn: 0.04, rampOut: 0.2 }, "Distortion"],
+  ["Soft focus", { blur: 0.38, glow: 0.48, rampIn: 0.3, rampOut: 0.45 }, "Color & Light"],
+  ["Impact flash", { lightFlash: 0.7, rampIn: 0.02, rampOut: 0.35 }, "Color & Light"],
+  ["Teal shadows", { splitAmt: 0.55, splitSh: "#167e92", splitHi: "#f4b179", contrast: 1.12, vignette: 0.28 }, "Color & Light"],
+  ["Suspense creep", {
+    vignette: 0.55, sat: 0.77,
+    kf: { zoom: [[0, 1], [0.8, 1.18], [1, 1]], strength: [[0, 0], [0.25, 1], [0.85, 1], [1, 0]] },
+  }, "Animated"],
+  ["Double take", {
+    kf: { zoom: [[0, 1], [0.16, 1.19], [0.35, 1], [0.53, 1.27], [0.86, 1]],
+      zoomBlur: [[0, 0], [0.09, 0.3], [0.2, 0], [0.47, 0.5], [0.62, 0]] },
+  }, "Animated"],
+  ["Pixel dissolve", {
+    kf: { pixelate: [[0, 0], [0.35, 0.22], [0.65, 0.9], [1, 0]],
+      posterize: [[0, 0], [0.65, 0.78], [1, 0]], chroma: [[0, 0], [0.66, 0.28], [1, 0]] },
+  }, "Animated"],
+  ["Vertigo", { zoom: 1.28, zoomBlur: 0.32, panY: -0.35, vignette: 0.42, rampIn: 0.55, rampOut: 0.4 }, "Motion"],
+  ["8-bit palette", { pixelate: 0.36, posterize: 0.83, sat: 1.25, contrast: 1.15, rampIn: 0.16, rampOut: 0.16 }, "Distortion"],
+  ["Golden hour", { temp: 0.42, hi: -0.18, sh: 0.12, glow: 0.23, splitAmt: 0.32, splitSh: "#7f5471", splitHi: "#ffd087" }, "Color & Light"],
+  ["Bleach bypass", { sat: 0.38, contrast: 1.34, hi: 0.12, sh: -0.22, grain: 0.26 }, "Color & Light"],
+  ["Moonlit", { temp: -0.42, exposure: -0.25, sat: 0.67, splitAmt: 0.48, splitSh: "#304d88", splitHi: "#b6daf2", vignette: 0.36 }, "Color & Light"],
+  ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }, "Utility"],
 ];
+
+const ST_MY_FX_KEY = "ezgg.studio.fxPresets";
+function stReadFxPresets() {
+  try {
+    const presets = JSON.parse(localStorage.getItem(ST_MY_FX_KEY) || "[]");
+    if (!Array.isArray(presets)) return [];
+    return presets.filter((entry) => Array.isArray(entry) && typeof entry[0] === "string"
+      && entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1]));
+  } catch { return []; }
+}
+function stFxPresets() {
+  return [...ST_FXR_PRESETS, ...stReadFxPresets().map(([name, settings]) => [name, settings, "My presets"])];
+}
+function stUpdateFxPreset(name, region) {
+  const presets = stReadFxPresets().filter(([saved]) => saved !== name);
+  if (region) presets.push([name, Object.fromEntries(Object.keys(ST_FXR0).map((key) => [key, region[key] ?? ST_FXR0[key]]))]);
+  try { localStorage.setItem(ST_MY_FX_KEY, JSON.stringify(presets)); }
+  catch { return toast("Studio couldn't save your presets on this device."); }
+  stRenderBin();
+  stRenderInspector();
+}
 function stSetFlag(which) {
   // a selected effect region: A / B move its start / end to the playhead
   const sel = stUi.sel?.kind === "fxr" ? stSelItem() : null;
@@ -4302,23 +6723,48 @@ function stSetFlag(which) {
 // fromClip: the clip whose panel the button was pressed in. Its zoom / colour / effects move into the region
 // (that's what "only for part of the video" means), and the rest of the clip goes back to normal.
 // an FX block from a preset, dropped at time t (2 s long, or until the end of the video)
-function stDropPreset(name, t, layer) {
+// Built-in animated presets use normalized times so their motion fits any block.
+function stFxPresetSettings(settings, category, duration) {
+  const copy = structuredClone(settings || {});
+  if (category === "Animated") {
+    copy.rampIn = copy.rampOut = 0;
+    for (const keys of Object.values(copy.kf)) for (const key of keys) key[0] *= duration;
+  }
+  return copy;
+}
+function stDropPreset(name, t, layer, category, target = "") {
   if (!st.clips.length) return toast("Add a clip first");
-  const v = name ? ST_FXR_PRESETS.find(([l]) => l === name)?.[1] : null;
-  const total = stTotal(), a = clamp(t, 0, Math.max(0, total - 0.3)), b = Math.min(total, a + 2);
+  const preset = name ? stFxPresets().find(([l, , group]) => l === name && (!category || group === category)) : null;
+  if (name && !preset) return toast("That preset is no longer available.");
+  const overlay = target ? st.overlays.find((o) => o.id === target && o.kind !== "image") : null;
+  if (target && !overlay) return toast("Choose an available video overlay.");
+  const start = overlay?.at ?? 0, end = Math.min(stTotal(), overlay ? overlay.at + overlay.dur : Infinity);
+  if (end - start <= 0.02) return toast("The effect target has no visible time.");
+  const a = clamp(t, start, Math.max(start, end - 0.3)), b = Math.min(end, a + 2);
   const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const targetLayer = layer || (!busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : 2);
+  if (st.trackLocks?.["fxr:" + targetLayer]) return toast("That Effects track is locked. Unlock it before adding effects.");
   stPush();
-  const r = { id: uid(), at: a, dur: b - a, layer: layer || (!busy(1) ? 1 : !busy(2) ? 2 : 1), ...ST_FXR0, ...(v || {}) };
+  const r = { id: uid(), at: a, dur: b - a, layer: targetLayer, ...ST_FXR0, ...stFxPresetSettings(preset?.[1], preset?.[2], b - a), ...(target ? { targetOverlay: target } : {}) };
   st.fxr.push(r);
   stUi.sel = { kind: "fxr", id: r.id };
   stChanged(true);
 }
-function stAddFxRegion(preset, fromClip) {
+function stAddFxRegion(preset, fromClip, overlay) {
   let a = stUi.markA, b = stUi.markB;
   if (a == null || b == null || b - a < 0.1) {
-    if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
+    if (overlay) { a = clamp(stUi.t, overlay.at, Math.max(overlay.at, overlay.at + overlay.dur - 0.1)); b = Math.min(a + 3, overlay.at + overlay.dur); }
+    else if (!fromClip) { a = stUi.t; b = Math.min(stUi.t + 3, Math.max(stUi.t + 1, stTotal())); }
     else return toast("Set A and B first: move the playhead to the start and press ⚑ Set A (or I), then to the end and press ⚑ Set B (or O).", 5000);
   }
+  if (overlay) {
+    a = Math.max(a, overlay.at);
+    b = Math.min(b, overlay.at + overlay.dur);
+    if (b - a <= 0.02) return toast("Place the FX block within the overlay on the timeline.");
+  }
+  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
+  const layer = !busy(1) && !st.trackLocks?.["fxr:1"] ? 1 : !busy(2) && !st.trackLocks?.["fxr:2"] ? 2 : !st.trackLocks?.["fxr:1"] ? 1 : !st.trackLocks?.["fxr:2"] ? 2 : 0;
+  if (!layer) return toast("Both Effects tracks are locked. Unlock one before adding an effect region.");
   stPush();
   const moved = {};
   if (fromClip) {
@@ -4331,10 +6777,7 @@ function stAddFxRegion(preset, fromClip) {
     if (fx.colorPop) fx.popHue = f.popHue;
     Object.assign(moved, fx);
   }
-  // FX 1 unless something's already there at that time, then FX 2
-  const busy = (n) => st.fxr.some((x) => (x.layer || 1) === n && x.at < b && x.at + x.dur > a);
-  const layer = !busy(1) ? 1 : !busy(2) ? 2 : 1;
-  const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved };
+  const r = { id: uid(), at: a, dur: b - a, layer, ...ST_FXR0, ...(preset || {}), ...moved, ...(overlay ? { targetOverlay: overlay.id } : {}) };
   st.fxr.push(r);
   stUi.markA = stUi.markB = null;
   stUi.sel = { kind: "fxr", id: r.id };
@@ -4343,8 +6786,12 @@ function stAddFxRegion(preset, fromClip) {
     `Effect region ${fmtT(a)} → ${fmtT(b)} added. Pick a preset or move the sliders on the right.`, 4500);
 }
 // the clip as it should look at time t, with any effect regions on top (same maths as the export)
-function stEffClip(c, t) {
-  const rs = (st.fxr || []).filter((r) => t >= r.at && t < r.at + r.dur);
+function stRegionValue(region, key, localTime) {
+  const [min, max] = ST_REGION_ANIMATED[key];
+  return clamp(kfAt(region, key, localTime, region[key] ?? ST_FXR0[key]), min, max);
+}
+function stEffClip(c, t, targetOverlay = "") {
+  const rs = st.fxr.filter((r) => !r.audioCensor && !r.censor && !r.viz && !r.bypassed && (r.targetOverlay || "") === targetOverlay && t >= r.at && t < r.at + r.dur);
   if (!rs.length) return { c, zoom: 1, panX: 0, panY: 0 };
   const e = { ...c, color: { ...c.color }, fx: { ...c.fx } };
   let zoom = 1, panX = 0, panY = 0;
@@ -4353,22 +6800,31 @@ function stEffClip(c, t) {
     if (r.rampIn > 0) k = Math.min(k, (t - r.at) / r.rampIn);
     if (r.rampOut > 0) k = Math.min(k, (r.at + r.dur - t) / r.rampOut);
     k = clamp(k, 0, 1); k = k * k * (3 - 2 * k);
-    for (const f of ST_FXKEYS) e.fx[f] = Math.min(1, (e.fx[f] || 0) + (r[f] || 0) * k);
-    if (r.colorPop > 0) e.fx.popHue = r.popHue || 0;
+    const lt = t - r.at;
+    k *= stRegionValue(r, "strength", lt);
+    if (k <= 0) continue;
+    e.fx.lightFlash = Math.max(e.fx.lightFlash || 0, stRegionValue(r, "lightFlash", lt) * k);
+    for (const f of ST_FXKEYS) {
+      const amount = stRegionValue(r, f, lt);
+      if (amount <= 0 && !(r.blend === "mix" && kfHas(r, f))) continue;
+      const base = e.fx[f] || 0;
+      e.fx[f] = r.blend === "mix" ? base + (amount - base) * k : Math.min(1, base + amount * k);
+    }
+    if (stRegionValue(r, "colorPop", lt) > 0) e.fx.popHue = r.popHue || 0;
     e.color.exposure += r.exposure * k;
     for (const f of ["temp", "tint", "hi", "sh", "vib"]) e.color[f] = clamp((e.color[f] || 0) + r[f] * k, -1, 1);
     e.contrast *= 1 + (r.contrast - 1) * k;
     e.sat *= 1 + (r.sat - 1) * k;
-    zoom *= 1 + ((r.zoom ?? 1) - 1) * k;
-    panX += (r.panX || 0) * k;
-    panY += (r.panY || 0) * k;
+    zoom *= 1 + (stRegionValue(r, "zoom", lt) - 1) * k;
+    panX += stRegionValue(r, "panX", lt) * k;
+    panY += stRegionValue(r, "panY", lt) * k;
     if (r.splitAmt > 0) { e.color.splitSh = r.splitSh; e.color.splitHi = r.splitHi; e.color.splitAmt = (e.color.splitAmt || 0) * (1 - k) + r.splitAmt * k; }
   }
   return { c: e, zoom, panX: clamp(panX, -1, 1), panY: clamp(panY, -1, 1) };
 }
 // what this region does, at a glance (each one jumps to its slider)
 function stFxrSummary(r) {
-  const names = { zoom: "Zoom", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
+  const names = { zoom: "Zoom", lightFlash: "White flash", blur: "Blur", sharpen: "Sharpen", glow: "Glow", vignette: "Vignette", shake: "Shake", chroma: "RGB split", grain: "Film grain",
     letterbox: "Cinema bars", pixelate: "Pixelate", posterize: "Posterize", motionBlur: "Ghost trail", zoomBlur: "Zoom blur", glitch: "Glitch", vhs: "VHS", colorPop: "Color pop",
     exposure: "Exposure", temp: "Temp", tint: "Tint", hi: "Highlights", sh: "Shadows", vib: "Vibrance", contrast: "Contrast", sat: "Saturation", splitAmt: "Split tone" };
   const on = Object.entries(names).filter(([k]) => (k === "zoom" || k === "contrast" || k === "sat") ? (r[k] ?? 1) !== 1 : !!r[k])
@@ -4376,29 +6832,147 @@ function stFxrSummary(r) {
   return h("div", { class: "st-fxsum" }, h("small", { class: "muted" }, on.length ? "In this region:" : "Nothing set yet. Pick a preset or move the sliders below."),
     on.map(([n, v]) => h("span", { class: "st-chip" }, n, " ", h("b", {}, v))));
 }
+const ST_CENSOR_BUSES = [["game", "Game", 1], ["mic", "Mic", 2], ["music", "Music", 4], ["sfx", "SFX", 8], ["all", "All audio", 15]];
+function stAudioCensorAt(t) {
+  let mask = 0, tone = 0;
+  for (const r of st.fxr) {
+    const c = r.audioCensor, elapsed = t - r.at;
+    if (!c || r.bypassed || elapsed < 0 || elapsed >= r.dur) continue;
+    const target = ST_CENSOR_BUSES.find(([id]) => id === c.bus)?.[2] || 0;
+    mask |= target;
+    if (c.mode === "bleep" && ST_CENSOR_BUSES.some(([key, , bit]) => key !== "all" && (bit & target) && stBus(key) > 0)) {
+      const edge = Math.min(1, elapsed / 0.005, (r.dur - elapsed) / 0.005);
+      tone = Math.max(tone, clamp(c.level, 0, 100) / 100 * edge);
+    }
+  }
+  return { mask, tone };
+}
+function stStartBleep() {
+  const session = stSession;
+  if (!session || !st.fxr.some((r) => r.audioCensor?.mode === "bleep" && !r.bypassed)) return;
+  try {
+    if (!session.bleep) {
+      const context = new AudioContext();
+      const gain = context.createGain(), oscillator = context.createOscillator();
+      gain.gain.value = 0;
+      oscillator.frequency.value = 1000;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      session.bleep = { context, gain, level: 0 };
+    }
+    session.bleep.context.resume().catch(() => {});
+  } catch { /* The export renderer still generates the bleep. */ }
+}
+function stSyncBleep(tone) {
+  const bleep = stSession?.bleep;
+  if (!bleep) return;
+  const level = stUi.playing && stUi.rate === 1 ? tone * stMasterGain() : 0;
+  if (level === bleep.level) return;
+  bleep.level = level;
+  const now = bleep.context.currentTime;
+  bleep.gain.gain.cancelScheduledValues(now);
+  bleep.gain.gain.setTargetAtTime(level, now, 0.002);
+}
+function stAddAudioCensor(mode) {
+  const range = stSelectedRange() || (stUi.markA != null && stUi.markB != null ? { start: stUi.markA, end: stUi.markB } : null);
+  if (!range || range.end - range.start < 0.02) return toast("Select a timeline range or mark it with I and O first.");
+  const a = clamp(range.start, 0, stTotal()), b = clamp(range.end, 0, stTotal());
+  if (b - a < 0.02) return toast("Select a range inside the video.");
+  const layers = [1, 2].filter((n) => !st.trackLocks?.["fxr:" + n]);
+  if (!layers.length) return toast("Unlock an Effects track to add an audio censor.");
+  const layer = layers.find((n) => !st.fxr.some((r) => (r.layer || 1) === n && r.at < b && r.at + r.dur > a)) || layers[0];
+  stPush();
+  const region = { ...ST_FXR0, id: uid(), at: a, dur: b - a, layer, rampIn: 0, rampOut: 0,
+    audioCensor: { mode, bus: "mic", level: 18 } };
+  st.fxr.push(region);
+  stUi.sel = { kind: "fxr", id: region.id };
+  stUi.multi = [];
+  stChanged(true);
+}
+function stAudioCensorPanel(r) {
+  const c = r.audioCensor;
+  return [panel("Audio censor",
+    stSegBtns([["mute", "Mute"], ["bleep", "Bleep"]], c.mode, (mode) => { c.mode = mode; }),
+    h("label", { class: "st-row" }, "Track",
+      h("select", { "aria-label": "Audio censor track", onchange: (e) => {
+        stPush(); c.bus = e.target.value; stChanged(true);
+      } }, ST_CENSOR_BUSES.map(([key, name]) => h("option", { value: key, selected: c.bus === key }, name)))),
+    c.mode === "bleep" ? stSlider("Bleep volume", 1, 100, 1, () => c.level, (value) => { c.level = value; }, (value) => value + "%") : null,
+    h("p", { class: "muted small" }, `${fmtT(r.at)} → ${fmtT(r.at + r.dur)} · Drag the block edges to adjust its timing.`),
+    c.bus === "mic" ? h("p", { class: "muted small" }, "Mic censoring uses the separate recorded mic track in the export. Preview plays the bleep with your game audio.") : null,
+    h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !r.bypassed, onchange: (e) => {
+      stPush(); r.bypassed = !e.target.checked; stChanged(true);
+    } }), "Enable censor"))];
+}
+
 function stFxrPanel(r) {
+  if (r.audioCensor) return stAudioCensorPanel(r);
   if (r.viz) return stVizPanel(r);
   if (r.censor) return stCensorPanel(r);
-  const S2 = (label, min, max, step, key, fmt) => stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt || ((v) => Math.round(v * 100)));
+  const S2 = (label, min, max, step, key, fmt = (v) => Math.round(v * 100)) =>
+    Object.hasOwn(ST_REGION_ANIMATED, key)
+      ? stKfSlider("fxr", r, key, label, min, max, step, fmt)
+      : stSlider(label, min, max, step, () => r[key], (v) => (r[key] = v), fmt);
+  const presetName = h("input", { type: "text", maxlength: 60, placeholder: "Preset name", "aria-label": "Preset name" });
+  const saved = stReadFxPresets();
   return [
     panel("Effect region (A → B)",
+      h("label", { class: "ed-check" },
+        h("input", { type: "checkbox", checked: !r.bypassed, onchange: (e) => {
+          stPush(); r.bypassed = !e.target.checked; stChanged(true);
+        } }), h("span", {}, "Enable this effect")),
+      h("label", { class: "st-row" }, "Apply to",
+        h("select", { "aria-label": "Effect target", onchange: (e) => {
+          stPush(); r.targetOverlay = e.target.value || undefined; stChanged(true);
+        } },
+        h("option", { value: "", selected: !r.targetOverlay }, "Gameplay"),
+        ...st.overlays.filter((o) => o.kind !== "image").map((o) =>
+          h("option", { value: o.id, selected: r.targetOverlay === o.id }, o.name || (o.webcamOf ? "Webcam" : "Video overlay"))),
+        r.targetOverlay && !st.overlays.some((o) => o.id === r.targetOverlay)
+          ? h("option", { value: r.targetOverlay, selected: true }, "Missing video overlay") : null)),
       h("div", { class: "st-kv" }, h("span", {}, "A"), h("b", {}, fmtT(r.at)), h("span", {}, "B"), h("b", {}, fmtT(r.at + r.dur)), h("span", {}, "Length"), h("b", {}, fmtT(r.dur))),
       h("div", { class: "st-row" }, h("span", { class: "muted small" }, "Track"),
-        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
+        ...[1, 2].map((n) => h("button", { class: "btn ghost small" + ((r.layer || 1) === n ? " on" : ""), disabled: !!st.trackLocks?.["fxr:" + n], onclick: () => { stPush(); r.layer = n; stChanged(true); } }, "FX " + n))),
       h("div", { class: "st-row" },
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("A") }, "⚑ Start (A) at playhead"),
         h("button", { class: "btn ghost small", onclick: () => stSetFlag("B") }, "⚑ End (B) at playhead")),
       h("p", { class: "muted small" }, "Works on whatever video is under it. Drag the purple block to move it, drag its ends, or use the buttons / I and O keys while it's selected."),
       stFxrSummary(r),
-      h("div", { class: "st-looks" }, ST_FXR_PRESETS.map(([l, v]) => h("button", { class: Object.entries(v).every(([k, x]) => r[k] === x) ? "on" : "", onclick: () => { stPush(); Object.assign(r, ST_FXR0, v); stChanged(true); } }, l))),
+      S2("Strength", 0, 1, 0.01, "strength", (v) => Math.round(v * 100) + "%")),
+    panel("Presets",
+      h("select", { "aria-label": "Built-in effect preset", onchange: (e) => {
+        if (!e.target.value) return;
+        const [, settings, category] = ST_FXR_PRESETS[Number(e.target.value)];
+        stPush();
+        Object.assign(r, ST_FXR0, stFxPresetSettings(settings, category, r.dur));
+        stChanged(true);
+      } },
+      h("option", { value: "", selected: true, disabled: true }, "Choose a built-in preset…"),
+      ...[...new Set(ST_FXR_PRESETS.map(([, , category]) => category))].map((category) =>
+        h("optgroup", { label: category }, ST_FXR_PRESETS.flatMap(([name, , group], i) =>
+          group === category ? [h("option", { value: i }, name)] : [])))),
+      h("div", { class: "st-row" }, presetName,
+        h("button", { class: "btn ghost small", onclick: () => {
+          const name = presetName.value.trim();
+          if (!name) return presetName.focus();
+          if (saved.some(([label]) => label === name) && !window.confirm("Replace your saved preset?")) return;
+          stUpdateFxPreset(name, r);
+        } }, "Save preset")),
+      ...saved.map(([name, settings]) => h("div", { class: "st-row" },
+        h("button", { class: "btn ghost small", onclick: () => { stPush(); Object.assign(r, ST_FXR0, structuredClone(settings)); stChanged(true); } }, name),
+        h("button", { class: "btn ghost small", "aria-label": "Delete preset " + name, onclick: () => stUpdateFxPreset(name) }, "Delete")))),
+    panel("Timing and blending",
+      h("p", { class: "muted small" }, "Add builds up overlapping filter amounts. Mix moves each active filter toward this block’s setting."),
+      stSegBtns([["add", "Add"], ["mix", "Mix"]], r.blend, (v) => (r.blend = v)),
       S2("Ease in", 0, 3, 0.05, "rampIn", (v) => v.toFixed(2) + "s"),
       S2("Ease out", 0, 3, 0.05, "rampOut", (v) => v.toFixed(2) + "s")),
+    stKfPanel("fxr", r),
     panel("Zoom & position",
       S2("Zoom", 1, 3, 0.01, "zoom", (v) => v.toFixed(2) + "×"),
       S2("Left/right", -1, 1, 0.02, "panX", (v) => (v < 0 ? "left " : v > 0 ? "right " : "") + Math.round(Math.abs(v) * 100)),
       S2("Up/down", -1, 1, 0.02, "panY", (v) => (v < 0 ? "up " : v > 0 ? "down " : "") + Math.round(Math.abs(v) * 100)),
       h("p", { class: "muted small" }, "Zooms in between A and B (eased with the ease in / out above). Left/right and up/down choose where to zoom.")),
-    panel("Look", ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), stCensorBtns(null, r)),
+    panel("Look", S2("White flash", 0, 1, 0.02, "lightFlash"), ...ST_FX_GROUPS.Look.map(([l, k]) => S2(l, 0, 1, 0.02, k)), stPopHue(r), r.targetOverlay ? null : stCensorBtns(null, r)),
     panel("Motion", ...ST_FX_GROUPS.Motion.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Stylize", ...ST_FX_GROUPS.Stylize.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
     panel("Retro", ...ST_FX_GROUPS.Retro.map(([l, k]) => S2(l, 0, 1, 0.02, k))),
@@ -4425,11 +6999,18 @@ function stFxrPanel(r) {
 }
 
 function stFxrName(r) {
+  if (r.audioCensor) return (r.audioCensor.mode === "bleep" ? "Bleep" : "Mute") + " · " +
+    (ST_CENSOR_BUSES.find(([id]) => id === r.audioCensor.bus)?.[1] || "Audio");
   if (r.viz) return "Sound visualizer";
   if (r.censor) return ST_CENSOR_NAMES[r.censor] || "Censor";
-  const p = ST_FXR_PRESETS.find(([, v]) => Object.entries(v).every(([k, x]) => r[k] === x));
+  const p = ST_FXR_PRESETS.find(([, settings, category]) => {
+    if (category !== "Animated") return Object.entries(settings).every(([key, value]) => r[key] === value);
+    if (!r.kf) return false;
+    const fit = stFxPresetSettings(settings, category, r.dur);
+    return Object.entries(fit).every(([key, value]) => key === "kf" ? JSON.stringify(r.kf) === JSON.stringify(value) : r[key] === value);
+  });
   if (p) return p[0];
-  const on = [["zoom", r.zoom > 1], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],
+  const on = [["zoom", r.zoom > 1], ["flash", r.lightFlash], ["blur", r.blur], ["glow", r.glow], ["shake", r.shake], ["vignette", r.vignette], ["RGB split", r.chroma], ["sharpen", r.sharpen], ["grain", r.grain], ["bars", r.letterbox], ["pixelate", r.pixelate], ["posterize", r.posterize], ["motion blur", r.motionBlur], ["zoom blur", r.zoomBlur], ["glitch", r.glitch], ["VHS", r.vhs], ["colour pop", r.colorPop],
     ["colour", r.exposure || r.temp || r.hi || r.sh || r.contrast !== 1 || r.sat !== 1]].filter(([, v]) => v).map(([n]) => n);
   return on.length ? on.join(" + ") : "Effect region";
 }

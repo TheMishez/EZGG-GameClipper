@@ -5,9 +5,11 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::time::{Duration, UNIX_EPOCH};
+use std::io::{self, Read, Write};
+use std::process::Command;
+use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::Manager;
 
 const PIPE: &str = r"\\.\pipe\ezgg-clipper";
@@ -177,7 +179,18 @@ async fn save_settings(app: tauri::AppHandle, settings: Value) -> Result<(), Str
         .map_err(|e| e.to_string())?
 }
 
+// Input-overlay placement is supplied in each export spec and has no effect on live capture.
+fn recorder_settings_changed(mut previous: Value, mut next: Value) -> bool {
+    for settings in [&mut previous, &mut next] {
+        if let Some(ui) = settings.get_mut("ui").and_then(Value::as_object_mut) {
+            ui.remove("inputsPos");
+        }
+    }
+    previous != next
+}
+
 fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
+    let reload = recorder_settings_changed(get_settings(), settings.clone());
     fs::create_dir_all(app_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(), text).map_err(|e| e.to_string())?;
@@ -186,8 +199,25 @@ fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), 
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     set_autostart(&app, autostart);
-    let _ = pipe_cmd("reload"); // recorder restarts its pipeline with the new settings
+    if reload {
+        let _ = pipe_cmd("reload"); // recorder restarts its pipeline with the new settings
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn input_overlay_position_does_not_require_restarting_capture() {
+        let previous = json!({"ui": {"showInputs": true}, "video": {"fps": 60}});
+        let moved = json!({"ui": {"showInputs": true, "inputsPos": {"x": 0.1}}, "video": {"fps": 60}});
+        let changed_fps = json!({"ui": {"showInputs": true, "inputsPos": {"x": 0.1}}, "video": {"fps": 120}});
+        assert!(!recorder_settings_changed(previous.clone(), previous.clone()));
+        assert!(!recorder_settings_changed(previous.clone(), moved));
+        assert!(recorder_settings_changed(previous, changed_fps));
+    }
 }
 
 #[cfg(windows)]
@@ -209,11 +239,145 @@ fn set_autostart(app: &tauri::AppHandle, enable: bool) {
 #[cfg(not(windows))]
 fn set_autostart(_: &tauri::AppHandle, _: bool) {}
 
+mod studio_worker;
+use studio_worker::{StagedExport, StudioExportWorker};
+
+struct StudioExportSession {
+    worker: StudioExportWorker,
+    output: StagedExport,
+    subtitle: Option<StagedExport>,
+    cancel_deadline: Option<Instant>,
+}
+
+static STUDIO_EXPORT_WORKER: Mutex<Option<StudioExportSession>> = Mutex::new(None);
+
+fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<String, String> {
+    let starting = cmd.starts_with("export\t");
+    let status_request = cmd == "export_status";
+    let cancel_request = cmd == "export_cancel";
+    if cmd.contains('\n') || cmd.contains('\r') ||
+        !(starting || status_request || cancel_request) {
+        return Err("Invalid Studio export command".into());
+    }
+    let mut slot = STUDIO_EXPORT_WORKER.lock().map_err(|e| e.to_string())?;
+    if let Some(session) = slot.as_mut() {
+        if session.worker.exited().map_err(|e| e.to_string())? {
+            *slot = None;
+        }
+    }
+    if slot.is_none() {
+        if !starting {
+            return Err("The Studio export worker exited. Retry the export.".into());
+        }
+        let exe = find_recorder(app).ok_or("Build ezgg-recorder.exe before exporting")?;
+        let mut spec: Value = serde_json::from_str(&cmd["export\t".len()..])
+            .map_err(|_| "Invalid Studio export settings")?;
+        let srt = spec.as_object_mut().ok_or("Invalid Studio export settings")?.remove("subtitleSrt");
+        let destination = spec["out"].as_str().filter(|s| !s.is_empty())
+            .ok_or("Missing Studio export destination")?;
+        let output = StagedExport::new(Path::new(destination))
+            .map_err(|error| format!("Studio could not prepare the export destination: {error}"))?;
+        let subtitle = match srt {
+            Some(text) => StagedExport::stage_srt(Path::new(destination), text.as_str().ok_or("Invalid SRT content")?)
+                .map_err(|error| format!("Studio could not prepare the SRT: {error}"))?,
+            None => None,
+        };
+        spec["out"] = json!(output.temporary_file());
+        cmd = format!("export\t{spec}");
+        let mut process = Command::new(exe);
+        process.arg("--studio-export-worker");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            process.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+        }
+        let worker = StudioExportWorker::spawn(process)
+            .map_err(|error| format!("Studio could not start the export worker: {error}"))?;
+        *slot = Some(StudioExportSession { worker, output, subtitle, cancel_deadline: None });
+    } else if starting {
+        return Err("A Studio export worker is already running.".into());
+    }
+
+    let session = slot.as_mut().expect("worker started");
+    // This limits a command reply, independent of the total render time.
+    let timeout = Duration::from_secs(if starting { 30 } else { 5 });
+    let reply = session.worker.request(cmd, timeout).and_then(|reply| {
+        let value: Value = serde_json::from_str(&reply).map_err(io::Error::other)?;
+        let field = if status_request { "running" } else { "ok" };
+        let state = value[field].as_bool()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid export response"))?;
+        if status_request && !state && value["error"].as_str().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing export result"));
+        }
+        Ok((value, state))
+    });
+    let (reply, grace) = match reply {
+        Ok((value, true)) if cancel_request => {
+            // Some codec calls can remain stuck even while the control loop still replies.
+            session.cancel_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+            return Ok(value.to_string());
+        }
+        Ok((_, true)) if status_request &&
+            session.cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) => (
+                Ok(json!({"running": false, "error": "cancelled"})), Duration::ZERO,
+            ),
+        Ok((value, false)) if starting || status_request => (Ok(value), Duration::from_secs(2)),
+        Ok((value, _)) => return Ok(value.to_string()),
+        Err(error) => (Err(error), Duration::ZERO),
+    };
+    session.worker.stop(grace)
+        .map_err(|error| format!("Could not stop the Studio export worker: {error}"))?;
+    let session = slot.take().expect("worker stopped");
+    let mut value = reply.map_err(|error| {
+        if error.kind() == io::ErrorKind::TimedOut {
+            "The Studio export worker stopped responding and was closed. Retry the export."
+        } else {
+            "The Studio export worker disconnected or returned an invalid reply. Retry the export."
+        }
+    })?;
+    if status_request && value["error"].as_str() == Some("") {
+        let destination = session.output.publish()
+            .map_err(|error| format!("Studio could not save the completed export: {error}"))?;
+        value["out"] = json!(destination);
+        if let Some(subtitle) = &session.subtitle {
+            match subtitle.publish() {
+                Ok(path) => value["subtitleOut"] = json!(path),
+                Err(error) => value["subtitleError"] = json!(error.to_string()),
+            }
+        }
+    }
+    Ok(value.to_string())
+}
+
+#[tauri::command]
+async fn studio_export(app: tauri::AppHandle, cmd: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_export_command(&app, cmd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn recorder(cmd: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || pipe_cmd(&cmd))
         .await
         .map_err(|e| e.to_string())?
+}
+
+// Use the real window handle so a closed or crashed player cannot leave auto-clipping paused.
+#[tauri::command]
+async fn clip_player_open(window: tauri::WebviewWindow, open: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let hwnd = if open { window.hwnd().map_err(|e| e.to_string())?.0 as usize } else { 0 };
+        tauri::async_runtime::spawn_blocking(move || pipe_cmd(&format!("clip_player\t{hwnd}")))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(windows))]
+    let _ = (window, open);
+    Ok(())
 }
 
 #[tauri::command]
@@ -246,13 +410,23 @@ fn output_dir() -> String {
 }
 
 #[tauri::command]
-fn list_clips(dir: String) -> Vec<Value> {
+async fn list_clips(dir: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_clip_folder(Path::new(&dir)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not read the clips folder: {e}"))
+}
+
+fn scan_clip_folder(base: &Path) -> io::Result<Vec<Value>> {
     let mut out: Vec<Value> = Vec::new();
     // recorded clips live in the folder; exports in its "Exports" subfolder (older exports sit next to the clips)
-    let base = PathBuf::from(&dir);
-    for (folder, in_exports) in [(base.clone(), false), (base.join("Exports"), true)] {
-      if let Ok(rd) = fs::read_dir(&folder) {
-        for e in rd.flatten() {
+    for (folder, in_exports) in [(base.to_path_buf(), false), (base.join("Exports"), true)] {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for e in entries.flatten() {
             let p = e.path();
             if p.extension()
                 .and_then(|x| x.to_str())
@@ -266,7 +440,8 @@ fn list_clips(dir: String) -> Vec<Value> {
                 continue;
             }
             let meta = match e.metadata() {
-                Ok(m) => m,
+                Ok(m) if m.is_file() => m,
+                Ok(_) => continue,
                 Err(_) => continue,
             };
             let modified = meta
@@ -276,8 +451,6 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let side_path = p.with_extension("json");
-            // anything the recorder saved has a .json next to it; exports don't
-            let exported = in_exports || !side_path.exists();
             let side: Value = fs::read_to_string(&side_path)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
@@ -287,6 +460,7 @@ fn list_clips(dir: String) -> Vec<Value> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
+            let exported = in_exports || (!side_path.is_file() && !capture_filename(&stem));
             let thumb = app_dir()
                 .join("thumbs")
                 .join(format!("{}_{}.jpg", stem, meta.len()));
@@ -308,10 +482,63 @@ fn list_clips(dir: String) -> Vec<Value> {
                 "exported": exported
             }));
         }
-      }
     }
     out.sort_by(|a, b| b["modified"].as_u64().cmp(&a["modified"].as_u64()));
-    out
+    Ok(out)
+}
+
+// Recover clips whose sidecars were lost or never written. Limit the fallback
+// to recorder naming patterns so older Editor exports still go to Exports.
+fn capture_filename(stem: &str) -> bool {
+    let Some((prefix, rest)) = stem.split_once('_') else { return false };
+    if prefix != "EZClip" && prefix != "EZRec" {
+        return false;
+    }
+    let Some(timestamp) = rest.get(..19) else { return false };
+    if !timestamp.bytes().enumerate().all(|(i, byte)| match i {
+        4 | 7 | 13 | 16 => byte == b'-',
+        10 => byte == b'_',
+        _ => byte.is_ascii_digit(),
+    }) {
+        return false;
+    }
+    let suffix = &rest[19..];
+    if suffix.ends_with("_edit") {
+        return false;
+    }
+    suffix.is_empty() || ["_CS2_", "_Stream_", "_Highlight_", "_Twitch_", "_trim_"]
+        .iter()
+        .any(|tag| suffix.starts_with(*tag))
+}
+
+#[cfg(test)]
+mod clip_library_tests {
+    use super::*;
+
+    #[test]
+    fn scan_recovers_recordings_without_metadata_and_keeps_exports_separate() {
+        let folder = std::env::temp_dir().join(format!("ezgg-library-{}", std::process::id()));
+        fs::create_dir_all(folder.join("Exports")).unwrap();
+        let files = [
+            ("EZClip_2026-12-03_12-47-13_CS2_cbble_2K.mp4", false),
+            ("EZRec_2026-12-03_13-00-00.mp4", false),
+            ("EZClip_2026-12-03_12-47-13_CS2_cbble_2K_edit.mp4", true),
+            ("Exports/EZClip_2026-12-03_12-47-13.mp4", true),
+        ];
+        for (name, _) in files {
+            fs::write(folder.join(name), []).unwrap();
+        }
+        fs::write(folder.join("EZRec_2026-12-03_13-00-00_cam.mp4"), []).unwrap();
+        let clips = scan_clip_folder(&folder).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(clips.len(), files.len());
+        for (name, exported) in files {
+            let file = folder.join(name);
+            assert!(clips.iter().any(|c| {
+                c["path"].as_str().map(Path::new) == Some(file.as_path()) && c["exported"].as_bool() == Some(exported)
+            }), "unexpected classification for {name}");
+        }
+    }
 }
 
 /// <clip>_cam.mp4: the webcam recorded alongside <clip>.mp4
@@ -682,35 +909,88 @@ fn safe_name(n: &str) -> String {
 fn studio_save(name: String, project: Value) -> Result<(), String> {
     fs::create_dir_all(projects_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(&project).map_err(|e| e.to_string())?;
-    fs::write(projects_dir().join(safe_name(&name) + ".json"), text).map_err(|e| e.to_string())
+    let target = projects_dir().join(safe_name(&name) + ".json");
+    let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let temp = target.with_extension(format!("json.tmp-{}-{stamp}", std::process::id()));
+    let backup = target.with_extension("json.bak");
+
+    // Write the complete new project before touching the last known-good copy.
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|e| format!("Couldn't create project save file: {e}"))?;
+    if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Couldn't write project save file: {e}"));
+    }
+    drop(file);
+
+    let had_previous = target.exists();
+    if had_previous {
+        let _ = fs::remove_file(&backup);
+        if let Err(e) = fs::rename(&target, &backup) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Couldn't protect the previous project save: {e}"));
+        }
+    }
+    if let Err(e) = fs::rename(&temp, &target) {
+        if had_previous { let _ = fs::rename(&backup, &target); }
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Couldn't finish project save: {e}"));
+    }
+    if had_previous { let _ = fs::remove_file(&backup); }
+    Ok(())
 }
 #[tauri::command]
 fn studio_load(name: String) -> Value {
-    fs::read_to_string(projects_dir().join(safe_name(&name) + ".json"))
-        .ok()
+    let target = projects_dir().join(safe_name(&name) + ".json");
+    let backup = target.with_extension("json.bak");
+    // Recover the previous complete save if the app was interrupted during replacement.
+    fs::read_to_string(&target).ok()
         .and_then(|t| serde_json::from_str(&t).ok())
+        .or_else(|| fs::read_to_string(&backup).ok().and_then(|t| serde_json::from_str(&t).ok()))
         .unwrap_or(Value::Null)
 }
 #[tauri::command]
 fn studio_list() -> Vec<Value> {
+    // Remove abandoned atomic-save temp files left by crashes, but leave recent files
+    // alone so an in-progress save is never interrupted by the Projects page.
+    if let Ok(rd) = fs::read_dir(projects_dir()) {
+        for entry in rd.flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if file.contains(".json.tmp-") {
+                let stale = entry.metadata().and_then(|m| m.modified()).ok()
+                    .and_then(|t| t.elapsed().ok()).map_or(false, |age| age.as_secs() > 24 * 60 * 60);
+                if stale { let _ = fs::remove_file(entry.path()); }
+            }
+        }
+    }
     let mut v: Vec<(std::time::SystemTime, String)> = fs::read_dir(projects_dir())
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.path().extension().map_or(false, |x| x == "json"))
-                .map(|e| {
+                .filter_map(|e| {
+                    let file = e.file_name().to_string_lossy().into_owned();
+                    // Include backup-only projects left behind if the app was interrupted
+                    // between moving the old save aside and installing the new save.
+                    let name = file.strip_suffix(".json.bak")
+                        .or_else(|| file.strip_suffix(".json"))?
+                        .to_string();
                     let m = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-                    (m, e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned())
+                    Some((m, name))
                 })
                 .collect()
         })
         .unwrap_or_default();
     v.sort_by(|a, b| b.0.cmp(&a.0));
+    // The newest normal or backup file determines the listed modification time.
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|(_, name)| seen.insert(name.clone()));
     v.into_iter()
         .map(|(m, n)| {
             let secs = m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             // a short summary for the Projects page (first clip for the thumbnail, length, shape)
-            let pj: Value = fs::read_to_string(projects_dir().join(format!("{n}.json")))
-                .ok()
+            // If the main file is missing or damaged, build the summary from the recoverable backup.
+            let backup = projects_dir().join(format!("{n}.json.bak"));
+            let pj: Value = fs::read_to_string(projects_dir().join(format!("{n}.json"))).ok()
+                .or_else(|| fs::read_to_string(&backup).ok())
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(Value::Null);
             let clips = pj.get("clips").and_then(|c| c.as_array()).cloned().unwrap_or_default();
@@ -734,7 +1014,21 @@ fn studio_list() -> Vec<Value> {
 }
 #[tauri::command]
 fn studio_delete(name: String) -> Result<(), String> {
-    fs::remove_file(projects_dir().join(safe_name(&name) + ".json")).map_err(|e| e.to_string())
+    let target = projects_dir().join(safe_name(&name) + ".json");
+    let backup = target.with_extension("json.bak");
+    let mut removed = false;
+    if target.exists() {
+        fs::remove_file(&target).map_err(|e| e.to_string())?;
+        removed = true;
+    }
+    if backup.exists() {
+        fs::remove_file(&backup).map_err(|e| e.to_string())?;
+        removed = true;
+    }
+    if !removed {
+        return Err("Studio project not found".into());
+    }
+    Ok(())
 }
 
 /// Studio templates (intro / outro / a look to reuse) live in %APPDATA%\EZGGClipper\templates\<name>.json
@@ -1046,6 +1340,8 @@ fn main() {
             get_settings,
             save_settings,
             recorder,
+            clip_player_open,
+            studio_export,
             start_recorder,
             output_dir,
             list_clips,

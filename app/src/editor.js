@@ -20,7 +20,7 @@ function newProject(clipList) {
     segs: clipList.map((c) => ({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] })),
     sel: 0, aspect: "original", cropX: 0.5, text: "", textPos: "bottom", textSize: 7,
     gameVolume: 100, micVolume: 100, preset: "original", exact: true, burnInputs: false,
-    name: (clipList[0]?.name || "clip") + "_edit",
+    name: (clipList[0]?.name || "clip") + "_edit", subtitles: [], subtitleStyle: "outline",
   };
 }
 function openEditor(clipList) {
@@ -61,7 +61,7 @@ function renderEditor() {
   const video = h("video", { id: "edVideo", preload: "auto" });
   const cropBox = h("div", { class: "ed-crop", id: "edCrop" }, h("div", { class: "ed-text", id: "edText" }));
   const masks = [0, 1, 2, 3].map((i) => h("div", { class: "ed-mask", id: "edMask" + i }));
-  const stage = h("div", { class: "ed-stage" }, h("div", { class: "ed-frame", id: "edFrame" }, video, ...masks, cropBox));
+  const stage = h("div", { class: "ed-stage" }, h("div", { class: "ed-frame", id: "edFrame" }, video, ...masks, cropBox, h("div", { id: "edSubtitlePreview", class: "ed-sub-preview" })));
   const timeLbl = h("span", { class: "ed-time", id: "edTime" }, "0:00 / 0:00");
 
   view.append(h("div", { class: "editor" },
@@ -85,7 +85,7 @@ function renderEditor() {
         h("button", { class: "btn ghost small", onclick: toggleAddList }, "+ Add a clip (montage)"),
         h("span", { class: "muted small" }, "Trim with the bar above · [ ] trim to playhead · , . step a frame · C splits · Delete removes · Space plays"),
       ),
-      h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
+      h("div", { id: "edAddList", class: "hidden" }, clipPicker((c) => { edInvalidateSubtitlesForTimingChange(); ed.segs.push({ src: c.path, name: c.name, start: 0, end: null, speed: 1, events: c.events || [] }); $("#edAddList").classList.add("hidden"); loadDurations().then(drawTimeline); }))),
     h("div", { class: "ed-side" },
       panel("Trim", h("div", { id: "edTrim" })),
       panel("Crop", h("div", { class: "seg wide", id: "edAspect" }, [["original", "Original"], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"]].map(([v, l]) =>
@@ -95,6 +95,12 @@ function renderEditor() {
         h("div", { class: "seg wide", id: "edTextPos" }, [["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"]].map(([v, l]) =>
           h("button", { class: ed.textPos === v ? "on" : "", "data-v": v, onclick: () => { ed.textPos = v; markSeg("#edTextPos", v); drawOverlay(); } }, l))),
         sliderRow("Size", 3, 15, 1, ed.textSize, (v) => { ed.textSize = v; drawOverlay(); }, (v) => v + "%")),
+      panel("AI subtitles",
+        h("p", { class: "muted small" }, "Generate timed captions automatically. Runs offline on your PC."),
+        h("button", { class: "btn", id: "edSubGenerate", style: "width:100%", onclick: edGenerateSubtitles }, "🗨 Generate AI subtitles"),
+        h("div", { class: "seg wide", id: "edSubStyle" }, [["outline","Bold outline"],["box","Caption box"],["plain","Clean text"]].map(([v,l]) => h("button", { class: ed.subtitleStyle === v ? "on" : "", "data-v": v, onclick: () => { ed.subtitleStyle = v; markSeg("#edSubStyle", v); edDrawSubtitle(); } }, l))),
+        h("div", { class: "muted small", id: "edSubStatus" }, ed.subtitles.length ? (ed.subtitles.length + " timed captions ready") : "No subtitles generated yet."),
+        h("button", { class: "btn ghost small", onclick: () => { ed.subtitles = []; edDrawSubtitle(); $("#edSubStatus").textContent = "Subtitles cleared"; } }, "Clear subtitles")),
       panel("Audio",
         sliderRow("Game", 0, 200, 5, ed.gameVolume, (v) => { ed.gameVolume = v; video.volume = Math.min(1, v / 100); updateMode(); }, (v) => v + "%"),
         sliderRow("Mic track", 0, 200, 5, ed.micVolume, (v) => { ed.micVolume = v; updateMode(); }, (v) => v + "%"),
@@ -115,6 +121,7 @@ function renderEditor() {
     )));
 
   video.addEventListener("loadedmetadata", drawOverlay);
+  video.addEventListener("timeupdate", edDrawSubtitle);
   // input overlay follows whichever clip the playhead is in
   const ov = createInputOverlay($("#edFrame"), () => video.currentTime);
   ed._ov = ov;
@@ -269,11 +276,21 @@ function updateStripHead() {
 // ---------------- precise trimming ----------------
 const FRAME = 1 / 60;
 const fmtPrecise = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;
+function edInvalidateSubtitlesForTimingChange() {
+  if (!ed?.subtitles?.length) return;
+  ed.subtitles = [];
+  const status = $("#edSubStatus");
+  if (status) status.textContent = "Subtitles cleared because clip timing changed. Generate them again to resync.";
+  edDrawSubtitle();
+}
 function setEdge(i, edge, t, seek = true) {
   const g = ed.segs[i];
+  const before = edge === "start" ? g.start : g.end;
   const max = g.full || g.end;
   if (edge === "start") g.start = Math.max(0, Math.min(t, g.end - 0.1));
   else g.end = Math.min(max, Math.max(t, g.start + 0.1));
+  const after = edge === "start" ? g.start : g.end;
+  if (Math.abs(after - before) > 0.0001) edInvalidateSubtitlesForTimingChange();
   if (seek) previewAt(i, edge === "start" ? g.start : Math.max(g.start, g.end - 0.02));
 }
 // show the exact frame at an edge while trimming
@@ -418,18 +435,21 @@ function splitAtPlayhead() {
   const i = edPlay.idx, g = ed.segs[i];
   const t = v.currentTime;
   if (t - g.start < 0.2 || g.end - t < 0.2) return toast("Move the playhead inside a part to split it");
+  edInvalidateSubtitlesForTimingChange();
   ed.segs.splice(i, 1, { ...g, end: t }, { ...g, start: t });
   ed.sel = i + 1;
   drawTimeline();
 }
 function deleteSeg() {
   if (ed.segs.length < 2) return toast("Split first, then delete the part you don't want");
+  edInvalidateSubtitlesForTimingChange();
   ed.segs.splice(ed.sel, 1);
   ed.sel = Math.min(ed.sel, ed.segs.length - 1);
   drawTimeline();
   seekOut(outStartOf(ed.sel));
 }
 function setSpeed(sp) {
+  if (ed.segs[ed.sel]?.speed !== sp) edInvalidateSubtitlesForTimingChange();
   ed.segs[ed.sel].speed = sp;
   drawTimeline();
   seekOut(outStartOf(ed.sel));
@@ -469,6 +489,7 @@ function drawOverlay() {
   txt.textContent = ed.text;
   txt.className = "ed-text " + ed.textPos;
   txt.style.fontSize = (box.clientHeight * ed.textSize / 100) + "px";
+  edDrawSubtitle();
 }
 function setupCropDrag() {
   const box = $("#edCrop");
@@ -498,6 +519,72 @@ function updateMode() {
   m.className = "tag" + (enc ? "" : " acc");
 }
 
+// ---------------- simple editor AI subtitles ----------------
+async function edGenerateSubtitles() {
+  if (!ed || !ed.segs.length) return;
+  const btn = $("#edSubGenerate"), status = $("#edSubStatus");
+  const say = (m) => { if (status) status.textContent = m; };
+  btn.disabled = true;
+  try {
+    if (!(await ensureRecorder())) return;
+    const model = S.subtitles?.model || "small";
+    let models = await invoke("whisper_models"), selected = models.find(x => x.name === model);
+    if (!selected) throw new Error("Selected speech model is unavailable. Check Settings → Subtitles.");
+    if (!selected.present) {
+      if (!(await askConfirm("AI subtitles need the " + selected.label + " speech model (" + selected.sizeMB + " MB, one-time download). Download it now?"))) return;
+      await invoke("download_model", { name: model });
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 800));
+        models = await invoke("whisper_models"); selected = models.find(x => x.name === model);
+        if (selected?.present) break;
+        if (selected?.download?.error) throw new Error(selected.download.error);
+        say("Downloading speech model… " + (selected?.download?.total ? Math.round(selected.download.done / selected.download.total * 100) : 0) + "%");
+      }
+    }
+    const sources = [...new Set(ed.segs.map(g => g.src))], bySource = new Map();
+    for (let k = 0; k < sources.length; k++) {
+      const src = sources[k]; say("Transcribing clip " + (k + 1) + " of " + sources.length + "…");
+      for (;;) {
+        const result = await rec("transcribe\t" + JSON.stringify({ src, stream: -1, model, lang: S.subtitles?.lang || "auto" }));
+        if (result.ok) { const data = await (await fetch(convertFileSrc(result.file))).json(); bySource.set(src, data.words || []); break; }
+        if (result.error) throw new Error(result.error);
+        say("Transcribing clip " + (k + 1) + " of " + sources.length + "… " + (result.progress || 0) + "%");
+        await new Promise(resolve => setTimeout(resolve, 900));
+      }
+    }
+    const words = [];
+    ed.segs.forEach((g, i) => {
+      const base = outStartOf(i);
+      for (const [t0, t1, word] of bySource.get(g.src) || []) {
+        if (t1 < g.start || t0 > g.end) continue;
+        const a = base + (Math.max(t0, g.start) - g.start) / g.speed;
+        const b = base + (Math.min(t1, g.end) - g.start) / g.speed;
+        if (b > a) words.push({ a, b, w: String(word).trim() });
+      }
+    });
+    words.sort((a,b) => a.a - b.a);
+    const titles = [];
+    for (let i = 0; i < words.length;) {
+      let j = i + 1;
+      while (j < words.length && j - i < 5 && words[j].a - words[j-1].b < 0.55 && !/[.!?]$/.test(words[j-1].w)) j++;
+      const group = words.slice(i,j), text = group.map(x => x.w).join(" "), style = ed.subtitleStyle || "outline";
+      titles.push({ text, start: group[0].a, end: Math.min(totalOut(), group[group.length-1].b + 0.22), pos: "custom", x: 0.5, y: 0.84, size: 6.5, color: "#ffffff", style: style === "plain" ? "shadow" : style === "box" ? "box" : "outline", font: "Arial", bold: true, outline: "#000000", outlineW: 1.5, boxColor: "#000000", boxAlpha: 0.65, animIn: "none", animOut: "none" });
+      i = j;
+    }
+    ed.subtitles = titles;
+    say(titles.length ? "✓ Generated " + titles.length + " caption lines. Preview them, then export." : "No speech was detected in these clips.");
+    edDrawSubtitle(); updateMode();
+  } catch (e) { say("Subtitle generation failed: " + e); toast("AI subtitles failed: " + e, 6000); }
+  finally { if (btn) btn.disabled = false; }
+}
+function edDrawSubtitle() {
+  const el = $("#edSubtitlePreview"), v = $("#edVideo");
+  if (!el || !ed || !v) return;
+  const g = ed.segs[edPlay.idx], t = g ? outStartOf(edPlay.idx) + (v.currentTime - g.start) / g.speed : 0;
+  const cap = ed.subtitles?.find(x => t >= x.start && t < x.end);
+  el.textContent = cap?.text || ""; el.style.display = cap ? "block" : "none";
+  el.className = "ed-sub-preview " + (ed.subtitleStyle || "outline");
+}
 // ---------------- export ----------------
 async function doExport() {
   stopEdPlayback();
@@ -509,6 +596,7 @@ async function doExport() {
     out: dir + name + ".mp4",
     segments: ed.segs.map((g) => ({ src: g.src, start: g.start, end: g.end, speed: g.speed, slowAudio: ed.slowAudio || "tape" })),
     aspect: ed.aspect, cropX: ed.cropX, text: ed.text.trim(), textPos: ed.textPos, textSize: ed.textSize,
+    titles: ed.subtitles.map((t) => ({ ...t, style: ed.subtitleStyle === "plain" ? "shadow" : ed.subtitleStyle === "box" ? "box" : "outline" })),
     gameVolume: ed.gameVolume, micVolume: ed.micVolume,
     exact: ed.exact && frontTrimmed(),
     inputs: S.ui?.showInputs !== false && !!ed.hasInputs, ...inputsPlacement(), render: get("export.render") || "auto",

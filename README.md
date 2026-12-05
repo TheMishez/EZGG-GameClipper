@@ -79,7 +79,7 @@ A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gam
 
 - **Tracks:** main video, two overlay tracks (picture-in-picture or facecam), two FX tracks, text, subtitles, game, mic, music and sound effects.
 - **Pro edit tools:** split, ripple trim, roll, slip, slide and blade, with snapping and undo / redo.
-- **Transitions:** cross dissolve, dip to black, flash white, zoom punch, whip pans, pushes, slides and wipes, with easing.
+- **Transitions:** cross dissolve, dip to black, flash white, amber light leak, zoom punch, whip pans, pushes, slides and wipes, with easing.
 - **Speed:** constant speed, speed ramps, slow motion for just a section, freeze frames and reverse. Slow-mo keeps its sound.
 - **Color:** exposure, contrast, temperature, highlights, shadows, split toning and ready-made looks.
 - **Effects in four groups:**
@@ -87,6 +87,9 @@ A full timeline editor in the spirit of DaVinci Resolve and Vegas, built for gam
   - Motion: shake, motion blur, zoom blur, mirror.
   - Stylize: RGB split, glitch, pixelate, posterize.
   - Retro: film grain, VHS / CRT, cinema bars.
+- **FX blocks:** click a preset in the Effects library to add it at the playhead, or drag it onto either FX track. Overlap blocks to combine looks and use **Strength** for a quick adjustment. Open **Timing and blending** for ramps and Add or Mix. Add accumulates active filter amounts. Mix moves active filters toward the block’s settings in the order the blocks were added.
+- **Keyframes and presets:** use the diamond next to strength, white flash, zoom or position to animate that value. Set values at two playhead positions, then choose Smooth or Steady in **Keyframes**. Save a block’s settings under **Presets** to reuse them from **My presets** on this device.
+- **Area effects:** use the existing rectangular or rounded blur, pixelate and blackout masks with animated position and size. General FX blocks apply to the full shot.
 - **Kill effects:** a white flash and punch-in zoom on every kill. CS2 kills are found automatically; in Valorant, Siege or any other game, press your Mark key.
 - **Text and graphics:** animated titles, kill-feed style text, end cards and a karaoke highlight.
 - **AI subtitles:** run on your PC (whisper.cpp) and show what you said, word by word.
@@ -206,7 +209,31 @@ npm run dev        # dev window; starts the recorder automatically
 npm run build      # NSIS installer, bundles ezgg-recorder.exe
 ```
 
-GitHub Actions builds and tests the Windows installer. Published installers are available on the [Releases page](https://github.com/TheMishez/EZGG-GameClipper/releases), which also supplies the in-app update.
+Studio renders exports in a separate Windows worker at below-normal process priority. Close the export dialog to keep editing while the queue runs. Keep the app open until export finishes. Capture and export can still share GPU and memory bandwidth.
+
+Studio releases its preview when you switch to Clips or Quick Edit, or minimize the window. Reopening Studio restores the project and playhead with playback paused. Waveform and spectrum analysis resume on demand. Active exports continue in their worker.
+
+For Windows performance testing, record the same gameplay scene with Clips visible, with Studio playing, after returning to Clips, and after minimizing from Studio. Compare game frame times, recorder drops and app CPU/GPU usage. Repeat while exporting to measure GPU contention separately from idle Studio work.
+
+Select your webcam on V2 or V3 to open **Webcam effects**. Presets such as Monochrome, Soft focus, Neon edge, Camera shake, and Pop in apply to that overlay. Click an active preset again to turn it off and restore the underlying adjustments and keyframes. When active presets share a setting, the one switched on most recently controls it. Use the diamond next to shake, brightness, contrast, saturation, blur, or glow to animate the underlying setting during the overlay.
+
+Select a purple FX block and use **Apply to** to target Gameplay, a webcam, or another video overlay. You can also select the webcam and use **Add webcam FX block**. Webcam blocks use the same presets, stack order, keyframes, and Add/Mix settings as gameplay blocks. Their timing is set on the project timeline. To hide part of the webcam, select it and open **Webcam masks**. Add a blur, pixelate, or black box, then drag or resize it on the webcam. Adjust the block on the FX track to control when the mask is visible. The mask follows the overlay as it moves, scales, or rotates. Sound visualizers remain separate.
+
+In **Effects**, use **Animated** to find keyframed presets such as Impact punch, Rack focus, Side sweep, and Signal dropout. Use **Apply to** before adding a preset to put it on gameplay or an overlay. **Enable this effect** in the block inspector lets you compare with the original and restore the effect with its settings intact.
+
+Use **Range** above the timeline to set start and end points at the playhead. **Loop preview** repeats those seconds, and **Export selected range** renders the same portion with your export preset. The selection belongs to the current Studio session.
+
+Select a gameplay clip and open **Vertical reframe**. **Center crosshair** sets a centered 9:16 crop. **Follow a subject** opens the full source frame so you can choose a patch to follow forward from the playhead. Studio creates editable position keyframes. Follow works best on subjects with clear edges and can lose the subject across cuts or occlusion.
+
+The FX inspector can keyframe individual effect amounts, including glow, shake, glitch, and VHS. Animated presets such as Chromatic recoil and Tape recovery demonstrate separate intensity curves for each effect.
+
+Open the Studio **Mixer** and choose **Monitor preview audio** to see Game, Music, SFX, and Mic levels, plus the mix before and after limiting. **Master limiter** applies a linked stereo peak ceiling to exports and monitored preview. Use **Hear without limiter** to compare.
+
+Projects with per-effect intensity keyframes use format version 10. Projects with a disabled FX block save in format version 9. Studio saves projects with overlay masks in format version 8. Projects with active overlay preset toggles and no overlay masks save in version 7. Projects with targeted FX blocks and no active overlay presets save in version 6. Other projects save in version 5. Existing projects open with their saved settings.
+
+Run the Studio regression suite from the repository root with `node --test tools/studio-regressions.test.cjs`.
+
+GitHub Actions builds and tests the Windows installer. A branch named `release/vX.Y.Z` builds an installer with that version for explicit publication. Published installers are available on the [Releases page](https://github.com/TheMishez/EZGG-GameClipper/releases), which also supplies the in-app update.
 
 - **Logs:** `%APPDATA%\EZGGClipper\recorder.log`
 - **Clips:** `Videos\EZGG Clips` (exports in `Exports` inside it; you can change the folder in Settings)

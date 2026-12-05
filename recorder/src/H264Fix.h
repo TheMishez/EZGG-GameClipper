@@ -258,6 +258,41 @@ inline void SplitNals(const uint8_t* d, size_t n, bool lengthPrefixed, std::vect
   }
 }
 
+// This webcam encoder configuration was verified against a corrupt 1080p60
+// recording. The generic slice checks accept both widths, so require the
+// exact parameter sets and a full wrap of the five-bit picture order counter.
+inline std::optional<Bytes> FixWebcamPocWidth(
+    const uint8_t* spsNal, size_t spsLen, const uint8_t* ppsNal, size_t ppsLen,
+    const std::vector<std::pair<const uint8_t*, size_t>>& frames) {
+  constexpr uint8_t affectedSps[] = {
+    0x67, 0x64, 0x04, 0x2a, 0xac, 0xe5, 0x01, 0xe0, 0x08, 0x9f, 0x97, 0xff,
+    0x00, 0x01, 0x00, 0x01, 0x42, 0x02, 0x03, 0xfe, 0x80, 0x00, 0x00, 0x03,
+    0x00, 0x80, 0x00, 0x00, 0x3c, 0x47, 0x84, 0x42, 0x32, 0xc0,
+  };
+  constexpr uint8_t affectedPps[] = {0x68, 0xee, 0x3c, 0xb0};
+  constexpr size_t framesToCheck = 17;
+  if (spsLen != sizeof(affectedSps) || ppsLen != sizeof(affectedPps) ||
+      memcmp(spsNal, affectedSps, spsLen) || memcmp(ppsNal, affectedPps, ppsLen) ||
+      frames.size() < framesToCheck) return std::nullopt;
+
+  for (size_t i = 0; i < framesToCheck; ++i) {
+    const auto [nal, len] = frames[i];
+    const Bytes rbsp = Unescape(nal, std::min<size_t>(len, 16));
+    BR bits(rbsp);
+    const bool idr = i == 0;
+    if ((bits.u(8) & 31) != (idr ? 5u : 1u) || bits.ue() != 0 ||
+        bits.ue() % 5 != (idr ? 2u : 0u) || bits.ue() != 0 ||
+        bits.u(4) != i % 16) return std::nullopt;
+    if (idr) bits.ue();
+    if (bits.u(5) != (i * 2) % 32 || bits.bad) return std::nullopt;
+  }
+  auto sps = ParseSps(spsNal, spsLen);
+  if (!sps) return std::nullopt;
+  Params corrected = sps->p;
+  corrected.lsbBits = 5;
+  return RewriteSps(*sps, corrected);
+}
+
 // Checks the SPS against the frames; returns a corrected SPS NAL (payload, no start code) if it needed one.
 inline std::optional<Bytes> FixSps(const uint8_t* spsNal, size_t spsLen, const uint8_t* ppsNal, size_t ppsLen,
                                    const std::vector<std::pair<const uint8_t*, size_t>>& frames) {

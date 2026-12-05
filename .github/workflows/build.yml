@@ -4,11 +4,11 @@ on:
   push:
     paths-ignore: ['docs/**', 'README.md', 'LICENSE']
   pull_request:
-    branches: [main]
+    branches: [main, studio-v1]
   workflow_dispatch:
 
 permissions:
-  contents: write  # publish releases for the in-app updater
+  contents: read
 
 jobs:
   windows:
@@ -16,10 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set version (0.1.<build number>)
+      - name: Set installer version
         shell: pwsh
         run: |
           $v = "0.1.${{ github.run_number }}"
+          if ($env:GITHUB_REF -match '^refs/heads/release/v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            $v = $Matches[1]
+          }
           $c = Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $c.version = $v
           $c | ConvertTo-Json -Depth 20 | Set-Content app/src-tauri/tauri.conf.json -Encoding utf8
@@ -28,8 +31,10 @@ jobs:
 
       - name: Build recorder (C++)
         run: |
-          cmake -S recorder -B recorder/build -A x64
+          cmake -S recorder -B recorder/build -A x64 -DEZGG_BUILD_TESTS=ON
           cmake --build recorder/build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir recorder/build -C Release --output-on-failure
 
       # offline AI subtitles: whisper.cpp's command line tool, bundled next to the recorder
       - uses: actions/cache@v4
@@ -67,6 +72,18 @@ jobs:
         with:
           node-version: 20
 
+      - name: Check JavaScript syntax
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem app/src -Recurse -Filter *.js
+          foreach ($file in $files) {
+            Get-Content $file.FullName -Raw | node --input-type=module --check
+            if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed: $($file.FullName)" }
+          }
+
+      - name: Run Studio regression and export worker tests
+        run: node --test tools/studio-regressions.test.cjs tools/studio-export-worker.test.cjs tools/clip-player.test.cjs
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
@@ -92,17 +109,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
+      - name: Check capture settings reload guard
+        working-directory: app/src-tauri
+        run: cargo test --release settings_tests
+
+      - name: Check Clip Library scanning
+        working-directory: app/src-tauri
+        run: cargo test --release clip_library_tests
+
+      - name: Check Studio worker timeout and recovery
+        working-directory: app/src-tauri
+        run: cargo test --release studio_worker_tests
+
       - uses: actions/upload-artifact@v4
         with:
           name: ezgg-game-clipper-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
-
-      - name: Publish release (in-app updater picks this up)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $exe = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
-          $tag = "v$env:APP_VERSION"
-          gh release create $tag $exe.FullName --title "EZGG Game Clipper $tag" --generate-notes --target ${{ github.sha }}

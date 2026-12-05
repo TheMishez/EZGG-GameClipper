@@ -21,10 +21,13 @@ let devices = { outputs: [], inputs: [] };
 let monitors = [];
 let clips = [];
 let page = "recording";
+let clipsMemoryMode = false;
 let outDir = "";
 
 // ---------------- helpers ----------------
 const get = (path) => (path ? path.split(".").reduce((o, k) => (o == null ? o : o[k]), S) : undefined);
+// Match the recorder's migration default while preserving an explicit user choice.
+const streamerIdleConnection = () => get("streamer.keepConnectedWhenIdle") ?? !!get("streamer.enabled");
 // EZGGco links (same as ezggco.com)
 const LINKS = { discord: "https://discord.gg/Shy9t3n9yQ", x: "https://x.com/EZGGco", site: "https://ezggco.com" };
 function openLink(url) { invoke("open_path", { path: url }).catch(() => {}); }
@@ -60,6 +63,7 @@ function perfCard() {
 }
 // in-app confirm dialog (instead of the browser's plain popup). Resolves true / false.
 // opts: { title, body, ok, cancel, danger, image, dontAsk: settings key to switch off with "Don't ask again" }
+// host lets a confirmation stay inside an active native dialog.
 function askConfirm(msg, opts = {}) {
   if (typeof msg === "object") { opts = msg; msg = ""; }
   let title = opts.title, body = opts.body;
@@ -91,7 +95,7 @@ function askConfirm(msg, opts = {}) {
         body ? h("p", { class: "muted" }, body) : null,
         opts.dontAsk ? h("label", { class: "cf-dont" }, h("input", { type: "checkbox", onchange: (e) => (dont = e.target.checked) }), h("span", {}, "Don't ask me again")) : null,
         h("div", { class: "cf-btns" }, h("button", { class: "btn ghost", onclick: () => done(false) }, opts.cancel || "Cancel"), okBtn)));
-    document.body.append(bg);
+    (opts.host || document.body).append(bg);
     document.addEventListener("keydown", onKey, true);
     okBtn.focus();
   });
@@ -403,9 +407,11 @@ const PAGES = [
         { k: "streamer.enabled", type: "toggle", label: "Streamer mode", desc: () => !get("streamer.enabled") ? "Off." :
           !get("streamer.channel") ? "Type your Twitch channel below." :
           status?.chatConnected ? `✓ Reading #${status.chatChannel} chat · ${status.chatPerMin} messages in the last minute${status?.streamSession ? " · recording this stream for highlights" : ""}` :
-          "Connecting to chat… (it works while the recorder runs, live or not)" },
+          streamerIdleConnection() ? "Connecting to Twitch chat…" : "Twitch connects when capture starts. Turn on the option below to stay connected while waiting for a game." },
         { k: "streamer.channel", type: "text", label: "Twitch channel", placeholder: "yourname", show: () => get("streamer.enabled"),
           desc: "Just your channel name. Chat is read like a viewer who isn't logged in, so no password or account link is needed." },
+        { k: "streamer.keepConnectedWhenIdle", type: "toggle", label: "Stay connected while waiting for a game", show: () => get("streamer.enabled"),
+          desc: "Keeps Twitch chat and VOD monitoring connected when capture is stopped. Chat-triggered local clips still need an active recording buffer. Off saves background resources." },
         { type: "custom", render: twoPcInfo },
       ] },
       { title: "Clip while you stream", show: () => get("streamer.enabled"), desc: "Saved like any clip, a few seconds after the moment so the reactions are in it.", rows: [
@@ -951,7 +957,7 @@ function cornerPicker() {
 
 function storageStats() {
   const el = h("div", { class: "row" }, h("div", { class: "lbl" }, h("b", {}, "Space"), h("span", {}, "Checking…")));
-  rec("storage").then((s) => { el.querySelector("span").textContent = `${fmtSize(s.usedBytes)} in ${s.clips} clips · ${fmtSize(s.freeBytes)} free on this drive`; })
+  rec("storage").then((s) => { el.querySelector("span").textContent = `${fmtSize(s.usedBytes)} in ${s.clips} videos in clips folder · ${fmtSize(s.freeBytes)} free on this drive`; })
     .catch(() => (el.querySelector("span").textContent = "Start the recorder to see space used."));
   return el;
 }
@@ -979,7 +985,7 @@ function logView() {
 
 // ---------------- renderer ----------------
 function control(r) {
-  const v = get(r.k);
+  const v = r.k === "streamer.keepConnectedWhenIdle" ? streamerIdleConnection() : get(r.k);
   const commit = (val) => {
     set(r.k, val);
     r.onchange?.(val);
@@ -1148,9 +1154,16 @@ function go(id) {
 
 function renderPage() {
   const view = $("#view");
+  const leftStudio = typeof stSuspend === "function" && stSuspend();
   view.innerHTML = "";
+  if (page === "library" && leftStudio) {
+    clipsMemoryMode = true;
+    invoke("low_memory", { on: true }).catch(() => {});
+  } else if (page !== "library" && clipsMemoryMode) {
+    clipsMemoryMode = false;
+    if (!document.hidden) invoke("low_memory", { on: false }).catch(() => {});
+  }
   stopMeter();
-  if (typeof stStop === "function" && st) stStop();
   if (typeof stopEdPlayback === "function") stopEdPlayback();
   if (page === "library" || page === "exports") return renderLibrary();
   if (page === "editor") return renderEditor();
@@ -1168,6 +1181,7 @@ $("#search").addEventListener("input", (e) => {
   const q = e.target.value.trim().toLowerCase();
   if (!q) return renderPage();
   const view = $("#view");
+  if (typeof stSuspend === "function") stSuspend();
   view.innerHTML = "";
   stopMeter();
   const pageEl = h("div", { class: "page" }, h("h1", {}, "Search"), h("p", { class: "sub" }, `Settings matching "${q}"`));
@@ -1253,7 +1267,7 @@ async function pollStatus() {
     rb.classList.toggle("on", !!status.manualRecording);
     rb.textContent = status.manualRecording ? `■ Stop ${fmtTime(status.manualSec || 0)}` : `● Record${status.recordHotkey ? " (" + status.recordHotkey + ")" : ""}`;
     $("#statusText").title = `Encoder: ${status.encoder || "?"} · ${status.width}×${status.height}@${status.fps} · dropped frames: ${status.dropped}`;
-    if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library") loadClips(); }
+    if (status.outputDir && status.outputDir !== outDir) { outDir = status.outputDir; if (page === "library" || page === "exports") loadClips().catch(() => {}); }
     if (status.matchesSaved !== pollStatus.lastM) {
       if (pollStatus.lastM !== undefined && page === "matches") renderPage();
       pollStatus.lastM = status.matchesSaved;
@@ -1292,10 +1306,33 @@ $(".nav-item.matches").onclick = () => go("matches");
 
 // ---------------- library ----------------
 let filterText = "", filterKind = "";
-async function loadClips() {
-  if (!outDir) outDir = await invoke("output_dir");
-  clips = await invoke("list_clips", { dir: outDir });
+let clipLoadId = 0;
+async function loadClips(resolveFolder = false) {
+  const request = ++clipLoadId;
+  const dir = resolveFolder || !outDir ? await invoke("output_dir") : outDir;
+  const updated = await invoke("list_clips", { dir });
+  if (request !== clipLoadId) return;
+  outDir = dir;
+  clips = updated;
+  if (libSel) {
+    const paths = new Set(clips.map((clip) => clip.path));
+    for (const path of libSel) if (!paths.has(path)) libSel.delete(path);
+  }
   if (page === "library" || page === "exports") renderGrid();
+}
+async function refreshLibrary(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  try {
+    await Promise.all([loadClips(true), libStorageBar()]);
+    if (button.isConnected) toast("Library refreshed");
+  } catch (error) {
+    toast("Couldn't refresh the library. " + error, 5000);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Refresh";
+  }
 }
 function renderLibrary() {
   const view = $("#view");
@@ -1310,7 +1347,7 @@ function renderLibrary() {
       h("span", { class: "muted spacer", id: "clipCount" }),
       h("button", { class: "btn ghost small", id: "libSelBtn", onclick: () => libSelectMode(!libSel) }, "Select"),
       h("button", { class: "btn ghost small", onclick: () => invoke("open_path", { path: page === "exports" ? exportsDir().replace(/\\$/, "") : outDir }) }, "Open folder"),
-      h("button", { class: "btn ghost small", onclick: loadClips }, "Refresh")),
+      h("button", { class: "btn ghost small", onclick: refreshLibrary }, "Refresh")),
     h("div", { class: "libsel hidden", id: "libSelBar" },
       h("b", { id: "libSelCount" }, "0 selected"),
       h("button", { class: "btn ghost small", onclick: () => { libShown().forEach((c) => libSel.add(c.path)); renderGrid(); } }, "Select all"),
@@ -1327,7 +1364,7 @@ function renderLibrary() {
           h("p", {}, "Videos you export from the Editor or Studio show up here."))
       : h("div", { class: "empty hidden", id: "empty" }, h("img", { src: "assets/app-icon.png", width: 96, style: "opacity:.9;margin-bottom:8px" }), h("h2", {}, "No clips yet"),
           h("p", {}, "Press ", h("kbd", {}, S.hotkey), ` in a game to save the last ${S.clipSeconds} seconds.`))));
-  loadClips();
+  loadClips().catch((error) => toast("Couldn't load the library. " + error, 5000));
   libStorageBar();
 }
 // ---- library: sorting, multi-select, storage bar ----
@@ -1422,7 +1459,7 @@ async function libStorageBar() {
   el.append(
     h("div", { class: "libstore-text" },
       h("b", {}, fmtSize(s.usedBytes)), h("span", { class: "muted" }, limit ? ` of your ${S.storage.limitGB} GB limit` : " used"),
-      h("span", { class: "muted" }, ` · ${s.clips} clips · ${fmtSize(s.freeBytes)} free on this drive`),
+      h("span", { class: "muted" }, ` · ${s.clips} videos in clips folder · ${fmtSize(s.freeBytes)} free on this drive`),
       h("span", { class: "spacer" }),
       h("button", { class: "linkbtn small", onclick: () => go("storage") }, "Storage settings")),
     h("div", { class: "libstore-bar" }, h("i", { class: pct > 90 ? "full" : pct > 75 ? "warn" : "", style: `width:${pct.toFixed(1)}%` })));
@@ -1432,19 +1469,26 @@ const thumbQueue = [];
 let thumbBusy = false;
 function queueThumb(c, img) {
   thumbQueue.push([c, img]);
-  if (!thumbBusy) nextThumb();
 }
 async function nextThumb() {
-  const job = thumbQueue.shift();
-  if (!job) { thumbBusy = false; return; }
+  if (thumbBusy || document.hidden || !document.hasFocus()) return;
+  let job;
+  while ((job = thumbQueue.shift()) && !job[1].isConnected) {}
+  if (!job) return;
   thumbBusy = true;
   const [c, img] = job;
   try {
     const r = await rec("thumb\t" + c.path);
     if (r.ok) { c.thumb = r.thumb; img.src = convertFileSrc(r.thumb); img.classList.remove("ph"); }
-  } catch {}
-  nextThumb();
+  } catch {
+    // Keep the default image if the clip can't be decoded.
+  } finally {
+    thumbBusy = false;
+    nextThumb();
+  }
 }
+window.addEventListener("focus", nextThumb);
+document.addEventListener("visibilitychange", nextThumb);
 function renderGrid() {
   const grid = $("#grid");
   if (!grid) return;
@@ -1518,6 +1562,7 @@ function renderGrid() {
     grid.append(more);
     new IntersectionObserver((en, ob) => { if (en[0].isIntersecting) { ob.disconnect(); more.click(); } }).observe(more);
   }
+  nextThumb();
 }
 
 // ---------------- sharing ----------------
@@ -1599,7 +1644,23 @@ function syncCam(force) {
 }
 for (const ev of ["play", "pause", "seeked", "ratechange"]) video.addEventListener(ev, () => syncCam(ev === "seeked"));
 video.addEventListener("timeupdate", () => syncCam(false));
-function openPlayer(c) {
+let playerGuard = Promise.resolve();
+let playerGeneration = 0;
+let playerOpening = false;
+function setClipPlayerOpen(open) {
+  playerGuard = playerGuard.then(() => invoke("clip_player_open", { open })).catch(() => {});
+  return playerGuard;
+}
+async function openPlayer(c) {
+  const generation = ++playerGeneration;
+  playerOpening = true;
+  await setClipPlayerOpen(true);
+  if (generation !== playerGeneration) return;
+  playerOpening = false;
+  if (clipsMemoryMode) {
+    clipsMemoryMode = false;
+    invoke("low_memory", { on: false }).catch(() => {});
+  }
   current = c;
   attachPlayerOverlay(c);
   if (c.webcam?.path) { camPip.src = convertFileSrc(c.webcam.path); camPip.classList.remove("hidden"); camPip.style.visibility = "hidden"; }
@@ -1624,6 +1685,8 @@ function openPlayer(c) {
   video.play().catch(() => {});
 }
 function closePlayer() {
+  ++playerGeneration;
+  playerOpening = false;
   video.pause();
   video.removeAttribute("src");
   video.load(); // release the file so it can be renamed/deleted
@@ -1633,6 +1696,7 @@ function closePlayer() {
   camPip.classList.add("hidden");
   $("#player").classList.add("hidden");
   current = null;
+  setClipPlayerOpen(false);
 }
 function drawTrim() {
   const d = video.duration || 1;
@@ -1704,7 +1768,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     const list = libShown(), i = list.findIndex((x) => x.path === current?.path);
     const n = list[i + (k === "PageDown" || k === "ArrowRight" ? 1 : -1)];
-    if (n) { closePlayer(); openPlayer(n); } else toast(k === "PageDown" || k === "ArrowRight" ? "That's the last clip" : "That's the first clip", 1200);
+    if (n) { openPlayer(n); } else toast(k === "PageDown" || k === "ArrowRight" ? "That's the last clip" : "That's the first clip", 1200);
     return;
   }
   else return;
@@ -1914,32 +1978,49 @@ async function showWhatsNew(force) {
   if (!force && !S.ui?.welcomed && !last) return remember();  // brand-new install: the setup is enough
   const items = WHATS_NEW.filter(([ver]) => force ? true : verNum(ver) > verNum(last || "0.1.69") && verNum(ver) <= verNum(v));
   if (!items.length) return remember();
+  const previousFocus = document.activeElement;
+  const notes = h("div", { class: "wn-notes", tabindex: 0, role: "region", "aria-label": "Release notes" },
+    items.map(([, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))));
+  const done = h("button", { class: "btn", onclick: close }, "Nice!");
   const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) close(); } },
-    h("div", { class: "cf-box wn-box" },
-      h("div", { class: "wn-top" }, h("img", { src: "assets/ezgg-logo.png", alt: "EZGG", height: 22 }), h("span", { class: "wl-tag" }, "WHAT'S NEW · v" + v)),
-      items.map(([ver, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))),
-      h("div", { class: "cf-btns" }, h("button", { class: "btn", onclick: () => close() }, "Nice!"))));
-  const close = () => { bg.remove(); remember(); };
+    h("div", { class: "cf-box wn-box", role: "dialog", "aria-modal": "true", "aria-labelledby": "wnTitle",
+      onkeydown: (e) => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+        else if (e.key === "Tab") { e.preventDefault(); (document.activeElement === notes ? done : notes).focus(); }
+      } },
+      h("div", { class: "wn-top" }, h("img", { src: "assets/ezgg-logo.png", alt: "EZGG", height: 22 }),
+        h("span", { class: "wl-tag", id: "wnTitle" }, "WHAT'S NEW · v" + v)),
+      notes, h("div", { class: "cf-btns" }, done)));
+  function close() {
+    bg.remove();
+    remember();
+    if (previousFocus?.isConnected) previousFocus.focus();
+  }
   document.body.append(bg);
+  notes.focus();
 }
 
 // ---------------- light mode while minimized ----------------
 // The recorder doesn't need this window. After 5 s minimized, let go of the heavy parts (video decoders, the GPU
 // preview, the page itself) so a game gets the memory; rebuild the page when the window comes back.
-let lightTimer = 0, wentLight = false;
+let lightTimer = 0, wentLight = false, resumeStudio = false;
 function goLight() {
   if (!document.hidden) return;
   wentLight = true;
-  try { if (typeof stStop === "function" && typeof st !== "undefined" && st) stStop(); } catch {}
-  try { if ($("#player") && !$("#player").classList.contains("hidden")) closePlayer(); } catch {}
+  try { if (playerOpening || ($("#player") && !$("#player").classList.contains("hidden"))) closePlayer(); } catch {}
   document.querySelectorAll("video, audio").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} });
-  try { if (typeof stUi !== "undefined" && stUi.glx) { stUi.glx.gl.getExtension("WEBGL_lose_context")?.loseContext(); stUi.glx = null; } } catch {}
-  try { if (typeof stUi !== "undefined") { stUi.thumbs?.clear?.(); for (const sl of (typeof stSlots === "function" ? stSlots() : [])) sl.trail = null; } } catch {}
   $("#view").innerHTML = "";
   invoke("low_memory", { on: true }).catch(() => {});  // and WebView2's own low-memory mode
 }
 document.addEventListener("visibilitychange", () => {
   clearTimeout(lightTimer);
-  if (document.hidden) lightTimer = setTimeout(goLight, 5000);
-  else if (wentLight) { wentLight = false; invoke("low_memory", { on: false }).catch(() => {}); renderPage(); }
+  if (document.hidden) {
+    resumeStudio = typeof stSuspend === "function" && stSuspend();
+    lightTimer = setTimeout(goLight, 5000);
+  } else {
+    const rebuild = wentLight || resumeStudio || (page === "editor" && !!$("#stStage") && !stSession);
+    if (wentLight && !clipsMemoryMode) invoke("low_memory", { on: false }).catch(() => {});
+    wentLight = resumeStudio = false;
+    if (rebuild) renderPage();
+  }
 });
