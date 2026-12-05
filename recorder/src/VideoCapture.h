@@ -1,6 +1,7 @@
 #pragma once
 #include "Common.h"
 #include "Settings.h"
+#include "DeadlockHud.h"
 
 #include <map>
 #include <winrt/Windows.Foundation.h>
@@ -17,7 +18,7 @@ class VideoCapture {
 
   // window = capture only that game window; nullptr = whole monitor
   bool Init(const VideoSettings& s, HWND window = nullptr);
-  bool Start(FrameCb cb);
+  bool Start(FrameCb cb, HWND badgeWindow = nullptr, std::function<void(int64_t)> onBadge = {});
   void Stop();
 
   ID3D11Device* Device() const { return dev_.get(); }
@@ -29,6 +30,14 @@ class VideoCapture {
  private:
   void OnFrame(winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool const& pool,
                winrt::Windows::Foundation::IInspectable const&);
+
+  void SampleDeadlockBadge(ID3D11Texture2D* frame, UINT w, UINT h, int64_t pts);
+  HWND badgeWindow_ = nullptr;
+  std::function<void(int64_t)> onBadge_;
+  DeadlockHud::BadgeEdge badgeEdge_;
+  com_ptr<ID3D11Texture2D> badgeReadback_;
+  int64_t badgeDue_ = 0, badgeSamplePts_ = 0;
+  UINT badgeFrameHeight_ = 0;
 
   VideoSettings s_;
   FrameCb cb_;

@@ -129,6 +129,7 @@ struct Settings {
   VideoSettings video;
   AudioSettings audio;
   Cs2Settings cs2;
+  bool deadlockAutoClip = false;
   NotifySettings notify;
   StorageSettings storage;
   SoundSettings sounds;

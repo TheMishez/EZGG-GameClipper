@@ -93,6 +93,7 @@ class Recorder {
   bool StartPipeline(HWND window);
   void StopPipeline();
   void WatchGame();
+  void TickDeadlockKills();
   void OnCs2State(const Cs2State& s);
   void BeginMatch();
   void EndMatch(bool wait);
@@ -166,8 +167,14 @@ class Recorder {
   std::atomic<int> saved_{0};
   std::atomic<int> saving_{0};
 
+  // The capture callback publishes badge timestamps. Tick owns clip timing.
+  std::atomic<int64_t> deadlockBadge_{0};
+  int64_t deadlockFirst_ = 0, deadlockSaveAt_ = 0;
+  int deadlockKills_ = 0;
+
   // CS2 auto-clip state
   std::mutex killMtx_;
+  int64_t deadlockSuppressBefore_ = 0;  // guarded by killMtx_
   HWND clipPlayer_ = nullptr;  // guarded by killMtx_
   bool ClipPlayerVisible() const {
     return clipPlayer_ && IsWindowVisible(clipPlayer_) && !IsIconic(clipPlayer_);
@@ -298,7 +305,12 @@ bool Recorder::StartPipeline(HWND window) {
       return false;
     }
   }
-  if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); })) {
+  const bool deadlock = s_.deadlockAutoClip && window && window == game_.hwnd &&
+      (game_.exe == L"project8.exe" || game_.exe == L"deadlock.exe");
+  std::function<void(int64_t)> badge;
+  if (deadlock) badge = [this](int64_t pts) { deadlockBadge_.store(pts); };
+  if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); }, deadlock ? window : nullptr,
+                  std::move(badge))) {
     error_ = "Capture pipeline failed";
     return false;
   }
@@ -439,6 +451,8 @@ void Recorder::StopPipeline() {
   if (muteOn_) UnregisterHotKey(nullptr, kMuteHotkeyId);
   hotkeyOn_ = markOn_ = muteOn_ = false;
   cap_.Stop();
+  deadlockBadge_ = 0;
+  deadlockKills_ = 0;
   step("screen capture");
   if (camOn_) cam_.Stop();
   step("webcam");
@@ -576,7 +590,10 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
 void Recorder::SetClipPlayer(HWND window) {
   std::lock_guard lk(killMtx_);
   // Cancel any queued post-roll before the library can start playing.
-  if (window) pending_ = false;
+  if (window) {
+    pending_ = false;
+    deadlockSuppressBefore_ = QpcNow();
+  }
   clipPlayer_ = window;
 }
 
@@ -1157,8 +1174,37 @@ void Recorder::EndMatch(bool wait) {
   else std::thread(finish).detach();
 }
 
+void Recorder::TickDeadlockKills() {
+  auto kill = deadlockBadge_.exchange(0);
+  {
+    std::lock_guard lk(killMtx_);
+    if (ClipPlayerVisible()) { deadlockKills_ = 0; return; }
+    if (kill <= deadlockSuppressBefore_) kill = 0;
+    if (deadlockFirst_ <= deadlockSuppressBefore_) deadlockKills_ = 0;
+  }
+  if (!running_ || (!kill && !deadlockKills_)) return;
+  const auto& timing = s_.cs2;
+  const int64_t now = QpcNow();
+  if (deadlockKills_ && (kill ? kill > deadlockSaveAt_ : now >= deadlockSaveAt_)) {
+    const int seconds = int((now - deadlockFirst_ + 9'999'999) / 10'000'000) + int(timing.preRollSec);
+    SaveClip(std::min<int>({seconds, (int)timing.maxClipSec, (int)s_.bufferSeconds}),
+             L"Deadlock_" + std::to_wstring(deadlockKills_) + L"K");
+    deadlockKills_ = 0;
+  }
+  if (!kill) return;
+  {
+    std::lock_guard lk(evMtx_);
+    events_.push_back({kill, "kill"});
+    while (events_.size() > 2000) events_.pop_front();
+  }
+  if (streamOn_) sig_.Event(kill, "kill");
+  if (deadlockKills_++ == 0) deadlockFirst_ = kill;
+  deadlockSaveAt_ = kill + int64_t(timing.secondsAfterKill) * 10'000'000;
+}
+
 void Recorder::Tick() {
   WatchGame();
+  if (deadlockBadge_ || deadlockKills_) TickDeadlockKills();
   {
     bool due;
     {

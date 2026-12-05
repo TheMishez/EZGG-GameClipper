@@ -40,6 +40,7 @@ fn default_settings() -> Value {
         "startWithWindows": true,
         "recordMode": "games",
         "captureTarget": "monitor",
+        "deadlockAutoClip": false,
         "extraGames": "",
         "detectFullscreen": true,
         "notGames": "",
