@@ -377,6 +377,8 @@ function renderStudio(view) {
             h("div", { class: "st-censors", id: "stCensors" }),
             h("div", { class: "st-fade", id: "stGFade" }),
             h("div", { class: "st-titles", id: "stTitles" }),
+            h("div", { class: "st-safe-overlay", id: "stSafeOverlay", hidden: true, "aria-hidden": "true" },
+              h("div", { class: "st-safe-frame" })),
             h("div", { class: "st-empty", id: "stEmpty" }, "Drag clips from the left onto the timeline, or press + on a clip."))),
         stCameraMonitors(),
         h("div", { class: "st-transport" },
@@ -385,6 +387,7 @@ function renderStudio(view) {
           h("span", { class: "ed-time", id: "stTime" }, "0:00.0 / 0:00.0"),
           h("span", { class: "spacer" }),
           h("span", { id: "stInputsBtn" }),
+          stSafeZoneMenu(),
           h("button", { class: "btn ghost small", id: "stMulticam", "aria-pressed": "false", onclick: (e) => {
             stUi.multicam = !stUi.multicam;
             e.currentTarget.classList.toggle("on", stUi.multicam);
@@ -1195,6 +1198,34 @@ function stRenderInspectorInner() {
 // Two players (A/B) so transitions can show both clips; one wall clock drives everything.
 function stCanvasAr() { return ST_CANVAS[st.canvas] || 16 / 9; }
 function stSlots() { return [0, 1].map((k) => ({ k, box: $("#stBox" + k), v: $("#stVid" + k), fade: $("#stCFade" + k) })); }
+// Conservative 9:16 composition guides. App controls and caption heights vary
+// with device, version, and the amount of text shown on the post.
+const ST_SAFE_ZONES = [
+  ["tiktok", "TikTok", { top: 10, right: 22, bottom: 25, left: 8 }],
+  ["shorts", "YouTube Shorts", { top: 11, right: 21, bottom: 23, left: 7 }],
+  ["reels", "Instagram Reels", { top: 13, right: 19, bottom: 30, left: 8 }],
+];
+function stSafeZoneMenu() {
+  return h("label", { class: "st-safe-control", id: "stSafeControl" },
+    h("span", {}, "Safe zones"),
+    h("select", { id: "stSafeSelect", "aria-label": "Safe zones", onchange: (e) => {
+      stUi.safeZone = e.target.value;
+      stUpdateSafeZone();
+    } }, [["", "Off"], ...ST_SAFE_ZONES].map(([key, label]) =>
+      h("option", { value: key, selected: (stUi.safeZone || "") === key }, label))));
+}
+function stUpdateSafeZone() {
+  const overlay = $("#stSafeOverlay"), menu = $("#stSafeControl"), select = $("#stSafeSelect");
+  if (!overlay || !menu || !select) return;
+  const vertical = st.canvas === "9:16";
+  const preset = vertical ? ST_SAFE_ZONES.find(([key]) => key === stUi.safeZone) : null;
+  select.disabled = !vertical;
+  menu.title = vertical ? "Approximate platform overlays · preview only" : "Switch the canvas to 9:16 to show safe zones";
+  overlay.hidden = !preset;
+  if (!preset) return;
+  const { top, right, bottom, left } = preset[2];
+  overlay.firstChild.style.inset = `${top}% ${right}% ${bottom}% ${left}%`;
+}
 function stLayout() {
   const wrap = $("#stWrap"), stage = $("#stStage");
   if (!wrap || !stage) return;
@@ -1204,6 +1235,7 @@ function stLayout() {
   stage.style.height = w / ar + "px";
   const bg = $("#stBg");
   bg.width = 48; bg.height = Math.max(8, Math.round(48 / ar));
+  stUpdateSafeZone();
   stPlace(stUi.t);
 }
 // position a slot's <video> so the visible part matches what the export renders

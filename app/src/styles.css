@@ -421,6 +421,10 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .st-title.sel span { outline: 1px dashed var(--accent); }
 .st-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--muted); }
 .st-stage .iov { z-index: 5; }
+.st-safe-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 12; }
+.st-safe-frame { position: absolute; border: 1px dashed var(--accent); box-shadow: 0 0 0 100vmax #0007; }
+.st-safe-control { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
+.st-safe-control select { width: auto; max-width: 132px; font: inherit; }
 .st-transport { display: flex; align-items: center; gap: 8px; padding-top: 8px; flex-wrap: wrap; }
 .st-timeline { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .st-timelinebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
