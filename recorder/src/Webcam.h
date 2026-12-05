@@ -18,8 +18,9 @@ class Webcam {
   void Stop();
   bool Running() const { return running_; }
   com_ptr<IMFMediaType> OutputType() { return enc_.OutputType(); }
-  const std::string& Name() const { return name_; }
-  const std::string& Error() const { return error_; }
+  // copies: the capture thread can set the error while the app's status poll reads it
+  std::string Name() const { std::lock_guard lk(infoM_); return name_; }
+  std::string Error() const { std::lock_guard lk(infoM_); return error_; }
   const std::wstring& DeviceId() const { return devId_; }
   // newest frame as NV12 (w x h, tightly packed) for the Settings preview. Asking makes the loop keep copies
   // for the next 3 s (it doesn't copy frames nobody looks at).
@@ -46,7 +47,9 @@ class Webcam {
   std::thread th_;
   std::atomic<bool> running_{false}, loopDone_{true};
   bool abandoned_ = false;  // a stuck camera thread was left behind; the webcam stays off until restart
+  mutable std::mutex infoM_;  // guards name_ / error_
   std::string name_, error_;
+  void SetError(std::string e) { std::lock_guard lk(infoM_); error_ = std::move(e); }
   std::wstring devId_;
   std::mutex snapM_;
   std::vector<uint8_t> snap_;

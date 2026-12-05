@@ -50,7 +50,7 @@ static InputRecorder g_inputs;
 
 // Can Windows decode HEVC here? (needs the HEVC Video Extensions from the Microsoft Store; checked once)
 static bool CanDecodeHevc() {
-  static int cached = -1;
+  static std::atomic<int> cached{-1};  // main thread and the pipe thread (status) both ask
   if (cached < 0) {
     MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, MFVideoFormat_HEVC};
     IMFActivate** arr = nullptr;
@@ -76,7 +76,7 @@ class Recorder {
   void Mark();
   void ToggleMute();
   void ToggleRecord();
-  void FinishManual();
+  void FinishManual(bool wait = true);  // wait = false: finalize on a background thread
   void Tick();
   std::string Status();
   std::string CamPreviewJson(const std::wstring& deviceId);  // Settings: what the camera sees right now
@@ -85,9 +85,10 @@ class Recorder {
   void SetClipPlayer(HWND window);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
   bool IsRecording() const { return running_; }
-  std::wstring Game() const { return game_.exe; }
-  std::wstring Mode() const { return s_.recordMode; }
-  std::wstring OutDir() const { return outDir_; }
+  // also called from the pipe thread: copies taken under infoMtx_
+  std::wstring Game() const { std::lock_guard lk(infoMtx_); return game_.exe; }
+  std::wstring Mode() const { std::lock_guard lk(infoMtx_); return s_.recordMode; }
+  std::wstring OutDir() const { std::lock_guard lk(infoMtx_); return outDir_; }
 
  private:
   bool StartPipeline(HWND window);
@@ -154,6 +155,8 @@ class Recorder {
   bool hotkeyOn_ = false, markOn_ = false, muteOn_ = false, recordOn_ = false;
   // manual recording (F9)
   MatchWriter recw_;
+  std::atomic<bool> recClosing_{false};  // recw_ is being finalized (no new recording until it's done)
+  std::atomic<int> finalizing_{0};       // recordings / matches being finalized on background threads
   bool manualPipeline_ = false;  // we started capture just for this recording
   int64_t manualStart_ = 0;
   std::atomic<bool> micMuted_{false};
@@ -161,6 +164,10 @@ class Recorder {
   std::mutex evMtx_;
   std::deque<std::pair<int64_t, std::string>> events_;
   std::string error_;
+  // s_, outDir_, game_ and error_ are written only on the main thread (always under infoMtx_), and read under it
+  // from the pipe thread (status, VOD, camera preview). A settings reload replaces these strings while the app polls.
+  mutable std::mutex infoMtx_;
+  void SetError(std::string e) { std::lock_guard lk(infoMtx_); error_ = std::move(e); }
 
   std::mutex clipMtx_;
   std::wstring lastClip_;
@@ -186,6 +193,9 @@ class Recorder {
 
   // whole-match recording (CS2)
   std::mutex matchMtx_;
+  // Held while mw_ opens or closes. Finalizing a match file can take seconds: it must not hold matchMtx_,
+  // which Tick() takes on the main loop (that would hold up the clip hotkey).
+  std::mutex mwLifeMtx_;
   MatchWriter mw_;
   MatchTracker mt_;
   std::atomic<int> matchesSaved_{0};
@@ -197,9 +207,14 @@ class Recorder {
 };
 
 bool Recorder::Start() {
-  error_.clear();
-  s_ = LoadSettings();
-  outDir_ = ResolveOutputDir(s_);
+  {
+    Settings loaded = LoadSettings();
+    std::wstring dir = ResolveOutputDir(loaded);
+    std::lock_guard lk(infoMtx_);
+    error_.clear();
+    s_ = std::move(loaded);
+    outDir_ = std::move(dir);
+  }
   nextDetect_ = 0;
   SyncChat();  // honor the optional always-connected Twitch setting, even before capture starts
   if (s_.recordMode == L"off") {
@@ -220,7 +235,10 @@ void Recorder::Stop() {
   manualPipeline_ = false;
   if (gameProc_) CloseHandle(gameProc_);
   gameProc_ = nullptr;
-  game_ = {};
+  {
+    std::lock_guard lk(infoMtx_);
+    game_ = {};
+  }
 }
 
 // Runs once a second from Tick() in "games" mode.
@@ -248,7 +266,10 @@ void Recorder::WatchGame() {
   GameInfo g;
   if (!DetectGame(s_.extraGames, s_.notGames, s_.detectFullscreen, g)) return;
   Log("Game detected: %s", Utf8(g.exe).c_str());
-  game_ = g;
+  {
+    std::lock_guard lk(infoMtx_);
+    game_ = g;
+  }
   gameProc_ = OpenProcess(SYNCHRONIZE, FALSE, g.pid);
   if (StartPipeline(s_.captureTarget == L"game" ? g.hwnd : nullptr)) {
     if (s_.sounds.recording) PlayCue(Cue::RecStart, s_.sounds.volume);
@@ -259,7 +280,7 @@ void Recorder::WatchGame() {
 }
 
 bool Recorder::StartPipeline(HWND window) {
-  error_.clear();
+  SetError({});
   buf_.Clear();
   // the replay lives in RAM (default) or, if the user picked it, in temp files on an SSD
   std::wstring diskDir;
@@ -282,11 +303,11 @@ bool Recorder::StartPipeline(HWND window) {
   hevcAuto_ = false;
   if (s_.video.codec == L"hevc" && !s_.video.codecChosen && !CanDecodeHevc()) {
     Log("This PC can't decode HEVC (no HEVC Video Extensions): recording H.264 instead");
-    s_.video.codec = L"h264";
+    { std::lock_guard lk(infoMtx_); s_.video.codec = L"h264"; }
     hevcAuto_ = true;
   }
   if (!cap_.Init(s_.video, window)) {
-    error_ = "Screen capture failed to start (needs Windows 10 2004+ / Windows 11)";
+    SetError("Screen capture failed to start (needs Windows 10 2004+ / Windows 11)");
     return false;
   }
   if (!enc_.Init(cap_.Device(), cap_.Manager(), cap_.AdapterVendor(), s_.video, cap_.OutWidth(), cap_.OutHeight(),
@@ -294,14 +315,14 @@ bool Recorder::StartPipeline(HWND window) {
     // HEVC not available on this GPU? fall back to H.264 once
     if (s_.video.codec != L"h264") {
       Log("Falling back to H.264");
-      s_.video.codec = L"h264";
+      { std::lock_guard lk(infoMtx_); s_.video.codec = L"h264"; }
       if (!enc_.Init(cap_.Device(), cap_.Manager(), cap_.AdapterVendor(), s_.video, cap_.OutWidth(),
                      cap_.OutHeight(), push)) {
-        error_ = "No hardware video encoder found";
+        SetError("No hardware video encoder found");
         return false;
       }
     } else {
-      error_ = "No hardware video encoder found";
+      SetError("No hardware video encoder found");
       return false;
     }
   }
@@ -312,7 +333,7 @@ bool Recorder::StartPipeline(HWND window) {
   };
   if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); },
                   [this] { return enc_.CanAcceptFrame(); }, std::move(badge))) {
-    error_ = "Capture pipeline failed";
+    SetError("Capture pipeline failed");
     return false;
   }
 
@@ -406,7 +427,7 @@ bool Recorder::StartPipeline(HWND window) {
   unsigned mods = 0, vk = 0;
   if (ParseHotkey(s_.hotkey, mods, vk)) {
     hotkeyOn_ = RegisterHotKey(nullptr, kHotkeyId, mods, vk) != FALSE;
-    if (!hotkeyOn_) error_ = "Hotkey " + Utf8(s_.hotkey) + " is taken by another app";
+    if (!hotkeyOn_) SetError("Hotkey " + Utf8(s_.hotkey) + " is taken by another app");
   }
   if (ParseHotkey(s_.markHotkey, mods, vk)) markOn_ = RegisterHotKey(nullptr, kMarkHotkeyId, mods, vk) != FALSE;
   if (ParseHotkey(s_.muteHotkey, mods, vk)) muteOn_ = RegisterHotKey(nullptr, kMuteHotkeyId, mods, vk) != FALSE;
@@ -473,8 +494,9 @@ void Recorder::StopPipeline() {
   running_ = false;
   SyncChat();  // release Twitch connections unless always-connected mode is enabled
   Log("Capture stopped");
-  // let in-flight saves finish (they hold their own packet refs)
-  for (int i = 0; i < 100 && saving_ > 0; ++i) Sleep(50);
+  // let in-flight saves finish (they hold their own packet refs). A long recording or match being finalized
+  // gets longer: quitting under it would leave an unplayable file.
+  for (int i = 0; i < 1200 && (finalizing_ > 0 || (i < 100 && saving_ > 0)); ++i) Sleep(50);
 }
 
 static std::wstring SafeName(std::wstring s) {
@@ -523,6 +545,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
   const bool notify = s_.notify.clipSaved && !quiet;
   const std::wstring notifyPos = s_.notify.position;
   const uint32_t limitGB = s_.storage.limitGB, days = s_.storage.deleteAfterDays;
+  const std::wstring clipDir = outDir_;  // the save thread can outlive a settings reload
 
   // sidecar: game, tag, and every mark / game event inside the clip (for the player timeline)
   std::ostringstream js;
@@ -544,7 +567,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
 
   const auto preparedAt = QpcNow();
   saving_++;
-  std::thread([this, requestedAt, preparedAt, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart, quiet,
+  std::thread([this, requestedAt, preparedAt, clipDir, path, start, beep, soundVol, notify, notifyPos, limitGB, days, sidecar, tag, camStart, quiet,
                done = std::move(done), tracks = std::move(tracks), camTracks = std::move(camTracks)]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // low priority: muxing must never steal frames from the game
@@ -581,7 +604,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
           saved_++;
         }
         const auto cleanupAt = QpcNow();
-        EnforceStorage(outDir_, limitGB, days);
+        EnforceStorage(clipDir, limitGB, days);
         cleanupMs = double(QpcNow() - cleanupAt) / 10'000;
       }
       if (done) done(path);
@@ -917,6 +940,7 @@ void Recorder::EndSession() {
 VodJobParams Recorder::VodParams(const std::string& vodOrUrl) {
   VodJobParams p;
   std::lock_guard lk(chatCfgMtx_);
+  std::lock_guard info(infoMtx_);  // called from the pipe thread
   p.vodOrUrl = vodOrUrl;
   p.channel = Utf8(chatFor_.empty() ? s_.streamer.channel : chatFor_);
   p.count = (int)s_.streamer.highlightCount;
@@ -1041,8 +1065,12 @@ void Recorder::ToggleMute() {
 // ---------------- manual recording (F9) ----------------
 void Recorder::ToggleRecord() {
   Log("Record pressed (%s)", recw_.Active() ? "stopping" : running_ ? "starting, replay is running" : "starting, capture is off");
+  if (recClosing_) {
+    g_toast.Show(L"Still saving your last recording", L"Try again in a moment", s_.notify.position);
+    return;
+  }
   if (recw_.Active()) {
-    FinishManual();
+    FinishManual(false);  // hours of video can take a while to finalize: keep the hotkeys responsive
     if (manualPipeline_) {  // capture was started only for this recording
       manualPipeline_ = false;
       if (s_.recordMode != L"always" && !gameProc_) StopPipeline();
@@ -1077,36 +1105,49 @@ void Recorder::ToggleRecord() {
   g_toast.Show(L"Recording", s_.recordHotkey + L" to stop", s_.notify.position);
 }
 
-void Recorder::FinishManual() {
-  if (!recw_.Active()) return;
+void Recorder::FinishManual(bool wait) {
+  if (!recw_.Active() || recClosing_.exchange(true)) return;
   const int64_t base = recw_.Base() < 0 ? manualStart_ : recw_.Base(), end = QpcNow();
   const std::wstring path = recw_.Path();
-  const bool ok = recw_.Close();
-  if (ok) {
-    std::ostringstream js;
-    js << "{\n  \"type\": \"recording\",\n  \"game\": \"" << JsonEscape(game_.exe) << "\",\n  \"duration\": "
-       << double(end - base) / 1e7 << ",\n  \"starred\": false,\n  \"events\": [";
-    {
-      std::lock_guard lk(evMtx_);
-      bool first = true;
-      for (auto& [t, type] : events_) {
-        if (t < base || t > end) continue;
-        js << (first ? "" : ",") << "\n    {\"t\": " << double(t - base) / 1e7 << ", \"type\": \"" << type << "\"}";
-        first = false;
-      }
+  std::ostringstream js;
+  js << "{\n  \"type\": \"recording\",\n  \"game\": \"" << JsonEscape(game_.exe) << "\",\n  \"duration\": "
+     << double(end - base) / 1e7 << ",\n  \"starred\": false,\n  \"events\": [";
+  {
+    std::lock_guard lk(evMtx_);
+    bool first = true;
+    for (auto& [t, type] : events_) {
+      if (t < base || t > end) continue;
+      js << (first ? "" : ",") << "\n    {\"t\": " << double(t - base) / 1e7 << ", \"type\": \"" << type << "\"}";
+      first = false;
     }
-    js << "\n  ]";
-    if (s_.recordInputs) js << ",\n  \"inputs\": " << g_inputs.Json(base, end);
-    js << "\n}\n";
-    const std::string side = js.str();
-    if (FILE* f = _wfopen((path.substr(0, path.size() - 4) + L".json").c_str(), L"wb")) {
-      fwrite(side.data(), 1, side.size(), f);
-      fclose(f);
-    }
-    saved_++;
   }
-  if (s_.sounds.recording) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, s_.sounds.volume);
-  g_toast.Show(ok ? L"Recording saved" : L"Recording failed", ok ? L"It's in your clip library" : L"See Logs", s_.notify.position);
+  js << "\n  ]";
+  // copies: the finisher can outlive a settings reload
+  const bool inputs = s_.recordInputs, cue = s_.sounds.recording;
+  const uint32_t volume = s_.sounds.volume;
+  const std::wstring notifyPos = s_.notify.position;
+  finalizing_++;  // StopPipeline / exit wait for it
+  auto finish = [this, wait, base, end, path, inputs, cue, volume, notifyPos, side = js.str()]() mutable {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (!wait) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    const bool ok = recw_.Close();
+    recClosing_ = false;
+    if (ok) {
+      if (inputs) side += ",\n  \"inputs\": " + g_inputs.Json(base, end);
+      side += "\n}\n";
+      if (FILE* f = _wfopen((path.substr(0, path.size() - 4) + L".json").c_str(), L"wb")) {
+        fwrite(side.data(), 1, side.size(), f);
+        fclose(f);
+      }
+      saved_++;
+    }
+    if (cue) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, volume);
+    g_toast.Show(ok ? L"Recording saved" : L"Recording failed", ok ? L"It's in your clip library" : L"See Logs", notifyPos);
+    finalizing_--;
+    CoUninitialize();
+  };
+  if (wait) finish();
+  else std::thread(finish).detach();
 }
 
 // ---------------- whole-match recording ----------------
@@ -1124,7 +1165,11 @@ void Recorder::OnCs2State(const Cs2State& st) {
 
 void Recorder::BeginMatch() {
   std::lock_guard lk(matchMtx_);
-  if (mw_.Active()) return;
+  std::unique_lock life(mwLifeMtx_, std::try_to_lock);
+  if (mw_.Active() || !life) {  // the last match is still being finalized: start on the next CS2 update instead
+    mt_.Reset();
+    return;
+  }
   std::wstring dir = outDir_ + L"\\Matches";
   CreateDirectoryW(dir.c_str(), nullptr);
   SYSTEMTIME t;
@@ -1148,40 +1193,52 @@ void Recorder::BeginMatch() {
 void Recorder::EndMatch(bool wait) {
   std::wstring path;
   std::string json;
+  int64_t from = 0, to = 0;
   {
     std::lock_guard lk(matchMtx_);
     if (!mw_.Active()) { mt_.Reset(); return; }
-    const int64_t base = mw_.Base(), end = QpcNow();
+    const int64_t base = mw_.Base();
+    to = QpcNow();
+    from = base < 0 ? to : base;
     std::vector<std::pair<int64_t, std::string>> ev;
     {
       std::lock_guard lk2(evMtx_);
       ev.assign(events_.begin(), events_.end());
     }
-    json = mt_.Json(base < 0 ? end : base, end, ev);
-    if (s_.recordInputs && json.size() > 3) {
-      json.resize(json.rfind('}'));  // reopen the object to add inputs
-      while (!json.empty() && (json.back() == '\n' || json.back() == ' ')) json.pop_back();
-      json += ",\n  \"inputs\": " + g_inputs.Json(base < 0 ? end : base, end) + "\n}\n";
-    }
+    json = mt_.Json(from, to, ev);
     path = mw_.Path();
     mt_.Reset();
   }
-  auto finish = [this, path, json] {
+  // everything the finisher needs, copied: it can outlive a settings reload
+  const bool inputs = s_.recordInputs;
+  const std::wstring matchDir = outDir_ + L"\\Matches", notifyPos = s_.notify.position;
+  const uint32_t limitGB = s_.storage.limitGB, days = s_.storage.deleteAfterDays;
+  const bool notify = s_.notify.clipSaved;
+  auto finish = [this, wait, path, json, from, to, inputs, matchDir, notifyPos, limitGB, days, notify]() mutable {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (!wait) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);  // own thread: stay out of the game's way
+    // a whole match of mouse input is megabytes of JSON: build it here, not on the main loop
+    if (inputs && json.size() > 3) {
+      json.resize(json.rfind('}'));  // reopen the object to add inputs
+      while (!json.empty() && (json.back() == '\n' || json.back() == ' ')) json.pop_back();
+      json += ",\n  \"inputs\": " + g_inputs.Json(from, to) + "\n}\n";
+    }
     bool ok;
     {
-      std::lock_guard lk(matchMtx_);
+      std::lock_guard lk(mwLifeMtx_);
       ok = mw_.Close();
     }
     if (ok) {
       std::wstring js = path.substr(0, path.size() - 4) + L".json";
       if (FILE* f = _wfopen(js.c_str(), L"wb")) { fwrite(json.data(), 1, json.size(), f); fclose(f); }
       matchesSaved_++;
-      EnforceStorage(outDir_ + L"\\Matches", s_.storage.limitGB, s_.storage.deleteAfterDays);
-      if (s_.notify.clipSaved) g_toast.Show(L"Match saved", L"Open it in Matches", s_.notify.position);
+      EnforceStorage(matchDir, limitGB, days);
+      if (notify) g_toast.Show(L"Match saved", L"Open it in Matches", notifyPos);
     }
+    finalizing_--;
     CoUninitialize();
   };
+  finalizing_++;  // StopPipeline / exit wait for it
   if (wait) finish();
   else std::thread(finish).detach();
 }
@@ -1310,8 +1367,12 @@ std::string Recorder::CamPreviewJson(const std::wstring& deviceId) {
   std::vector<uint8_t> f;
   UINT w = 0, h = 0;
   std::string name, err;
-  bool recording = false;
-  if (s_.webcam.enabled && running_) {
+  bool recording = false, camEnabled;
+  {
+    std::lock_guard lk(infoMtx_);  // pipe thread
+    camEnabled = s_.webcam.enabled;
+  }
+  if (camEnabled && running_) {
     // the replay owns the camera: show its frames (never open the camera a second time, that could stop it recording)
     recording = true;
     name = cam_.Name();
@@ -1332,6 +1393,7 @@ std::string Recorder::Status() {
     std::lock_guard lk(clipMtx_);
     last = lastClip_;
   }
+  std::lock_guard info(infoMtx_);  // pipe thread: settings / game / error strings
   std::ostringstream o;
   o << "{\"running\":" << (running_ ? "true" : "false") << ",\"mode\":\"" << JsonEscape(s_.recordMode)
     << "\",\"game\":\"" << JsonEscape(game_.exe) << "\",\"error\":\"" << JsonEscape(Wide(error_))

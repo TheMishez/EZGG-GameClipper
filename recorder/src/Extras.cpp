@@ -146,7 +146,12 @@ std::string MicMeter::Poll(const std::wstring& deviceId) {
   }
   char buf[64];
   snprintf(buf, sizeof(buf), "%.3f", level_.load());
-  return std::string("{\"level\":") + buf + ",\"device\":\"" + JsonEscape(name_) + "\"}";
+  std::wstring name;
+  {
+    std::lock_guard nl(nameM_);  // the meter thread sets it
+    name = name_;
+  }
+  return std::string("{\"level\":") + buf + ",\"device\":\"" + JsonEscape(name) + "\"}";
 }
 
 void MicMeter::Stop() {
@@ -173,7 +178,10 @@ void MicMeter::Loop(std::wstring deviceId) {
     if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, ps.put()))) {
       PROPVARIANT pv;
       PropVariantInit(&pv);
-      if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name_ = pv.pwszVal;
+      if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
+        std::lock_guard nl(nameM_);
+        name_ = pv.pwszVal;
+      }
       PropVariantClear(&pv);
     }
   }

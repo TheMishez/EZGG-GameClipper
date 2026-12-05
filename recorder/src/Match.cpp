@@ -87,8 +87,7 @@ void MatchWriter::Loop() {
 }
 
 bool MatchWriter::Close() {
-  if (!active_) return false;
-  active_ = false;
+  if (!active_.exchange(false)) return false;  // only one caller finalizes
   {
     std::lock_guard lk(m_);
     stop_ = true;

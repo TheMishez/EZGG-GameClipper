@@ -35,6 +35,7 @@ class MicMeter {
   std::atomic<bool> running_{false};
   std::atomic<int64_t> lastPoll_{0};
   std::atomic<float> level_{0.f};
+  std::mutex nameM_;  // own lock: Poll() holds m_ while it joins the meter thread
   std::wstring name_;
 };
 

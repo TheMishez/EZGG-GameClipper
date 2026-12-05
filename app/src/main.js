@@ -1858,7 +1858,14 @@ document.addEventListener("keydown", (e) => {
   renderNav();
   renderPage();
   await pollStatus();
-  setInterval(pollStatus, 2000);
+  // every 2 s while you're looking; every 10 s while minimized (the window has nothing to show, a game may be running)
+  let lastStatusPoll = Date.now();
+  setInterval(() => {
+    if (document.hidden && Date.now() - lastStatusPoll < 10000) return;
+    lastStatusPoll = Date.now();
+    pollStatus();
+  }, 2000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { lastStatusPoll = Date.now(); pollStatus(); } });
   showWhatsNew();
   if (!S.ui?.welcomed) {
     if (document.readyState === "complete") showWelcome();

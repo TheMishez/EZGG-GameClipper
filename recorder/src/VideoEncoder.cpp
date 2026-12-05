@@ -228,7 +228,10 @@ void VideoEncoder::PullOutput() {
     haveSeqHeader_ = false;
     return;
   }
-  if (FAILED(hr) || !odb.pSample) return;
+  if (FAILED(hr) || !odb.pSample) {
+    if (providesSamples_ && odb.pSample) odb.pSample->Release();  // the MFT's sample is ours to free
+    return;
+  }
 
   IMFSample* s = odb.pSample;
   auto pkt = std::make_shared<Packet>();
