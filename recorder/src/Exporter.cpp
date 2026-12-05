@@ -256,6 +256,7 @@ struct Spec {
   bool fadeMusic = true;
   std::vector<Overlay> overlays;
   std::vector<studio::CameraCut> cameraCuts;
+  std::vector<studio::AudioCensor> audioCensors;
   double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
   double micDuckStep = 0;
   std::vector<uint8_t> micDuckGains;
@@ -721,6 +722,20 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       }
     }
   }
+  if (o.HasKey(L"audioCensors") && o.GetNamedValue(L"audioCensors").ValueType() == JsonValueType::Array) {
+    for (const auto value : o.GetNamedArray(L"audioCensors")) {
+      if (value.ValueType() != JsonValueType::Object) continue;
+      const auto region = JsonAsObject(value);
+      const auto mode = Str(region, L"mode"), bus = Str(region, L"bus");
+      const unsigned mask = bus == L"game" ? 1u : bus == L"mic" ? 2u :
+        bus == L"music" ? 4u : bus == L"sfx" ? 8u : bus == L"all" ? 15u : 0u;
+      const double start = Num(region, L"start", -1), end = Num(region, L"end", -1);
+      if (!mask || (mode != L"mute" && mode != L"bleep") || !std::isfinite(start) ||
+          !std::isfinite(end) || start < 0 || end <= start) continue;
+      const double level = mode == L"bleep" ? std::clamp(Num(region, L"level", 18), 0.0, 100.0) / 100 : 0;
+      s.audioCensors.push_back({start, end, mask, level});
+    }
+  }
   s.duck = boolOf(o, L"duck");
   if (o.HasKey(L"limiterDb")) s.limiterCeiling = std::pow(10.0, std::clamp(Num(o, L"limiterDb", -1), -12.0, -0.1) / 20);
   s.duckLevel = std::clamp(Num(o, L"duckLevel", 30), 0.0, 100.0) / 100;
@@ -742,7 +757,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 }
 
 bool CanCopy(const Spec& s) {
-  if (s.selectedRange || s.limiterCeiling > 0) return false;
+  if (s.selectedRange || s.limiterCeiling > 0 || !s.audioCensors.empty()) return false;
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
@@ -3068,6 +3083,9 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       const double audioTime = double(audioDone) / kRate;
       const double w0 = renderRange.TimelineAt(audioTime);
       const double w1 = renderRange.TimelineAt(double(audioDone + int64_t(n)) / kRate);
+      const unsigned audible = (s.gameVol > 0 ? 1u : 0u) | (s.micVol > 0 ? 2u : 0u) |
+        (s.musicVol > 0 ? 4u : 0u) | (s.sfxVol > 0 ? 8u : 0u);
+      const auto censor = studio::AudioCensorFrames(s.audioCensors, w0, kRate, n, audible);
       for (size_t k = 0; k < tr.size(); ++k) {
         Track& t = tr[k];
         if (t.at >= w1 || t.at + t.dur <= w0 || t.closed) continue;
@@ -3097,7 +3115,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           }
           for (size_t si = 0; si < t.a.size(); ++si) {
             if (!t.a[si]) continue;
-            const double v = g * (si == 0 ? s.gameVol : s.micVol);
+            const bool muted = !censor.empty() && (censor[i].mask & (si == 0 ? 1u : 2u));
+            const double v = muted ? 0 : g * (si == 0 ? s.gameVol : s.micVol);
             for (int q = 0; q < nt; ++q) {
               float l = 0, r2 = 0;
               if (t.g->reverse) {
@@ -3127,7 +3146,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (lt < 0 || lt >= x.dur) continue;
           float l, r2;
           in->At(x.from + lt, l, r2);
-          const double g = x.vol * x.FadeAt(lt) * s.gameVol;
+          const double g = !censor.empty() && (censor[i].mask & 1u) ? 0 : x.vol * x.FadeAt(lt) * s.gameVol;
           out[i * 2] += float(l * g);
           out[i * 2 + 1] += float(r2 * g);
         }
@@ -3150,7 +3169,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           float l, r2;
           in->At(a.from + tl, l, r2);
           auto& bus = a.sfx ? sfx : mus;
-          gain *= a.sfx ? s.sfxVol : s.musicVol;
+          const bool muted = !censor.empty() && (censor[i].mask & (a.sfx ? 8u : 4u));
+          gain *= muted ? 0 : (a.sfx ? s.sfxVol : s.musicVol);
           bus[i * 2] += float(l * gain);
           bus[i * 2 + 1] += float(r2 * gain);
         }
@@ -3170,8 +3190,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           const float target = duckEnv > 0.02f ? float(s.duckLevel) : 1.f;
           duckGain += (target - duckGain) * (target < duckGain ? duckDown : duckUp);
         }
-        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf;
-        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf;
+        const float bleep = censor.empty() || censor[i].tone == 0 ? 0.f :
+          float(32768 * censor[i].tone * gf * std::sin(6.283185307179586 * 1000 * (w0 + double(i) / kRate)));
+        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf + bleep;
+        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf + bleep;
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); i += 2) {
