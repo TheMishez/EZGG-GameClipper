@@ -135,3 +135,19 @@ jobs:
           $exe = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           $tag = "v$env:APP_VERSION"
           gh release create $tag $exe.FullName --title "EZGG Game Clipper $tag" --generate-notes --target ${{ github.sha }}
+
+      - name: Publish 1.0.0 from its release branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.0'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exe = Get-Item "app/src-tauri/target/release/bundle/nsis/EZGG.Game.Clipper_1.0.0_x64-setup.exe" -ErrorAction Stop
+          $release = gh release view v1.0.0 --json isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $release.isDraft) { throw "Expected an unpublished v1.0.0 draft" }
+          gh release edit v1.0.0 --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload v1.0.0 $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit v1.0.0 --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
