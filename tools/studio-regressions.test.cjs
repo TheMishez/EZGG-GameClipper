@@ -818,3 +818,60 @@ test("custom keyframe easing survives project reload and applies to gameplay, we
   }
   near(spec.segments[0].opacity, 0.8);
 });
+
+test("motion tracking stops at cuts and skips transition overlaps", () => {
+  const { run } = loadStudio({ clips: [clip("first", 4, { type: "dissolve", dur: 0.5 }), clip("second", 4)] });
+  run("const item = { at: 1, dur: 5 };");
+  near(run("stTrackingWindow(item, 2, stTimes(), 1).stopAt"), 3.499);
+  assert.equal(run("stTrackingWindow(item, 3.75, stTimes(), 1)"), null);
+  near(run("stTrackingWindow(item, 5, stTimes(), -1).stopAt"), 4);
+});
+
+test("a tracked callout follows a moving patch, stores its keys and exports at the same positions", async () => {
+  const { run } = loadStudio({ clips: [clip("game", 2)] });
+  await run(`
+    const stage = { clientWidth: 80, clientHeight: 50, append() {} };
+    const title = { id: "callout", text: "Player", pos: "bottom", at: 0, dur: 0.5, size: 4, style: "box" };
+    const h = (_, attrs, firstChild) => ({ firstChild, remove() {} });
+    $ = (selector) => selector === "#stStage" ? stage : null;
+    document.createElement = () => ({});
+    stSession = { controller: new fixture.Controller() };
+    stSlots = () => [{ v: { _map: {}, readyState: 2, removeEventListener() {} } }];
+    stStop = stPush = toast = () => {};
+    stSeek = (t) => { stUi.t = t; };
+    stChanged = () => { stUi.revision++; };
+    requestAnimationFrame = (callback) => { queueMicrotask(callback); return 0; };
+    queueMicrotask = (callback) => Promise.resolve().then(callback);
+    cancelAnimationFrame = clearTimeout = () => {};
+    stGrab = () => {
+      const W = 80, H = 50, px = new Float32Array(W * H);
+      const offset = Math.round(stUi.t * 30);
+      for (let y = 15; y < 25; y++) for (let x = 16; x < 26; x++)
+        px[y * W + x + offset] = 120 + ((x * 97 + y * 31) % 136);
+      return { W, H, px };
+    };
+    stTrack(title, 1, "title", { x: 0.2, y: 0.3, w: 0.125, h: 0.2 }, true);
+  `);
+  assert.equal(run("st.titles.length"), 1);
+  assert.equal(run("stUi.tracking"), null);
+  assert.equal(run("title.pos"), "custom");
+  near(run('kfAt(title, "x", 0)'), 0.2625);
+  assert.ok(run('kfAt(title, "x", 0.4)') > 0.39);
+  const spec = run('stBuildSpec("track", "yt1080")');
+  assert.equal(spec.titles[0].kfEase, "linear");
+  assert.equal(spec.titles[0].pos, "custom");
+  assert.equal(spec.titles[0].kf.x.length, run("title.kf.x.length"));
+});
+
+test("retracking a blur range replaces its position keys while retaining keys outside the range", () => {
+  const { run } = loadStudio();
+  const mask = run(`
+    const mask = { box: { x: 0.2, y: 0.3, w: 0.2, h: 0.2 },
+      kf: { x: [[0, 0.2], [1, 0.3], [3, 0.45]], y: [[0, 0.3], [3, 0.3]] } };
+    stWriteTrackedPath(mask, "fxr", [[2, 0.55, 0.2], [1, 0.5, 0.1]], { w: 0.08, h: 0.1 });
+    mask;
+  `);
+  assert.deepEqual(JSON.parse(JSON.stringify(mask.kf.x)), [[0, 0.2], [1, 0.5], [2, 0.55], [3, 0.45]]);
+  near(mask.box.w, 0.08);
+  near(mask.box.h, 0.1);
+});
