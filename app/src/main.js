@@ -1236,7 +1236,10 @@ function updateChips() {
   $("#chipMark").innerHTML = "";
   $("#chipMark").append(h("kbd", {}, S.markHotkey || "None"), "Mark");
 }
+let statusPollInFlight = false;
 async function pollStatus() {
+  if (statusPollInFlight) return;
+  statusPollInFlight = true;
   try {
     status = await rec("status");
     // once: tell people their clips are H.264 because Windows can't play HEVC here, and how to get smaller files
@@ -1292,6 +1295,8 @@ async function pollStatus() {
       });
     }
     $("#statusText").append("Recorder stopped ", h("button", { class: "btn small", onclick: async () => { try { await invoke("start_recorder"); toast("Starting…"); } catch (e) { toast(String(e), 5000); } } }, "Start"));
+  } finally {
+    statusPollInFlight = false;
   }
 }
 $("#recBtn").onclick = async () => { try { if (!(await ensureRecorder())) return; await rec("record"); setTimeout(pollStatus, 400); } catch (e) { toast(String(e)); } };

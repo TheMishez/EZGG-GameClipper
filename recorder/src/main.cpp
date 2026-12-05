@@ -310,7 +310,8 @@ bool Recorder::StartPipeline(HWND window) {
     // Publish the frame timestamp and its badge count in one atomic handoff.
     deadlockBadge_.store((pts << 3) | count);
   };
-  if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); }, std::move(badge))) {
+  if (!cap_.Start([this](ID3D11Texture2D* t, int64_t pts) { enc_.Submit(t, pts); },
+                  [this] { return enc_.CanAcceptFrame(); }, std::move(badge))) {
     error_ = "Capture pipeline failed";
     return false;
   }

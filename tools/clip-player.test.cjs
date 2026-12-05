@@ -181,3 +181,32 @@ test("saved clips defer the library scan until focus and coalesce multiple saves
   await timers[1]();
   assert.deepEqual(calls, ["scan", "Last"]);
 });
+
+test("recorder status requests cannot stack while the pipe is slow", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../app/src/main.js"), "utf8");
+  const start = source.indexOf("let statusPollInFlight");
+  const end = source.indexOf('$("#recBtn").onclick', start);
+  const requests = [];
+  const element = { classList: { toggle() {} }, append() {} };
+  const context = vm.createContext({
+    status: null,
+    $: () => element,
+    h: () => ({}),
+    rec(command) {
+      assert.equal(command, "status");
+      return new Promise((resolve, reject) => requests.push({ resolve, reject }));
+    },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const stalled = context.pollStatus();
+  await context.pollStatus();
+  await context.pollStatus();
+  assert.equal(requests.length, 1);
+  requests[0].reject(new Error("Pipe unavailable"));
+  await stalled;
+  const retry = context.pollStatus();
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ running: false, mode: "games" });
+  await retry;
+  assert.equal(context.status.mode, "games");
+});

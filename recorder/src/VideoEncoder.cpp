@@ -168,12 +168,15 @@ void VideoEncoder::EventLoop() {
   CoUninitialize();
 }
 
-bool VideoEncoder::Submit(ID3D11Texture2D* nv12, int64_t pts) {
+bool VideoEncoder::CanAcceptFrame() {
   if (stopping_ || !mft_) return false;
-  if (needInput_.load() <= 0) {
-    dropped_++;
-    return false;
-  }
+  if (needInput_.load() > 0) return true;
+  dropped_++;
+  return false;
+}
+
+bool VideoEncoder::Submit(ID3D11Texture2D* nv12, int64_t pts) {
+  if (!CanAcceptFrame()) return false;
   needInput_--;
 
   com_ptr<IMFMediaBuffer> buf;
