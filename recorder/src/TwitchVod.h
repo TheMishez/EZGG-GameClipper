@@ -65,6 +65,3 @@ class LiveWatcher {
   std::shared_ptr<State> st_;
   mutable std::mutex stMtx_;
 };
-  std::mutex m_;
-  std::condition_variable cv_;
-};
