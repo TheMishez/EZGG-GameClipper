@@ -1112,3 +1112,26 @@ test("audio censors stack per bus and export independently of visual effects", (
   near(spec.audioCensors[0].start, 1);
   near(spec.audioCensors[0].end, 3);
 });
+
+test("track volume automation is independent of the master and keeps project time in range exports", () => {
+  const { run } = loadStudio({ clips: [clip("game", 8)] });
+  run(`
+    st.mix.game.vol = 80;
+    st.mix.game.points = [[2, 0.5], [4, 1.5]];
+    st.mix.mic.points = [[1, 0.25]];
+    st.masterVolume = 60;
+    const saved = stWriteProject(st);
+    st = stMigrate(stReadProjectEffects(saved));
+  `);
+  near(run("stBusAt('game', 1)"), 0.6);
+  near(run("stBusAt('game', 3)"), 0.8);
+  near(run("stBusAt('game', 5)"), 1.2);
+  near(run("stBusAt('mic', 3)"), 0.25);
+  near(run("stMasterGain()"), 0.6);
+  assert.equal(run("saved.v"), 18);
+  const spec = run("stBuildSpec('volume', 'yt1080', { start: 3, end: 6 })");
+  assert.equal(spec.masterVolume, 60);
+  assert.equal(spec.gameVolume, 80);
+  assert.equal(spec.audioAutomation.game[0][0], 2);
+  assert.equal(spec.audioAutomation.mic[0][1], 0.25);
+});

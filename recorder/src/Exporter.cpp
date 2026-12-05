@@ -238,7 +238,8 @@ struct Spec {
   std::wstring text;
   std::string textPos = "bottom";
   double textSize = 7;  // % of output height
-  double gameVol = 1, micVol = 1;
+  double gameVol = 1, micVol = 1, masterVol = 1;
+  std::array<std::vector<std::pair<double, double>>, 4> audioAutomation;
   double limiterCeiling = 0;  // linear gain, zero disables it
   double micClean = 0;  // mic noise removal strength (0 off)
   int size = 0, maxFps = 0;
@@ -722,6 +723,26 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       }
     }
   }
+  s.masterVol = std::clamp(Num(o, L"masterVolume", 100), 0.0, 200.0) / 100;
+  if (o.HasKey(L"audioAutomation") && o.GetNamedValue(L"audioAutomation").ValueType() == JsonValueType::Object) {
+    const auto automation = o.GetNamedObject(L"audioAutomation");
+    const std::array<const wchar_t*, 4> names = {L"game", L"mic", L"music", L"sfx"};
+    for (std::size_t bus = 0; bus < names.size(); ++bus) {
+      const auto name = names[bus];
+      if (!automation.HasKey(name) || automation.GetNamedValue(name).ValueType() != JsonValueType::Array) continue;
+      auto& points = s.audioAutomation[bus];
+      for (const auto value : automation.GetNamedArray(name)) {
+        if (value.ValueType() != JsonValueType::Array) continue;
+        const auto point = value.GetArray();
+        if (point.Size() != 2 || point.GetAt(0).ValueType() != JsonValueType::Number ||
+            point.GetAt(1).ValueType() != JsonValueType::Number) continue;
+        const double time = point.GetNumberAt(0), gain = point.GetNumberAt(1);
+        if (std::isfinite(time) && time >= 0 && std::isfinite(gain))
+          points.emplace_back(time, std::clamp(gain, 0.0, 2.0));
+      }
+      std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+  }
   if (o.HasKey(L"audioCensors") && o.GetNamedValue(L"audioCensors").ValueType() == JsonValueType::Array) {
     for (const auto value : o.GetNamedArray(L"audioCensors")) {
       if (value.ValueType() != JsonValueType::Object) continue;
@@ -757,7 +778,8 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
 }
 
 bool CanCopy(const Spec& s) {
-  if (s.selectedRange || s.limiterCeiling > 0 || !s.audioCensors.empty()) return false;
+  if (s.selectedRange || s.limiterCeiling > 0 || !s.audioCensors.empty() || s.masterVol != 1 ||
+      std::any_of(s.audioAutomation.begin(), s.audioAutomation.end(), [](const auto& points) { return !points.empty(); })) return false;
   for (auto& g : s.segs)
     if (g.src != s.segs[0].src || g.speed != 1 || !g.Plain()) return false;
   if (s.width || s.fill != "crop" || !s.titles.empty() || !s.audio.empty() || s.fadeStart > 0 || s.fadeEnd > 0 ||
@@ -3116,7 +3138,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           for (size_t si = 0; si < t.a.size(); ++si) {
             if (!t.a[si]) continue;
             const bool muted = !censor.empty() && (censor[i].mask & (si == 0 ? 1u : 2u));
-            const double v = muted ? 0 : g * (si == 0 ? s.gameVol : s.micVol);
+            const double v = muted ? 0 : g * (si == 0 ? s.gameVol : s.micVol) *
+              studio::VolumeAt(s.audioAutomation[si == 0 ? 0 : 1], w0 + double(i) / kRate);
             for (int q = 0; q < nt; ++q) {
               float l = 0, r2 = 0;
               if (t.g->reverse) {
@@ -3146,7 +3169,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (lt < 0 || lt >= x.dur) continue;
           float l, r2;
           in->At(x.from + lt, l, r2);
-          const double g = !censor.empty() && (censor[i].mask & 1u) ? 0 : x.vol * x.FadeAt(lt) * s.gameVol;
+          const double g = !censor.empty() && (censor[i].mask & 1u) ? 0 : x.vol * x.FadeAt(lt) * s.gameVol *
+            studio::VolumeAt(s.audioAutomation[0], w0 + double(i) / kRate);
           out[i * 2] += float(l * g);
           out[i * 2 + 1] += float(r2 * g);
         }
@@ -3170,7 +3194,8 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           in->At(a.from + tl, l, r2);
           auto& bus = a.sfx ? sfx : mus;
           const bool muted = !censor.empty() && (censor[i].mask & (a.sfx ? 8u : 4u));
-          gain *= muted ? 0 : (a.sfx ? s.sfxVol : s.musicVol);
+          gain *= muted ? 0 : (a.sfx ? s.sfxVol : s.musicVol) *
+            studio::VolumeAt(s.audioAutomation[a.sfx ? 3 : 2], w0 + double(i) / kRate);
           bus[i * 2] += float(l * gain);
           bus[i * 2 + 1] += float(r2 * gain);
         }
@@ -3197,9 +3222,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); i += 2) {
-        const double gain = limiter.Gain(std::max(std::fabs(out[i]), std::fabs(out[i + 1])));
-        pcm[i] = int16_t(std::clamp(out[i] * gain, -32768.0, 32767.0));
-        pcm[i + 1] = int16_t(std::clamp(out[i + 1] * gain, -32768.0, 32767.0));
+        const double left = out[i] * s.masterVol, right = out[i + 1] * s.masterVol;
+        const double gain = limiter.Gain(std::max(std::fabs(left), std::fabs(right)));
+        pcm[i] = int16_t(std::clamp(left * gain, -32768.0, 32767.0));
+        pcm[i + 1] = int16_t(std::clamp(right * gain, -32768.0, 32767.0));
       }
       writeAudio(pcm, int64_t(audioTime * 1e7));
       audioDone += int64_t(n);

@@ -233,6 +233,7 @@ function stChanged(full = false) {
   stStop();
   stSyncWebcams();
   stSyncInputs();
+  stSetPreviewLimiter();
   stScheduleSave();
   if (full) { stRenderInspector(); stRenderBin(); }
   stDrawTimeline();
@@ -419,6 +420,13 @@ function renderStudio(view) {
             ["♪", "Mute range", "Select an audio track in the inspector", () => stAddAudioCensor("mute")],
             ["♪", "Bleep range", "Select an audio track in the inspector", () => stAddAudioCensor("bleep")],
           ]) }, "Audio censor"),
+          h("button", { class: "btn ghost small" + (stUi.showVolume ? " on" : ""), "aria-pressed": String(!!stUi.showVolume),
+            title: "Show track volume curves", onclick: (e) => {
+              stUi.showVolume = !stUi.showVolume;
+              e.currentTarget.classList.toggle("on", stUi.showVolume);
+              e.currentTarget.setAttribute("aria-pressed", String(stUi.showVolume));
+              stDrawTimeline();
+            } }, "Volume"),
           h("button", { class: "btn ghost small", title: "Set a preview or export range", onclick: (e) => stRangeMenu(e.currentTarget) }, "Range"),
           h("button", { class: "btn ghost small", title: "Zoom to selected timeline blocks", "aria-label": "Zoom to selection", onclick: stZoomSelection }, "⌕"),
           h("button", { class: "btn ghost small" + (stUi.snap !== false ? " on" : ""), id: "stSnapBtn", title: "Snapping: blocks stick to cuts, markers and the playhead", onclick: (e) => { stUi.snap = stUi.snap === false; e.currentTarget.classList.toggle("on", stUi.snap !== false); toast(stUi.snap !== false ? "Snapping on" : "Snapping off", 1200); } }, "🧲"))),
@@ -1629,7 +1637,7 @@ function stPlace(t) {
     const sa = c.slowAudio || "tape";
     slot.v.preservesPitch = sa === "stretch";
     slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1 || still;
-    stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : stClipGain(L, i, lt) * (1 - gf) * stBus("game"), 0);
+    stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : stClipGain(L, i, lt) * (1 - gf) * stBusAt("game", t), 0);
     if (fwd && !still && slot.v.paused && slot.v.readyState >= 2) slot.v.play().catch(() => {});
     if ((!fwd || still) && !slot.v.paused) slot.v.pause();
     slot.box.style.zIndex = i === b ? 2 : 1;
@@ -2460,7 +2468,7 @@ function stSyncMusic() {
         stUi.audio.set(m.id, el);
       }
       const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx";
-      let g = (m.vol / 100) * stBus(sfx ? "sfx" : "music") * (sfx ? 1 - gfa : (1 - gf) * duckGain);
+      let g = (m.vol / 100) * stBusAt(sfx ? "sfx" : "music", t) * (sfx ? 1 - gfa : (1 - gf) * duckGain);
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
       stPreviewVolume(el, stUi.audioCensorMask & (sfx ? 8 : 4) ? 0 : g, sfx ? 2 : 1);
@@ -2614,6 +2622,123 @@ function stSetTool(t) {
   const tl = $("#stTl");
   if (tl) tl.dataset.tool = t;
 }
+const ST_VOLUME_BUSES = ["game", "mic", "music", "sfx"];
+const stMasterGain = () => (st.masterVolume ?? 100) / 100;
+function stAutomationAt(points, t) {
+  if (!points?.length) return 1;
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid][0] <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  const from = points[lo - 1] || [0, 1], to = points[lo];
+  if (!to || to[0] <= from[0]) return from[1];
+  return from[1] + (to[1] - from[1]) * clamp((t - from[0]) / (to[0] - from[0]), 0, 1);
+}
+const stBusAt = (bus, t) => stBus(bus) * stAutomationAt(st.mix[bus].points, t);
+function stVolumeLane(bus, total, pps, lockKey) {
+  const width = total * pps, W = Math.min(8192, Math.max(1, Math.ceil(width))), H = 36;
+  const name = bus === "sfx" ? "SFX" : bus[0].toUpperCase() + bus.slice(1);
+  const mix = st.mix[bus], locked = !!st.trackLocks?.[lockKey];
+  const canvas = h("canvas", { width: W, height: H, class: "st-volume-lane", tabindex: locked ? -1 : 0,
+    "aria-label": name + " volume automation", style: `left:${ST_HEAD}px;width:${width}px`,
+    title: locked ? "Unlock the track to edit automation" : "Click to add, drag to adjust, right-click to remove. Keyboard: Enter adds at playhead, arrows adjust, Delete removes." });
+  const points = () => mix.points || [];
+  let active = null, drag = null;
+  const y = (gain) => 3 + (1 - gain / 2) * (H - 6);
+  const x = (time) => time / total * W;
+  function paint() {
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#10121bad";
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "#ffffff35";
+    ctx.beginPath(); ctx.moveTo(0, y(1)); ctx.lineTo(W, y(1)); ctx.stroke();
+    ctx.strokeStyle = "#fcc800";
+    ctx.beginPath();
+    ctx.moveTo(0, y(stAutomationAt(points(), 0)));
+    for (const [time, gain] of points()) {
+      if (time >= total) break;
+      ctx.lineTo(x(time), y(gain));
+    }
+    ctx.lineTo(W, y(stAutomationAt(points(), total)));
+    ctx.stroke();
+    for (const point of points()) {
+      if (point[0] > total) break;
+      ctx.fillStyle = point === active ? "#fff" : "#fcc800";
+      ctx.beginPath(); ctx.arc(x(point[0]), y(point[1]), 3, 0, 2 * Math.PI); ctx.fill();
+    }
+  }
+  const coords = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / r.width * total, 0, total),
+      clamp(2 * (1 - ((e.clientY - r.top) * H / r.height - 3) / (H - 6)), 0, 2)];
+  };
+  const nearest = (time, gain) => points().find(([t, v]) => Math.abs(t - time) * pps < 7 && Math.abs(y(v) - y(gain)) < 7);
+  const storedAt = (time) => points().find(([t]) => Math.abs(t - time) < 0.001);
+  const save = () => { stUi.revision++; stScheduleSave(); stRefreshFrame(); };
+  function add(time, gain) {
+    const fixed = Math.round(time * 1000) / 1000;
+    active = storedAt(fixed);
+    if (!active) {
+      mix.points ??= [];
+      active = [fixed, gain];
+      mix.points.push(active);
+      mix.points.sort((a, b) => a[0] - b[0]);
+    }
+  }
+  function remove(point) {
+    stPush();
+    mix.points = points().filter((item) => item !== point);
+    active = null;
+    save(); paint();
+  }
+  canvas.addEventListener("pointerdown", (e) => {
+    if (locked || e.button !== 0) return;
+    e.stopPropagation();
+    canvas.focus({ preventScroll: true });
+    const [time, gain] = coords(e);
+    stPush();
+    active = nearest(time, gain);
+    if (!active) add(time, gain);
+    drag = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    save(); paint();
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== drag || !active) return;
+    const [time, gain] = coords(e), index = points().indexOf(active);
+    active[0] = clamp(Math.round(time * 1000) / 1000, index ? points()[index - 1][0] + 0.001 : 0,
+      Math.max(active[0], Math.min(total, (points()[index + 1]?.[0] ?? Infinity) - 0.001)));
+    active[1] = gain;
+    save(); paint();
+  });
+  canvas.addEventListener("lostpointercapture", () => { drag = null; });
+  canvas.addEventListener("contextmenu", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const point = nearest(...coords(e));
+    if (!locked && point) remove(point);
+  });
+  canvas.addEventListener("keydown", (e) => {
+    if (locked || !["Enter", "Delete", "Backspace", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Enter") {
+      stPush(); add(stUi.t, stAutomationAt(points(), stUi.t)); save();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const i = points().indexOf(active);
+      active = points()[clamp(i + (e.key === "ArrowLeft" ? -1 : 1), 0, points().length - 1)];
+    } else if (active && (e.key === "Delete" || e.key === "Backspace")) remove(active);
+    else if (active) {
+      stPush(); active[1] = clamp(active[1] + (e.key === "ArrowUp" ? 0.05 : -0.05), 0, 2); save();
+    }
+    if (active) canvas.setAttribute("aria-label", `${name} volume at ${fmtT(active[0])}, ${Math.round(active[1] * 100)}%`);
+    paint();
+  });
+  paint();
+  return canvas;
+}
+
 function stDrawTimeline() {
   const tl = $("#stTl");
   if (!tl || !stSession || !st) return;
@@ -2659,7 +2784,8 @@ function stDrawTimeline() {
       bus ? h("button", { class: "st-ms" + (st.mix[bus].mute ? " m" : ""), title: "Mute", "data-bus": bus, "data-ms": "mute" }, "M") : null,
       bus ? h("button", { class: "st-ms" + (st.mix[bus].solo ? " s" : ""), title: "Solo", "data-bus": bus, "data-ms": "solo" }, "S") : null));
   // tracks with nothing on them are drawn slim, so the busy ones get the room
-  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: `st-track k-${kind} ${extra}${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids);
+  const track = (kind, label, kids, bus, extra = "", lockKey = kind) => h("div", { class: `st-track k-${kind} ${extra}${st.trackLocks?.[lockKey] ? " st-track-locked" : ""}${kind !== "clip" && !bus && !kids.filter(Boolean).length ? " st-trk-empty" : ""}`, "data-kind": kind, "data-lock-key": lockKey }, header(label, bus, lockKey), ...kids,
+    bus && total > 0 && stUi.showVolume ? stVolumeLane(bus, total, pps, lockKey) : null);
   const isSel = (kind, id) => (stUi.sel?.id === id && (stUi.sel?.kind === kind || (kind === "clip" && stUi.sel?.kind === "clipA"))) || stUi.multi.some((x) => x.id === id && x.kind === kind);
   const block = (kind, item, x, w, body, cls = "") =>
     h("div", { class: `st-block k-${kind}${isSel(kind, item.id) ? " sel" : ""} ${cls}`, "data-id": item.id, "data-kind": kind, style: `left:${ST_HEAD + x * pps}px;width:${Math.max(6, w * pps)}px` },
@@ -3395,7 +3521,7 @@ function stSetupTimelineInput() {
     stMarkerDialog(m);
   });
   tl.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || e.target.closest(".st-replay-marker, .st-camera-cut")) return;
+    if (e.button !== 0 || e.target.closest(".st-replay-marker, .st-camera-cut, .st-volume-lane")) return;
     // Track locks are project-level and protect every edit gesture on that lane.
     const lock = e.target.closest(".st-lock");
     if (lock) {
@@ -4485,6 +4611,9 @@ function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
     duck: !!st.duck && st.duckSource === "mix", duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     ...stMicDuckExport(),
+    ...(st.masterVolume != null && st.masterVolume !== 100 ? { masterVolume: st.masterVolume } : {}),
+    audioAutomation: Object.fromEntries(ST_VOLUME_BUSES.filter((bus) => st.mix[bus].points?.length)
+      .map((bus) => [bus, st.mix[bus].points])),
     ...(st.masterLimiter ? { limiterDb: st.limiterDb ?? -1 } : {}),
     ...stPulseSpec(total),
     censors: st.fxr.filter((r) => r.censor && r.at < total).map((r) => ({ start: r.at, end: Math.min(total, r.at + r.dur),
@@ -4818,6 +4947,7 @@ function stSetPreviewLimiter() {
   if (!monitor?.node) return;
   const enabled = st.masterLimiter && !monitor.bypass;
   monitor.node.parameters.get("ceiling").value = enabled ? 10 ** ((st.limiterDb ?? -1) / 20) : 0;
+  monitor.node.parameters.get("master").value = stMasterGain();
 }
 function stPreviewVolume(media, volume, bus) {
   const monitor = stSession?.audioMonitor;
@@ -4831,7 +4961,7 @@ function stPreviewVolume(media, volume, bus) {
       monitor.routes.set(media, route);
     } catch {}
   }
-  if (!route) { media.volume = clamp(volume, 0, 1); return; }
+  if (!route) { media.volume = clamp(volume * stMasterGain(), 0, 1); return; }
   if (route.bus !== bus) {
     route.gain.disconnect();
     route.gain.connect(monitor.node, 0, bus);
@@ -4864,7 +4994,7 @@ function stPaintAudioMeters(peaks) {
       available = true;
       const t = stClipFrameTime(clip, cMap(clip).src(lt));
       const sample = micTrack[clamp(Math.floor(t * data.rate), 0, micTrack.length - 1)];
-      peak = Math.max(peak, (sample / 255) ** 2 * stClipGain(layout, i, lt) * stBus("mic"));
+      peak = Math.max(peak, (sample / 255) ** 2 * stClipGain(layout, i, lt) * stBusAt("mic", stUi.t));
     });
     mic.textContent = available && peak > 0 ? `Mic estimate · ${(20 * Math.log10(peak)).toFixed(1)} dBFS` : "Mic estimate · no signal";
   } else if (mic) mic.textContent = "Mic estimate · paused";
@@ -4885,6 +5015,10 @@ function stMixerPanel() {
   };
   const monitor = stSession?.audioMonitor;
   return panel("Mixer",
+    stSlider("Master volume", 0, 200, 1, () => st.masterVolume ?? 100, (value) => {
+      st.masterVolume = value;
+      stSetPreviewLimiter();
+    }, (value) => value + "%"),
     h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: !!st.masterLimiter, onchange: (e) => {
       stPush(); st.masterLimiter = e.target.checked; stSetPreviewLimiter(); stChanged(true);
     } }), h("span", {}, "Master limiter")),
@@ -5314,7 +5448,7 @@ function stSyncOverlays(t, gf, mode, camera) {
       if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
       v.playbackRate = fwd ? clamp(stUi.rate, 0.0625, 16) : 1;
       v.muted = o.mute || stUi.rate !== 1;
-      stPreviewVolume(v, (stUi.audioCensorMask & 1) ? 0 : (o.vol / 100) * fade * stBus("game") * (1 - gf), 0);
+      stPreviewVolume(v, (stUi.audioCensorMask & 1) ? 0 : (o.vol / 100) * fade * stBusAt("game", t) * (1 - gf), 0);
       if (fwd && v.paused) v.play().catch(() => {});
       if (!fwd && !v.paused) v.pause();
     }
@@ -5559,7 +5693,7 @@ function stMicDuckCurve() {
       const local = k * step - start, source = map.src(local);
       if (clip.slowAudio === "mute" && Math.abs(map.v(source) - 1) > 0.02) continue;
       const index = clamp(Math.floor(stClipFrameTime(clip, source) * data.rate + 1e-7), 0, peaks.length - 1);
-      const peak = (peaks[index] / 255) ** 2 * stClipGain(layout, i, local) * mic;
+      const peak = (peaks[index] / 255) ** 2 * stClipGain(layout, i, local) * mic * stAutomationAt(st.mix.mic.points, k * step);
       if (peak >= threshold) levels[k] = 1;
     }
   }
@@ -6643,7 +6777,7 @@ function stStartBleep() {
 function stSyncBleep(tone) {
   const bleep = stSession?.bleep;
   if (!bleep) return;
-  const level = stUi.playing && stUi.rate === 1 ? tone : 0;
+  const level = stUi.playing && stUi.rate === 1 ? tone * stMasterGain() : 0;
   if (level === bleep.level) return;
   bleep.level = level;
   const now = bleep.context.currentTime;

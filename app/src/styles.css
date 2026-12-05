@@ -1063,3 +1063,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-ov.st-camera-off { visibility: hidden; pointer-events: none; }
 .st-ov.st-camera-full { pointer-events: none; }
 .st-facecam-angle > .iov { visibility: hidden; }
+
+.st-volume-lane { position: absolute; top: 0; height: 100%; z-index: 3; touch-action: none; cursor: crosshair; }
+.st-track-locked .st-volume-lane { cursor: not-allowed; }
+.st-volume-lane:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
