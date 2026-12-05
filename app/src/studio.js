@@ -696,7 +696,7 @@ function stSyncWebcams() {
   }
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
-async function stAttachWebcams() {
+async function stAttachWebcams(opt = {}) {  // opt.noUndo: part of a bigger step that already saved its undo point
   const session = stSession;
   if (!session || !st || st.layoutWebcam === false || typeof clips === "undefined") return;
   const project = st;
@@ -722,7 +722,7 @@ async function stAttachWebcams() {
     const freeLayers = [2, 3].filter((n) => !project.trackLocks?.["ov:" + n]);
     if (!freeLayers.length) { delete c.camDone; continue; }
     const layer = freeLayers.find((n) => !project.overlays.some((o) => o.layer === n && o.at < at + (b - a) && o.at + o.dur > at)) || freeLayers[0];
-    if (!added) stPush();
+    if (!added && !opt.noUndo) stPush();
     const overlay = { id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
       vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off };
@@ -6791,7 +6791,7 @@ async function stBuildMontage(opt, src, say) {
   st.fadeEnd = Math.min(1, total / 10);
   stUi.pulseKey = null;
   stChanged(true);
-  stAttachWebcams();
+  await stAttachWebcams({ noUndo: true });  // the webcams are part of the montage: one Undo takes it all back
   say("");
   toast(`Montage: ${st.clips.length} moment(s), ${fmtT(total)}${bpm ? ` · ~${bpm} BPM, every cut on the beat` : ""}. Press Space to watch it.`, 5000);
   return true;

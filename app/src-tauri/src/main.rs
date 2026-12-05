@@ -1290,6 +1290,38 @@ fn low_memory(app: tauri::AppHandle, on: bool) {
     let _ = (app, on);
 }
 
+/// The Studio's voiceover records from the mic through the web view. Without this, WebView2 pops its own small
+/// "use your microphone?" bubble in the window corner; if that's missed or closed, the request never answers.
+/// It's the app's own page asking, so allow it here (Windows' own microphone privacy switch still applies).
+fn allow_microphone(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.with_webview(|wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            };
+            use webview2_com::PermissionRequestedEventHandler;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                let mut token = Default::default();
+                let _ = core.add_PermissionRequested(
+                    &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        args.PermissionKind(&mut kind)?;
+                        if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                            args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 #[tauri::command]
 fn open_path(path: String) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -1469,6 +1501,7 @@ fn main() {
             if pipe_cmd("status").is_err() {
                 let _ = spawn_recorder(app.handle());
             }
+            allow_microphone(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

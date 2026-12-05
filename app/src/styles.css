@@ -191,7 +191,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .trim-controls, .modal-actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
 .modal-actions { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
 
-.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 9px 16px; border-radius: 9px; z-index: 20; }
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 9px 16px; border-radius: 9px; z-index: 200; }  /* above dialogs, so a dialog's own messages are readable */
 
 /* ---------- editor ---------- */
 .editor { display: grid; grid-template-columns: 1fr 300px; gap: 20px; max-width: 1500px; margin: -12px auto 0; }

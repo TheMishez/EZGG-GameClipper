@@ -90,9 +90,16 @@ const stVo = { ctx: null, stream: null, node: null, mute: null, chunks: [], samp
 
 async function stVoiceOpenMic(deviceId) {
   stVoiceCloseMic();
-  const stream = await navigator.mediaDevices.getUserMedia({
+  // never wait forever: if Windows or the web view doesn't answer, say so instead of "Opening…" for good
+  let timer, late = false;
+  const ask = navigator.mediaDevices.getUserMedia({
     audio: { deviceId: deviceId ? { exact: deviceId } : undefined, channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: false },
   });
+  ask.then((s) => late && s.getTracks().forEach((t) => t.stop()), () => {});  // answered after we gave up: let the mic go
+  const stream = await Promise.race([
+    ask,
+    new Promise((_, no) => (timer = setTimeout(() => { late = true; no(new Error("the microphone didn't answer. Check Windows Settings → Privacy & security → Microphone, and that no other app is holding it")); }, 12000))),
+  ]).finally(() => clearTimeout(timer));
   const ctx = new AudioContext({ latencyHint: "interactive" });
   await ctx.audioWorklet.addModule("studio-voice-worklet.js");
   const node = new AudioWorkletNode(ctx, "studio-voice-recorder", { numberOfOutputs: 1, outputChannelCount: [1] });

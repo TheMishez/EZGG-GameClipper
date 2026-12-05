@@ -85,6 +85,7 @@ class Recorder {
   void SetClipPlayer(HWND window);
   int ClipSeconds() const { return (int)s_.clipSeconds; }
   bool IsRecording() const { return running_; }
+  bool MatchRecording() const { return mw_.Active(); }  // a match or Record (F9) recording is being written
   // also called from the pipe thread: copies taken under infoMtx_
   std::wstring Game() const { std::lock_guard lk(infoMtx_); return game_.exe; }
   std::wstring Mode() const { std::lock_guard lk(infoMtx_); return s_.recordMode; }
@@ -1671,6 +1672,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
   regRecordKey();
 
   bool run = true;
+  bool reloadPending = false;  // settings changed during a recording
   while (run) {
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
     g_loopBeat = QpcNow();
@@ -1689,11 +1691,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
       else if ((m.message == WM_HOTKEY && m.wParam == kRecordHotkeyId) || m.message == WM_APP_RECORD) rec.ToggleRecord();
       else if (m.message == WM_APP_SAVE) rec.SaveClip(rec.ClipSeconds(), L"");
       else if (m.message == WM_APP_RELOAD) {
-        Log("Reloading settings");
-        rec.Stop();
-        rec.Start();
-        regRecordKey();
+        // restarting the capture would end a recording in progress: hold the new settings until it stops
+        if (rec.MatchRecording()) {
+          if (!reloadPending) Log("Settings saved; they apply when the recording stops");
+          reloadPending = true;
+        } else {
+          reloadPending = false;
+          Log("Reloading settings");
+          rec.Stop();
+          rec.Start();
+          regRecordKey();
+        }
       }
+    }
+    if (reloadPending && !rec.MatchRecording()) {  // the recording ended: now apply the settings saved during it
+      reloadPending = false;
+      PostThreadMessageW(GetCurrentThreadId(), WM_APP_RELOAD, 0, 0);
     }
     rec.Tick();
     {
