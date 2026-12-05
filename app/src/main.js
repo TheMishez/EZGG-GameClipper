@@ -1915,6 +1915,24 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["1.0.5", [
+    "🎬 One-click montage (Studio → Clips → Make a montage): pick your clips and a song, and the Studio builds the edit for you. Your best moments, cut on the beat, with a Hype, Smooth or Clean style, trimmed to fit the song. One undo puts your timeline back",
+    "🎙 Voiceover recording (Studio → Audio → Record a voiceover): talk over your video while it plays, with a 3-2-1 countdown and a level meter. Takes go on their own Voice track, and the game and music get quieter while you speak, in the preview and the export",
+    "Studio: the Music tab is now Audio, with clear sections for Music, Sound effects, Voiceover and the Sound visualizer. Re-adding something from “In this project” puts it back on its own track",
+    "8 new Studio effects: Suspense creep, Double take, Pixel dissolve, Vertigo, 8-bit palette, Golden hour, Bleach bypass and Moonlit",
+    "New Settings → Recording → Advanced → GPU priority: Recording first (the default), Balanced, or Game first",
+    "Less load on your game while recording: smarter screen capture on Windows 11, a smoother webcam, a leaner encoder, and the ⌨ Inputs overlay reads your keys and mouse in small batches instead of one at a time",
+    "If the recorder ever crashes, it now starts itself again, so clipping keeps working for the rest of your session even with the app closed",
+    "Recordings that stop early (a full drive, an antivirus scan) are kept and play up to that point, and you get a warning in-game. The recorder also waits much longer before giving up on a busy disk",
+    "Fixed: “Clip now” and the status could fail with “Recorder not running” while the recorder was busy, and the clip hotkey could stall when a CS2 match ended",
+    "Fixed: a few rare crashes when settings were saved while recording, and F9 recordings are saved without pausing the recorder",
+    "Exports and clips that fail are reported and removed, instead of leaving a broken file with frozen video, missing sound or 0 bytes",
+    "Twitch: stopping no longer hangs when Twitch can't be reached, and VOD highlights never overwrite earlier ones",
+    "Updates download more reliably on slow connections and are checked before they install",
+    "Big libraries keep their thumbnails, waveforms and spectrums (only a size cap applies now), and leftover export files are cleaned up",
+    "Settings and starred clips are saved safely, so a crash or power cut can't corrupt them. Deleting or renaming a clip also cleans up its thumbnail",
+    "Smoother app: copying, loading matches and big input timelines no longer freeze the window, and it checks on the recorder less often while minimized",
+  ]],
   ["0.1.141", [
     "Community buttons at the bottom of the sidebar (and on the About page): join the EZGGco Discord or follow @EZGGco on X",
   ]],
@@ -2062,7 +2080,9 @@ async function showWhatsNew(force) {
   if (!items.length) return remember();
   const previousFocus = document.activeElement;
   const notes = h("div", { class: "wn-notes", tabindex: 0, role: "region", "aria-label": "Release notes" },
-    items.map(([, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))));
+    items.map(([ver, list]) => h("div", { class: "wn-sec" },
+      items.length > 1 ? h("h4", { class: "wn-ver" }, "v" + ver) : null,
+      h("ul", {}, list.map((x) => h("li", {}, x))))));
   const done = h("button", { class: "btn", onclick: close }, "Nice!");
   const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) close(); } },
     h("div", { class: "cf-box wn-box", role: "dialog", "aria-modal": "true", "aria-labelledby": "wnTitle",

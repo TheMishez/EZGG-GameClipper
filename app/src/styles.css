@@ -840,6 +840,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .wn-box > .wn-top, .wn-box > .cf-btns { flex: none; }
 .wn-notes { min-height: 0; overflow-y: auto; overflow-wrap: anywhere; overscroll-behavior: contain; padding-right: 8px; }
 .wn-top { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.wn-ver { margin: 4px 0 6px; font-size: 12px; letter-spacing: .04em; color: var(--muted, #9aa); }
 .wn-sec ul { margin: 0 0 10px 18px; padding: 0; display: grid; gap: 7px; font-size: 13.5px; }
 button.st-fxitem { color: var(--text); font: inherit; }
 .st-fxitem i { color: #b04cff; }
