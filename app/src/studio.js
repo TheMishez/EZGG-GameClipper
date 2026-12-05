@@ -6664,6 +6664,23 @@ const ST_FXR_PRESETS = [
   ["Soft focus", { blur: 0.38, glow: 0.48, rampIn: 0.3, rampOut: 0.45 }, "Color & Light"],
   ["Impact flash", { lightFlash: 0.7, rampIn: 0.02, rampOut: 0.35 }, "Color & Light"],
   ["Teal shadows", { splitAmt: 0.55, splitSh: "#167e92", splitHi: "#f4b179", contrast: 1.12, vignette: 0.28 }, "Color & Light"],
+  ["Suspense creep", {
+    vignette: 0.55, sat: 0.77,
+    kf: { zoom: [[0, 1], [0.8, 1.18], [1, 1]], strength: [[0, 0], [0.25, 1], [0.85, 1], [1, 0]] },
+  }, "Animated"],
+  ["Double take", {
+    kf: { zoom: [[0, 1], [0.16, 1.19], [0.35, 1], [0.53, 1.27], [0.86, 1]],
+      zoomBlur: [[0, 0], [0.09, 0.3], [0.2, 0], [0.47, 0.5], [0.62, 0]] },
+  }, "Animated"],
+  ["Pixel dissolve", {
+    kf: { pixelate: [[0, 0], [0.35, 0.22], [0.65, 0.9], [1, 0]],
+      posterize: [[0, 0], [0.65, 0.78], [1, 0]], chroma: [[0, 0], [0.66, 0.28], [1, 0]] },
+  }, "Animated"],
+  ["Vertigo", { zoom: 1.28, zoomBlur: 0.32, panY: -0.35, vignette: 0.42, rampIn: 0.55, rampOut: 0.4 }, "Motion"],
+  ["8-bit palette", { pixelate: 0.36, posterize: 0.83, sat: 1.25, contrast: 1.15, rampIn: 0.16, rampOut: 0.16 }, "Distortion"],
+  ["Golden hour", { temp: 0.42, hi: -0.18, sh: 0.12, glow: 0.23, splitAmt: 0.32, splitSh: "#7f5471", splitHi: "#ffd087" }, "Color & Light"],
+  ["Bleach bypass", { sat: 0.38, contrast: 1.34, hi: 0.12, sh: -0.22, grain: 0.26 }, "Color & Light"],
+  ["Moonlit", { temp: -0.42, exposure: -0.25, sat: 0.67, splitAmt: 0.48, splitSh: "#304d88", splitHi: "#b6daf2", vignette: 0.36 }, "Color & Light"],
   ["Censor", { pixelate: 0.8, rampIn: 0, rampOut: 0 }, "Utility"],
 ];
 
