@@ -1915,6 +1915,9 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["1.0.6", [
+    "🔊 New, higher-quality sounds for clip saved, clip failed, recording start and stop, marks and mic mute: richer stereo tones with a camera-shutter click, at the same volume as before. Try them in Settings → Notifications → Sounds with ▶",
+  ]],
   ["1.0.5", [
     "🎬 One-click montage (Studio → Clips → Make a montage): pick your clips and a song, and the Studio builds the edit for you. Your best moments, cut on the beat, with a Hype, Smooth or Clean style, trimmed to fit the song. One undo puts your timeline back",
     "🎙 Voiceover recording (Studio → Audio → Record a voiceover): talk over your video while it plays, with a 3-2-1 countdown and a level meter. Takes go on their own Voice track, and the game and music get quieter while you speak, in the preview and the export",
