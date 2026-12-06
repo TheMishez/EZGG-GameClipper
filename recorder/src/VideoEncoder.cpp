@@ -37,6 +37,7 @@ bool VideoEncoder::Init(ID3D11Device*, IMFDXGIDeviceManager* mgr, UINT adapterVe
   needInput_ = 0;
   haveSeqHeader_ = false;
   outType_ = nullptr;
+  ownSample_ = nullptr;
   loopDone_ = {};
   subtype_ = (s.codec == L"h264") ? MFVideoFormat_H264 : MFVideoFormat_HEVC;
 
@@ -200,13 +201,20 @@ bool VideoEncoder::Submit(ID3D11Texture2D* nv12, int64_t pts) {
 
 void VideoEncoder::PullOutput() {
   MFT_OUTPUT_DATA_BUFFER odb{};
-  com_ptr<IMFSample> own;
   if (!providesSamples_) {
+    // one output sample reused for every frame (outSize_ can be 8 MB: don't allocate that 60+ times a second)
+    if (!ownSample_) {
+      com_ptr<IMFMediaBuffer> b;
+      if (FAILED(MFCreateSample(ownSample_.put())) || FAILED(MFCreateMemoryBuffer(outSize_, b.put()))) {
+        ownSample_ = nullptr;
+        return;
+      }
+      ownSample_->AddBuffer(b.get());
+    }
     com_ptr<IMFMediaBuffer> b;
-    MFCreateSample(own.put());
-    MFCreateMemoryBuffer(outSize_, b.put());
-    own->AddBuffer(b.get());
-    odb.pSample = own.get();
+    if (SUCCEEDED(ownSample_->GetBufferByIndex(0, b.put()))) b->SetCurrentLength(0);
+    ownSample_->DeleteAllItems();  // no stale CleanPoint / time from the last frame
+    odb.pSample = ownSample_.get();
   }
   DWORD status = 0;
   HRESULT hr = mft_->ProcessOutput(0, 1, &odb, &status);
@@ -220,7 +228,10 @@ void VideoEncoder::PullOutput() {
     haveSeqHeader_ = false;
     return;
   }
-  if (FAILED(hr) || !odb.pSample) return;
+  if (FAILED(hr) || !odb.pSample) {
+    if (providesSamples_ && odb.pSample) odb.pSample->Release();  // the MFT's sample is ours to free
+    return;
+  }
 
   IMFSample* s = odb.pSample;
   auto pkt = std::make_shared<Packet>();
@@ -319,6 +330,7 @@ void VideoEncoder::Stop() {
   if (auto sd = mft_.try_as<IMFShutdown>()) sd->Shutdown();
   gen_ = nullptr;
   mft_ = nullptr;
+  ownSample_ = nullptr;
   cb_ = nullptr;
 }
 

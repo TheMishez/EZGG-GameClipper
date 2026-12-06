@@ -1,10 +1,17 @@
 #include "Inputs.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <set>
 
 static constexpr int64_t kKeep = 3LL * 3600 * 10'000'000;  // 3 h (whole matches / long recordings)
 static constexpr int64_t kBin = 83'333;                    // mouse movement summed per 1/120 s
+// A 1-8 kHz mouse sends 1000-8000 reports a second. Handling each as its own message wakes this thread that
+// often and has been linked to in-game stutter, so the thread sleeps this long and then reads the whole batch.
+static constexpr DWORD kBatchMs = 4;
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 // game keys only: never log typing
 static const char* KeyName(USHORT vk) {
@@ -47,9 +54,26 @@ void InputRecorder::Loop() {
       {0x01, 0x02, RIDEV_INPUTSINK, hwnd_},  // mouse
   };
   if (!RegisterRawInputDevices(dev, 2, sizeof(RAWINPUTDEVICE))) Log("Input overlay: raw input unavailable");
+  // Sleep() is ~15.6 ms by default; a high-resolution timer (Windows 10 1803+) really waits 4 ms
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  auto pause = [timer] {
+    LARGE_INTEGER due;
+    due.QuadPart = -int64_t(kBatchMs) * 10'000;  // relative, 100 ns units
+    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, kBatchMs + 50);
+    else Sleep(kBatchMs);
+  };
   ready_ = true;
-  MSG m;
-  while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m);
+  for (bool run = true; run;) {
+    MsgWaitForMultipleObjectsEx(0, nullptr, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    Drain();
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_QUIT) { run = false; break; }
+      DispatchMessageW(&m);  // WM_CLOSE etc. (a WM_INPUT already read by Drain is skipped in OnInput)
+    }
+    if (run) pause();  // let reports pile up: one wake-up per batch instead of one per report
+  }
+  if (timer) CloseHandle(timer);
   ready_ = false;
 }
 
@@ -70,6 +94,26 @@ void InputRecorder::OnInput(HRAWINPUT h) {
   if (GetRawInputData(h, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1) return;
   const int64_t now = QpcNow();
   std::lock_guard lk(m_);
+  Record(ri, now);
+  Trim(now);
+}
+
+void InputRecorder::Drain() {
+  while (true) {
+    UINT size = UINT(rawBuf_.size() * sizeof(uint64_t));
+    auto* first = reinterpret_cast<RAWINPUT*>(rawBuf_.data());
+    const UINT n = GetRawInputBuffer(first, &size, sizeof(RAWINPUTHEADER));
+    if (n == 0 || n == UINT(-1)) return;
+    // one timestamp for the batch: at most a few ms late, plenty for the overlay
+    const int64_t now = QpcNow();
+    std::lock_guard lk(m_);
+    RAWINPUT* ri = first;
+    for (UINT i = 0; i < n; ++i, ri = NEXTRAWINPUTBLOCK(ri)) Record(*ri, now);
+    Trim(now);
+  }
+}
+
+void InputRecorder::Record(const RAWINPUT& ri, int64_t now) {
   if (ri.header.dwType == RIM_TYPEKEYBOARD) {
     USHORT vk = ri.data.keyboard.VKey;
     const char* name = KeyName(vk);
@@ -102,7 +146,6 @@ void InputRecorder::OnInput(HRAWINPUT h) {
       binY_ += mo.lLastY;
     }
   }
-  Trim(now);
 }
 
 void InputRecorder::Trim(int64_t now) {
@@ -116,10 +159,12 @@ std::string InputRecorder::Json(int64_t start, int64_t end) {
   std::string o = "{\"v\":1,\"keys\":[";
   char buf[96];
   bool first = true;
+  // both lists are in time order and can hold hours of input: jump to the clip instead of walking all of it
+  const auto keyFrom = std::lower_bound(keys_.begin(), keys_.end(), start, [](const Key& k, int64_t t) { return k.t < t; });
   // keys already held when the clip starts
   std::set<std::string> heldAtStart;
-  for (auto& k : keys_) {
-    if (k.t >= start) break;
+  for (auto it = keys_.begin(); it != keyFrom; ++it) {
+    const auto& k = *it;
     if (!strncmp(k.name, "Wheel", 5)) continue;
     if (k.down) heldAtStart.insert(k.name); else heldAtStart.erase(k.name);
   }
@@ -128,16 +173,17 @@ std::string InputRecorder::Json(int64_t start, int64_t end) {
     o += buf;
     first = false;
   }
-  for (auto& k : keys_) {
-    if (k.t < start || k.t > end) continue;
+  for (auto it = keyFrom; it != keys_.end() && it->t <= end; ++it) {
+    const auto& k = *it;
     snprintf(buf, sizeof(buf), "%s[%.3f,\"%s\",%d]", first ? "" : ",", double(k.t - start) / 1e7, k.name, k.down ? 1 : 0);
     o += buf;
     first = false;
   }
   o += "],\"mouse\":[";
   first = true;
-  for (auto& mv : moves_) {
-    if (mv.t < start || mv.t > end) continue;
+  const auto moveFrom = std::lower_bound(moves_.begin(), moves_.end(), start, [](const Move& m, int64_t t) { return m.t < t; });
+  for (auto it = moveFrom; it != moves_.end() && it->t <= end; ++it) {
+    const auto& mv = *it;
     snprintf(buf, sizeof(buf), "%s[%.3f,%d,%d]", first ? "" : ",", double(mv.t - start) / 1e7, mv.dx, mv.dy);
     o += buf;
     first = false;

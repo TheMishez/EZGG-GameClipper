@@ -167,6 +167,10 @@ bool AudioTrack::OpenClient() {
 bool AudioTrack::Init(const AudioSource& src, int stream, uint32_t kbps, float gain, PacketCb cb, MixBus* writeBus,
                       std::vector<MixBus*> readBuses) {
   aac_ = nullptr;
+  outSample_ = nullptr;
+  outBuf_ = nullptr;
+  outSize_ = 0;
+  encodeErrLogged_ = false;
   src_ = src;
   loopback_ = src.kind != AudioSource::Mic;
   stream_ = stream;
@@ -300,8 +304,12 @@ void AudioTrack::Encode(const int16_t* pcm, UINT32 frames) {
     s->SetSampleDuration(int64_t(n) * 10'000'000 / kRate);
     HRESULT hr = aac_->ProcessInput(0, s.get(), 0);
     if (hr == MF_E_NOTACCEPTING) {
-      Pull();
-      aac_->ProcessInput(0, s.get(), 0);
+      Pull();  // make room, then try once more
+      hr = aac_->ProcessInput(0, s.get(), 0);
+    }
+    if (FAILED(hr) && !encodeErrLogged_) {  // this chunk is lost: say so once instead of silently drifting
+      Log("Audio '%s': encoder refused %u frames (0x%08X)", src_.label, n, (unsigned)hr);
+      encodeErrLogged_ = true;
     }
     Pull();
     fed_ += n;
@@ -314,14 +322,24 @@ void AudioTrack::Pull() {
   MFT_OUTPUT_STREAM_INFO info{};
   aac_->GetOutputStreamInfo(0, &info);
   const DWORD size = std::max<DWORD>(info.cbSize, 8192);
+  // one output sample reused (this runs every 10 ms per track; the bytes are copied into each packet)
+  if (!outSample_ || outSize_ < size) {
+    outSample_ = nullptr;
+    outBuf_ = nullptr;
+    if (FAILED(MFCreateSample(outSample_.put())) || FAILED(MFCreateMemoryBuffer(size, outBuf_.put()))) {
+      outSample_ = nullptr;
+      outBuf_ = nullptr;
+      return;
+    }
+    outSample_->AddBuffer(outBuf_.get());
+    outSize_ = size;
+  }
+  IMFSample* s = outSample_.get();
+  IMFMediaBuffer* b = outBuf_.get();
   while (true) {
-    com_ptr<IMFSample> s;
-    com_ptr<IMFMediaBuffer> b;
-    MFCreateSample(s.put());
-    MFCreateMemoryBuffer(size, b.put());
-    s->AddBuffer(b.get());
+    b->SetCurrentLength(0);
     MFT_OUTPUT_DATA_BUFFER odb{};
-    odb.pSample = s.get();
+    odb.pSample = s;
     DWORD status = 0;
     HRESULT hr = aac_->ProcessOutput(0, 1, &odb, &status);
     if (odb.pEvents) odb.pEvents->Release();
@@ -414,6 +432,9 @@ void AudioTrack::Stop() {
   capture_ = nullptr;
   client_ = nullptr;
   aac_ = nullptr;
+  outSample_ = nullptr;
+  outBuf_ = nullptr;
+  outSize_ = 0;
   cb_ = nullptr;
   pending_.clear();
   if (event_) { CloseHandle(event_); event_ = nullptr; }

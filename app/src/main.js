@@ -200,9 +200,9 @@ function changed(path) {
     try {
       await invoke("save_settings", { settings: S });
       const n = $("#savedNote");
-      n.textContent = "✓ Saved";
+      n.textContent = status.matchRecording || status.manualRecording ? "✓ Saved · applies when the recording stops" : "✓ Saved";
       n.style.opacity = 1;
-      setTimeout(() => (n.style.opacity = 0), 1500);
+      setTimeout(() => (n.style.opacity = 0), status.matchRecording || status.manualRecording ? 3500 : 1500);
       updateChips();
     } catch (e) { toast("Couldn't save: " + e); }
   }, 700);
@@ -322,6 +322,11 @@ const PAGES = [
         { k: "video.speedQuality", type: "range", label: "Encoder preset", min: 0, max: 100, step: 10,
           fmt: (v) => (v <= 20 ? "Fastest" : v <= 60 ? "Balanced" : "Quality"), desc: "Slower presets trade GPU time for quality." },
         { k: "video.keyframeSec", type: "seg", label: "Keyframe every", desc: "1 s gives exact cuts.", options: [[1, "1 s"], [2, "2 s"], [4, "4 s"]] },
+        { k: "video.gpuPriority", type: "seg", label: "GPU priority", desc: () => ({
+            7: "Recording first: clips stay smooth even when the game maxes out your graphics card. Can cost a frame or two in GPU-heavy games.",
+            3: "Balanced: the game and the recording share the graphics card.",
+            0: "Game first: the game's frames always go first. If your GPU is at 100%, clips may drop frames (see Dropped frames above)." })[get("video.gpuPriority") ?? 7],
+          options: [[7, "Recording first"], [3, "Balanced"], [0, "Game first"]] },
         { k: "maxBufferMB", type: "select", label: "RAM cap", desc: "The buffer never grows past this.",
           options: [[1024, "1 GB"], [2048, "2 GB"], [4096, "4 GB"], [8192, "8 GB"]] },
       ] },
@@ -842,7 +847,7 @@ function cameraPreview() {
   const stop = () => { clearInterval(timer); timer = null; };
   const tick = async () => {
     if (!box.isConnected) return stop();
-    if (busy || !on) return;
+    if (busy || !on || document.hidden) return;  // minimized: no camera pictures nobody sees
     busy = true;
     try {
       const r = await rec("campreview\t" + (get("webcam.device") || ""));
@@ -1212,6 +1217,8 @@ function startMeter() {
   const bars = $$("#meter i");
   let busy = false, downUntil = 0;
   meterTimer = setInterval(async () => {
+    if (!bars.length || !bars[0].isConnected) return stopMeter();  // left the page: stop listening to the mic
+    if (document.hidden) return;  // minimized: don't keep the recorder's mic meter running
     if (busy || Date.now() < downUntil) return; // one call at a time; back off while the recorder is off
     busy = true;
     let lvl = 0, name = "";
@@ -1851,7 +1858,14 @@ document.addEventListener("keydown", (e) => {
   renderNav();
   renderPage();
   await pollStatus();
-  setInterval(pollStatus, 2000);
+  // every 2 s while you're looking; every 10 s while minimized (the window has nothing to show, a game may be running)
+  let lastStatusPoll = Date.now();
+  setInterval(() => {
+    if (document.hidden && Date.now() - lastStatusPoll < 10000) return;
+    lastStatusPoll = Date.now();
+    pollStatus();
+  }, 2000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { lastStatusPoll = Date.now(); pollStatus(); } });
   showWhatsNew();
   if (!S.ui?.welcomed) {
     if (document.readyState === "complete") showWelcome();
@@ -1901,6 +1915,24 @@ function subtitleSettings() {
 
 // ---------------- what's new (shown once after an update) ----------------
 const WHATS_NEW = [
+  ["1.0.5", [
+    "🎬 One-click montage (Studio → Clips → Make a montage): pick your clips and a song, and the Studio builds the edit for you. Your best moments, cut on the beat, with a Hype, Smooth or Clean style, trimmed to fit the song. One undo puts your timeline back",
+    "🎙 Voiceover recording (Studio → Audio → Record a voiceover): talk over your video while it plays, with a 3-2-1 countdown and a level meter. Takes go on their own Voice track, and the game and music get quieter while you speak, in the preview and the export",
+    "Studio: the Music tab is now Audio, with clear sections for Music, Sound effects, Voiceover and the Sound visualizer. Re-adding something from “In this project” puts it back on its own track",
+    "8 new Studio effects: Suspense creep, Double take, Pixel dissolve, Vertigo, 8-bit palette, Golden hour, Bleach bypass and Moonlit",
+    "New Settings → Recording → Advanced → GPU priority: Recording first (the default), Balanced, or Game first",
+    "Less load on your game while recording: smarter screen capture on Windows 11, a smoother webcam, a leaner encoder, and the ⌨ Inputs overlay reads your keys and mouse in small batches instead of one at a time",
+    "If the recorder ever crashes, it now starts itself again, so clipping keeps working for the rest of your session even with the app closed",
+    "Recordings that stop early (a full drive, an antivirus scan) are kept and play up to that point, and you get a warning in-game. The recorder also waits much longer before giving up on a busy disk",
+    "Fixed: “Clip now” and the status could fail with “Recorder not running” while the recorder was busy, and the clip hotkey could stall when a CS2 match ended",
+    "Fixed: a few rare crashes when settings were saved while recording, and F9 recordings are saved without pausing the recorder",
+    "Exports and clips that fail are reported and removed, instead of leaving a broken file with frozen video, missing sound or 0 bytes",
+    "Twitch: stopping no longer hangs when Twitch can't be reached, and VOD highlights never overwrite earlier ones",
+    "Updates download more reliably on slow connections and are checked before they install",
+    "Big libraries keep their thumbnails, waveforms and spectrums (only a size cap applies now), and leftover export files are cleaned up",
+    "Settings and starred clips are saved safely, so a crash or power cut can't corrupt them. Deleting or renaming a clip also cleans up its thumbnail",
+    "Smoother app: copying, loading matches and big input timelines no longer freeze the window, and it checks on the recorder less often while minimized",
+  ]],
   ["0.1.141", [
     "Community buttons at the bottom of the sidebar (and on the About page): join the EZGGco Discord or follow @EZGGco on X",
   ]],
@@ -2048,7 +2080,9 @@ async function showWhatsNew(force) {
   if (!items.length) return remember();
   const previousFocus = document.activeElement;
   const notes = h("div", { class: "wn-notes", tabindex: 0, role: "region", "aria-label": "Release notes" },
-    items.map(([, list]) => h("div", { class: "wn-sec" }, h("ul", {}, list.map((x) => h("li", {}, x))))));
+    items.map(([ver, list]) => h("div", { class: "wn-sec" },
+      items.length > 1 ? h("h4", { class: "wn-ver" }, "v" + ver) : null,
+      h("ul", {}, list.map((x) => h("li", {}, x))))));
   const done = h("button", { class: "btn", onclick: close }, "Nice!");
   const bg = h("div", { class: "cf-bg", onclick: (e) => { if (e.target === bg) close(); } },
     h("div", { class: "cf-box wn-box", role: "dialog", "aria-modal": "true", "aria-labelledby": "wnTitle",

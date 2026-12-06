@@ -79,6 +79,10 @@ class AudioTrack {
   HANDLE event_ = nullptr;  // used by process loopback
   uint32_t defaultGen_ = 0;
   com_ptr<IMFTransform> aac_;
+  com_ptr<IMFSample> outSample_;  // reused by Pull()
+  com_ptr<IMFMediaBuffer> outBuf_;
+  DWORD outSize_ = 0;
+  bool encodeErrLogged_ = false;
   std::thread th_;
   std::atomic<bool> running_{false};
   int64_t base_ = -1;             // QPC time of frame 0

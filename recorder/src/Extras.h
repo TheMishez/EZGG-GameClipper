@@ -35,6 +35,7 @@ class MicMeter {
   std::atomic<bool> running_{false};
   std::atomic<int64_t> lastPoll_{0};
   std::atomic<float> level_{0.f};
+  std::mutex nameM_;  // own lock: Poll() holds m_ while it joins the meter thread
   std::wstring name_;
 };
 
@@ -45,5 +46,8 @@ std::string ListMonitorsJson();
 // Delete oldest clips over the size limit / older than N days. Starred clips
 // (sidecar json with "starred": true) are never deleted.
 void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days);
+// Trims the regenerable caches in %APPDATA% (thumbnails, waveforms, spectrums, mic previews):
+// old entries and anything over a per-folder size cap, oldest first. Run once in the background.
+void PruneCaches();
 // {"usedBytes":..,"freeBytes":..,"clips":..}
 std::string StorageJson(const std::wstring& dir);

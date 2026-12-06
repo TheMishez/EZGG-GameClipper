@@ -65,6 +65,7 @@ function createInputOverlay(host, getTime, position = null) {
   host.append(root);
 
   let model = null, on = true, raf = 0, finishDrag = null;
+  let lastT = NaN, lastW = -1; // skip redrawing while the video is paused and nothing moved
   const fit = () => {
     const p = readPosition();
     // exactly in proportion to the picture (like the export), so what you size here is what you get
@@ -116,8 +117,10 @@ function createInputOverlay(host, getTime, position = null) {
     if (!root.isConnected) return cancelAnimationFrame(raf);
     raf = requestAnimationFrame(draw);
     if (!model || !on) return;
+    const t = getTime(), w = host.clientWidth;
+    if (t === lastT && w === lastW) return;
+    lastT = t; lastW = w;
     fit();
-    const t = getTime();
     for (const k in keyEls) keyEls[k].classList.toggle("on", heldAt(model.tl[k], t));
     mL.classList.toggle("on", heldAt(model.tl.LMB, t));
     mR.classList.toggle("on", heldAt(model.tl.RMB, t));
@@ -147,8 +150,8 @@ function createInputOverlay(host, getTime, position = null) {
   };
   draw();
   return {
-    setData(inputs) { model = inputs && (inputs.keys?.length || inputs.mouse?.length) ? inputModel(inputs) : null; root.classList.toggle("hidden", !model || !on); },
-    setVisible(v) { on = v; root.classList.toggle("hidden", !model || !on); },
+    setData(inputs) { lastT = NaN; model = inputs && (inputs.keys?.length || inputs.mouse?.length) ? inputModel(inputs) : null; root.classList.toggle("hidden", !model || !on); },
+    setVisible(v) { lastT = NaN; on = v; root.classList.toggle("hidden", !model || !on); },
     hasData: () => !!model,
     dispose() { finishDrag?.(); cancelAnimationFrame(raf); model = null; root.remove(); },
   };

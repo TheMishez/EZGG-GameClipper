@@ -18,8 +18,9 @@ class Webcam {
   void Stop();
   bool Running() const { return running_; }
   com_ptr<IMFMediaType> OutputType() { return enc_.OutputType(); }
-  const std::string& Name() const { return name_; }
-  const std::string& Error() const { return error_; }
+  // copies: the capture thread can set the error while the app's status poll reads it
+  std::string Name() const { std::lock_guard lk(infoM_); return name_; }
+  std::string Error() const { std::lock_guard lk(infoM_); return error_; }
   const std::wstring& DeviceId() const { return devId_; }
   // newest frame as NV12 (w x h, tightly packed) for the Settings preview. Asking makes the loop keep copies
   // for the next 3 s (it doesn't copy frames nobody looks at).
@@ -33,7 +34,11 @@ class Webcam {
   com_ptr<IMFSourceReader> reader_;
   com_ptr<ID3D11Device> dev_;
   com_ptr<ID3D11DeviceContext> ctx_;
-  com_ptr<ID3D11Texture2D> staging_;
+  // a few CPU-writable textures in turn: Map() on one the GPU is still copying from would stall the
+  // device the screen capture shares with us
+  static constexpr int kStaging = 3;
+  com_ptr<ID3D11Texture2D> staging_[kStaging];
+  int nextStaging_ = 0;
   static constexpr int kPool = 6;
   com_ptr<ID3D11Texture2D> tex_[kPool];
   int next_ = 0;
@@ -42,7 +47,9 @@ class Webcam {
   std::thread th_;
   std::atomic<bool> running_{false}, loopDone_{true};
   bool abandoned_ = false;  // a stuck camera thread was left behind; the webcam stays off until restart
+  mutable std::mutex infoM_;  // guards name_ / error_
   std::string name_, error_;
+  void SetError(std::string e) { std::lock_guard lk(infoM_); error_ = std::move(e); }
   std::wstring devId_;
   std::mutex snapM_;
   std::vector<uint8_t> snap_;

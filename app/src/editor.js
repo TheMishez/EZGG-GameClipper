@@ -14,6 +14,7 @@ const ED_PRESETS = {
 let ed = null; // editor project
 let edPlay = { idx: 0, raf: 0, playing: false };
 let edExportTimer = null;
+let edResizeBound = false;
 
 function newProject(clipList) {
   return {
@@ -129,7 +130,8 @@ function renderEditor() {
   ov.setVisible(S.ui?.showInputs !== false);
   setupCropDrag();
   loadDurations().then(() => { drawTimeline(); seekOut(0); updateMode(); });
-  window.addEventListener("resize", drawOverlay);
+  // once for the whole app (it used to be added on every open), and only while the editor is up
+  if (!edResizeBound) { edResizeBound = true; window.addEventListener("resize", () => { if (ed && $("#edVideo")) drawOverlay(); }); }
 }
 
 function panel(title, ...kids) { return h("div", { class: "ed-panel" }, h("h3", {}, title), ...kids); }

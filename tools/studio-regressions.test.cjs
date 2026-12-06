@@ -6,6 +6,7 @@ const vm = require("node:vm");
 
 const studioEffects = readFileSync(join(__dirname, "../app/src/studio-effects.js"), "utf8");
 const studio = readFileSync(join(__dirname, "../app/src/studio.js"), "utf8");
+const studioVoice = readFileSync(join(__dirname, "../app/src/studio-voice.js"), "utf8");
 
 function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
   let drawCount = 0;
@@ -26,6 +27,7 @@ function loadStudio({ clips = [], markers = [], viewport = 800 } = {}) {
   });
   vm.runInContext(studioEffects, context, { filename: "studio-effects.js" });
   vm.runInContext(studio, context, { filename: "studio.js" });
+  vm.runInContext(studioVoice, context, { filename: "studio-voice.js" });
   const run = (code) => vm.runInContext(code, context);
   run("st = stMigrate(Object.assign(newStudio(), fixture)); stDrawTimeline = onDraw;");
   return { run, timeline, slider, draws: () => drawCount };
@@ -1186,4 +1188,73 @@ test("audio scrub bursts stop at the latest requested pointer position", () => {
   run("now = 1140; stTick()");
   assert.equal(run("stUi.playing"), false);
   near(run("stUi.t"), 3);
+});
+
+test("a voiceover take follows the Mic bus and lowers game and music under it in preview and export", () => {
+  const { run } = loadStudio({ clips: [clip("first", 6), clip("second", 6)] });
+  run(`st.music.push({ id: "song", src: "song.mp3", name: "Song", track: "music", at: 0, from: 0, srcDur: 60, dur: 12, vol: 80, fadeIn: 0, fadeOut: 0 });
+       st.music.push({ id: "vo", src: "vo.wav", name: "Take 1", track: "voice", at: 3, from: 0, srcDur: 4, dur: 4, vol: 100, fadeIn: 0, fadeOut: 0 });
+       st.voiceDuck = 35; stUi.revision++;`);
+  const spec = run("stBuildSpec('QA', 'yt1080')");
+  const take = spec.audio.find((a) => a.track === "voice");
+  assert.ok(take, "the take is exported on its own track");
+  assert.ok(spec.voiceDuckGains.length > 10 && spec.voiceDuckStep >= 0.02);
+  // no waveform yet (no recorder in the test): the whole take lowers the game and music
+  near(run("stVoiceDuckGain(0)"), 1);
+  assert.ok(Math.abs(run("stVoiceDuckGain(5)") - 0.35) < 0.01);
+  assert.ok(run("stVoiceDuckGain(11.9)") > 0.99, "back to full level after the take");
+  // the preview curve is the same one the export gets
+  const i = Math.round(5 / spec.voiceDuckStep);
+  assert.ok(Math.abs(spec.voiceDuckGains[i] / 255 - run("stVoiceDuckGain(5)")) < 0.01);
+  // turning it off (100%) sends nothing
+  run("st.voiceDuck = 100; stUi.revision++;");
+  assert.equal(run("stBuildSpec('QA', 'yt1080')").voiceDuckGains, undefined);
+});
+
+test("music ducking under the clip mic ignores voiceover takes, and takes stay on the Voice track", () => {
+  const { run } = loadStudio({ clips: [clip("first", 6)] });
+  run(`st.duck = true; st.duckSource = "mic";
+       st.music.push({ id: "vo", src: "vo.wav", name: "Take 1", track: "voice", at: 0, from: 0, srcDur: 4, dur: 4, vol: 100, fadeIn: 0, fadeOut: 0 });`);
+  assert.equal(run("stMicDuckCurve()"), null);
+  assert.equal(run("stTrackFits({ track: 'voice' }, 'music')"), false);
+  assert.equal(run("stTrackFits({ track: 'music' }, 'voice')"), false);
+  assert.equal(run("stTrackFits({ track: 'music' }, 'sfx')"), true);
+  assert.equal(run("stTrackFits({ track: 'voice' }, 'voice')"), true);
+});
+
+test("montage moments merge nearby kills and score multi-kills higher", async () => {
+  const { run } = loadStudio();
+  run(`probeMedia = async () => ({ dur: 30, w: 16, h: 9 });
+       clips.push({ path: "a.mp4", name: "a", events: [{ t: 5, type: "kill" }, { t: 6.5, type: "kill" }, { t: 20, type: "kill" }, { t: 25, type: "mark" }] });`);
+  const parts = await run(`stHighlightParts([{ path: "a.mp4", name: "a" }], { kills: true, marks: false, before: 2, after: 1 })`);
+  assert.equal(parts.length, 2);
+  assert.deepEqual([parts[0].a, parts[0].b, parts[0].score], [3, 7.5, 2]);
+  assert.deepEqual([parts[1].a, parts[1].b, parts[1].score], [18, 21, 1]);
+  const withMarks = await run(`stHighlightParts([{ path: "a.mp4", name: "a" }], { kills: true, marks: true, before: 2, after: 1 })`);
+  assert.equal(withMarks.length, 3);
+});
+
+test("a montage builds up to the best moment, cuts on the song's beat and fits the song", async () => {
+  const { run } = loadStudio();
+  // a 20 s song at 120 BPM: a sharp hit every half second in a 50-per-second waveform
+  run(`probeMedia = async () => ({ dur: 30, w: 16, h: 9 });
+       probeDur = async () => 20;
+       const wave = new Uint8Array(1000).map((_, i) => (i % 25 === 0 ? 255 : 20));
+       stPeaks = () => ({ rate: 50, streams: [wave] });
+       stChanged = () => { stUi.revision++; }; stAttachWebcams = () => {}; toast = () => {}; stStop = () => {}; globalThis.performance ??= { now: () => Date.now() };
+       for (const [path, kills] of [["one.mp4", [5]], ["three.mp4", [5, 6, 7]], ["two.mp4", [5, 6]], ["one-b.mp4", [9]], ["one-c.mp4", [12]], ["two-b.mp4", [4, 5]]])
+         clips.push({ path, name: path, modified: clips.length, events: kills.map((t) => ({ t, type: "kill" })) });`);
+  const made = await run(`stBuildMontage({ from: "all", marks: false, before: 2, after: 1.2, order: "build", every: 2, style: "hype", fit: true,
+    song: { src: "song.mp3", name: "Song" } }, clips.map((c) => ({ path: c.path, name: c.name })), () => {})`);
+  assert.equal(made, true);
+  const total = run("stTotal()");
+  assert.ok(total <= 20 + 0.05, "fits the song: " + total);
+  assert.equal(run("st.clips[st.clips.length - 1].src"), "three.mp4", "the triple kill comes last");
+  // every switch between clips lands on a 2-beat (1 s) grid
+  const cuts = run("(() => { const L = stTimes(); return st.clips.slice(0, -1).map((c, i) => L.start[i] + L.dur[i] - L.tr[i]); })()");
+  for (const t of cuts) assert.ok(Math.abs(t - Math.round(t)) < 0.03, "cut at " + t + " is on the beat");
+  const song = run("st.music.find((m) => m.track === 'music')");
+  assert.ok(song.pulse > 0 && song.pulseEvery === 2);
+  near(song.dur, Math.min(20, total));
+  assert.equal(run("stUi.undo.length"), 1, "one undo step takes the whole montage back");
 });

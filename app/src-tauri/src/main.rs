@@ -47,7 +47,7 @@ fn default_settings() -> Value {
         "video": {
             "codec": "hevc", "encoder": "auto", "rateControl": "vbr",
             "bitrateKbps": 45000, "maxBitrateKbps": 60000, "quality": 70, "speedQuality": 50,
-            "fps": 60, "outputHeight": 0, "keyframeSec": 1, "monitor": 0, "captureCursor": false
+            "fps": 60, "outputHeight": 0, "keyframeSec": 1, "monitor": 0, "captureCursor": false, "gpuPriority": 7
         },
         "audio": {
             "desktop": true, "mic": true, "bitrateKbps": 160,
@@ -161,6 +161,19 @@ fn spawn_recorder(app: &tauri::AppHandle) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Write-then-rename, so a crash or a concurrent reader (the recorder reloading settings,
+/// the library reading a sidecar) never sees a half-written JSON file.
+fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    if let Err(e) = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn get_settings() -> Value {
     let mut s = default_settings();
@@ -194,7 +207,7 @@ fn save_settings_blocking(app: tauri::AppHandle, settings: Value) -> Result<(), 
     let reload = recorder_settings_changed(get_settings(), settings.clone());
     fs::create_dir_all(app_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(settings_path(), text).map_err(|e| e.to_string())?;
+    write_atomic(&settings_path(), text.as_bytes()).map_err(|e| e.to_string())?;
     let autostart = settings
         .get("startWithWindows")
         .and_then(|v| v.as_bool())
@@ -352,6 +365,43 @@ fn studio_export_command(app: &tauri::AppHandle, mut cmd: String) -> Result<Stri
     Ok(value.to_string())
 }
 
+/// Saves a Studio voiceover take (a WAV sent as the raw request body) to <clips folder>\Voiceovers.
+#[tauri::command]
+async fn save_voiceover(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("no audio received".into());
+    };
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" || bytes.len() > 1 << 30 {
+        return Err("that isn't a WAV recording".into());
+    }
+    let name: String = request
+        .headers()
+        .get("x-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("Voiceover")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " -_".contains(*c))
+        .take(80)
+        .collect();
+    let name = if name.trim().is_empty() { "Voiceover".to_string() } else { name.trim().to_string() };
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let dir = PathBuf::from(output_dir_blocking()).join("Voiceovers");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut path = dir.join(format!("{name}.wav"));
+        for n in 2..1000 {
+            if !path.exists() {
+                break;
+            }
+            path = dir.join(format!("{name} ({n}).wav"));
+        }
+        write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn studio_export(app: tauri::AppHandle, cmd: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || studio_export_command(&app, cmd))
@@ -387,7 +437,11 @@ fn start_recorder(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn output_dir() -> String {
+async fn output_dir() -> String {
+    tauri::async_runtime::spawn_blocking(output_dir_blocking).await.unwrap_or_default()
+}
+
+fn output_dir_blocking() -> String {
     if let Ok(s) = pipe_cmd("status") {
         if let Ok(v) = serde_json::from_str::<Value>(&s) {
             if let Some(d) = v.get("outputDir").and_then(|d| d.as_str()) {
@@ -553,15 +607,30 @@ fn delete_clip(path: String) -> Result<(), String> {
     if !path.to_lowercase().ends_with(".mp4") {
         return Err("not a clip".into());
     }
-    let _ = fs::remove_file(PathBuf::from(&path).with_extension("json"));
-    let _ = fs::remove_file(cam_path(&PathBuf::from(&path)));
-    fs::remove_file(path).map_err(|e| e.to_string())
+    let clip = PathBuf::from(&path);
+    // the library thumbnail is keyed by name + size, so look it up before the clip is gone
+    let thumb = fs::metadata(&clip).ok().and_then(|m| {
+        let stem = clip.file_stem()?.to_str()?.to_string();
+        Some(app_dir().join("thumbs").join(format!("{}_{}.jpg", stem, m.len())))
+    });
+    fs::remove_file(&clip).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(clip.with_extension("json"));
+    let _ = fs::remove_file(cam_path(&clip));
+    if let Some(t) = thumb { let _ = fs::remove_file(t); }
+    Ok(())
 }
 
 // ---------------- sharing ----------------
 /// Puts the clip file on the clipboard, so Ctrl+V in Discord / Explorer pastes it.
 #[tauri::command]
-fn copy_clip(path: String) -> Result<(), String> {
+async fn copy_clip(path: String) -> Result<(), String> {
+    // PowerShell takes about a second to start: never on the UI thread
+    tauri::async_runtime::spawn_blocking(move || copy_clip_blocking(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn copy_clip_blocking(path: String) -> Result<(), String> {
     let lit = path.replace('\'', "''");
     let mut cmd = std::process::Command::new("powershell");
     cmd.args([
@@ -695,13 +764,50 @@ async fn install_update(app: tauri::AppHandle, url: String) -> Result<(), String
     let dest = std::env::temp_dir().join("EZGG-Game-Clipper-Setup.exe");
     let d2 = dest.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let bytes = http()
-            .get(&url)
-            .send()
-            .map_err(|e| e.to_string())?
-            .bytes()
+        // streamed with a per-read stall timeout (no cap on the total time, so a slow connection
+        // still finishes), checked, and only then put where it will be run
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("EZGG-Game-Clipper")
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(60))
+            .build()
             .map_err(|e| e.to_string())?;
-        fs::write(&d2, &bytes).map_err(|e| e.to_string())
+        let mut resp = client.get(&url).send().map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("download failed ({})", resp.status()));
+        }
+        let total = resp.content_length().unwrap_or(0);
+        let part = d2.with_extension("exe.part");
+        let res = (|| -> Result<(), String> {
+            let mut f = fs::File::create(&part).map_err(|e| e.to_string())?;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut done: u64 = 0;
+            let mut head = [0u8; 2];
+            loop {
+                let k = resp.read(&mut buf).map_err(|e| e.to_string())?;
+                if k == 0 {
+                    break;
+                }
+                if done == 0 && k >= 2 {
+                    head.copy_from_slice(&buf[..2]);
+                }
+                f.write_all(&buf[..k]).map_err(|e| e.to_string())?;
+                done += k as u64;
+            }
+            f.sync_all().map_err(|e| e.to_string())?;
+            if total > 0 && done != total {
+                return Err("the download was cut off, try again".into());
+            }
+            if &head != b"MZ" {
+                return Err("the download isn't an installer, try again later".into());
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+        fs::rename(&part, &d2).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -719,7 +825,12 @@ fn app_version(app: tauri::AppHandle) -> String {
 
 /// Whole-match recordings: <clips folder>\Matches\*.mp4 + .json summary
 #[tauri::command]
-fn list_matches(dir: String) -> Vec<Value> {
+async fn list_matches(dir: String) -> Vec<Value> {
+    // every sidecar is read in full (long matches carry MBs of inputs): off the UI thread
+    tauri::async_runtime::spawn_blocking(move || list_matches_blocking(dir)).await.unwrap_or_default()
+}
+
+fn list_matches_blocking(dir: String) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mdir = PathBuf::from(&dir).join("Matches");
     if let Ok(rd) = fs::read_dir(&mdir) {
@@ -764,12 +875,17 @@ fn star_clip(path: String, starred: bool) -> Result<(), String> {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(json!({}));
     v["starred"] = json!(starred);
-    fs::write(js, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    write_atomic(&js, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Key/mouse timeline saved next to a clip (for the input overlay), or null
 #[tauri::command]
-fn clip_inputs(path: String) -> Value {
+async fn clip_inputs(path: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || clip_inputs_blocking(path)).await.unwrap_or(Value::Null)
+}
+
+fn clip_inputs_blocking(path: String) -> Value {
     fs::read_to_string(PathBuf::from(path).with_extension("json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -1174,6 +1290,38 @@ fn low_memory(app: tauri::AppHandle, on: bool) {
     let _ = (app, on);
 }
 
+/// The Studio's voiceover records from the mic through the web view. Without this, WebView2 pops its own small
+/// "use your microphone?" bubble in the window corner; if that's missed or closed, the request never answers.
+/// It's the app's own page asking, so allow it here (Windows' own microphone privacy switch still applies).
+fn allow_microphone(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.with_webview(|wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            };
+            use webview2_com::PermissionRequestedEventHandler;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                let mut token = Default::default();
+                let _ = core.add_PermissionRequested(
+                    &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        args.PermissionKind(&mut kind)?;
+                        if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                            args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 #[tauri::command]
 fn open_path(path: String) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -1192,14 +1340,27 @@ fn rename_clip(path: String, name: String) -> Result<String, String> {
         .chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    if clean.is_empty() {
+        return Err("enter a name".into());
+    }
     let p = PathBuf::from(&path);
-    let np = p.with_file_name(format!("{}.mp4", clean.trim()));
+    let np = p.with_file_name(format!("{clean}.mp4"));
     if np.exists() {
         return Err("a clip with that name already exists".into());
     }
     fs::rename(&p, &np).map_err(|e| e.to_string())?;
     let _ = fs::rename(p.with_extension("json"), np.with_extension("json"));
     let _ = fs::rename(cam_path(&p), cam_path(&np));
+    // carry the library thumbnail over instead of orphaning it and re-decoding the clip
+    if let (Ok(m), Some(old), Some(new)) = (
+        fs::metadata(&np),
+        p.file_stem().and_then(|s| s.to_str()),
+        np.file_stem().and_then(|s| s.to_str()),
+    ) {
+        let t = app_dir().join("thumbs");
+        let _ = fs::rename(t.join(format!("{old}_{}.jpg", m.len())), t.join(format!("{new}_{}.jpg", m.len())));
+    }
     Ok(np.display().to_string())
 }
 
@@ -1236,7 +1397,14 @@ fn cs2_cfg_file() -> Option<PathBuf> { None }
 
 /// For the Matches setup card: is CS2 installed, is our file there (with this port), is CS2 running right now?
 #[tauri::command]
-fn cs2_status(port: u16) -> Value {
+async fn cs2_status(port: u16) -> Value {
+    // runs tasklist: keep it off the window's main thread
+    tauri::async_runtime::spawn_blocking(move || cs2_status_blocking(port))
+        .await
+        .unwrap_or_else(|_| json!({ "found": false, "installed": false, "portOk": false, "running": false }))
+}
+
+fn cs2_status_blocking(port: u16) -> Value {
     let f = cs2_cfg_file();
     let text = f.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
     let mut running = false;
@@ -1333,6 +1501,7 @@ fn main() {
             if pipe_cmd("status").is_err() {
                 let _ = spawn_recorder(app.handle());
             }
+            allow_microphone(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1343,6 +1512,7 @@ fn main() {
             recorder,
             clip_player_open,
             studio_export,
+            save_voiceover,
             start_recorder,
             output_dir,
             list_clips,

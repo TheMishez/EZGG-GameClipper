@@ -14,7 +14,7 @@ bool Cs2Gsi::Start(uint16_t port, EventCb cb) {
   WSADATA wsa;
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
   SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (s == INVALID_SOCKET) return false;
+  if (s == INVALID_SOCKET) { WSACleanup(); return false; }
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
@@ -22,6 +22,7 @@ bool Cs2Gsi::Start(uint16_t port, EventCb cb) {
   if (bind(s, (sockaddr*)&addr, sizeof(addr)) != 0 || listen(s, 8) != 0) {
     Log("CS2 GSI: can't listen on port %u", port);
     closesocket(s);
+    WSACleanup();  // Start can be retried (settings change), keep the WSAStartup count balanced
     return false;
   }
   sock_ = s;

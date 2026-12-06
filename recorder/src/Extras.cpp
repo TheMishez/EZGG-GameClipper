@@ -1,4 +1,5 @@
 #include "Extras.h"
+#include "Settings.h"
 
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -146,7 +147,12 @@ std::string MicMeter::Poll(const std::wstring& deviceId) {
   }
   char buf[64];
   snprintf(buf, sizeof(buf), "%.3f", level_.load());
-  return std::string("{\"level\":") + buf + ",\"device\":\"" + JsonEscape(name_) + "\"}";
+  std::wstring name;
+  {
+    std::lock_guard nl(nameM_);  // the meter thread sets it
+    name = name_;
+  }
+  return std::string("{\"level\":") + buf + ",\"device\":\"" + JsonEscape(name) + "\"}";
 }
 
 void MicMeter::Stop() {
@@ -173,7 +179,10 @@ void MicMeter::Loop(std::wstring deviceId) {
     if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, ps.put()))) {
       PROPVARIANT pv;
       PropVariantInit(&pv);
-      if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name_ = pv.pwszVal;
+      if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
+        std::lock_guard nl(nameM_);
+        name_ = pv.pwszVal;
+      }
       PropVariantClear(&pv);
     }
   }
@@ -300,14 +309,15 @@ static uintmax_t CamSize(const fs::path& clip) {
 
 void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   if (!limitGB && !days) return;
-  struct Item { fs::path p; uintmax_t size; fs::file_time_type t; };
+  struct Item { fs::path p; uintmax_t size; uintmax_t mp4Size; fs::file_time_type t; };
   std::vector<Item> clips;
   uintmax_t total = 0;
   std::error_code ec;
   for (auto& e : fs::directory_iterator(dir, ec)) {
     if (!e.is_regular_file() || _wcsicmp(e.path().extension().c_str(), L".mp4")) continue;
     if (IsCamFile(e.path())) continue;  // a clip's webcam file goes with its clip
-    Item it{e.path(), e.file_size(ec), e.last_write_time(ec)};
+    const uintmax_t sz = e.file_size(ec);
+    Item it{e.path(), sz, sz, e.last_write_time(ec)};
     it.size += CamSize(it.p);
     total += it.size;
     clips.push_back(it);
@@ -315,9 +325,13 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
   std::sort(clips.begin(), clips.end(), [](auto& a, auto& b) { return a.t < b.t; });  // oldest first
   const auto now = fs::file_time_type::clock::now();
   const uintmax_t limit = uintmax_t(limitGB) << 30;
-  for (auto& c : clips) {
+  const std::wstring thumbs = AppDataDir() + L"\\thumbs\\";
+  for (size_t i = 0; i < clips.size(); ++i) {
+    auto& c = clips[i];
     bool tooOld = days && (now - c.t) > std::chrono::hours(24) * days;
-    bool overSize = limitGB && total > limit;
+    // never size-evict the newest clip: it's the one that was just saved, and deleting it
+    // right after the "Clip saved" toast is worse than running a little over the limit
+    bool overSize = limitGB && total > limit && i + 1 < clips.size();
     if (!tooOld && !overSize) continue;
     if (IsStarred(c.p)) continue;
     fs::path js = c.p;
@@ -326,8 +340,49 @@ void EnforceStorage(const std::wstring& dir, uint32_t limitGB, uint32_t days) {
       total -= c.size;
       fs::remove(js, ec);
       fs::remove(CamPath(c.p), ec);
+      fs::remove(thumbs + c.p.stem().wstring() + L"_" + std::to_wstring(c.mp4Size) + L".jpg", ec);
       Log("Storage cleanup: deleted %s", Utf8(c.p.filename().wstring()).c_str());
     }
+  }
+}
+
+void PruneCaches() {
+  struct Cache { const wchar_t* sub; int maxDays; uintmax_t capMB; };
+  // Everything here is rebuilt on demand; transcripts (subs) are expensive to redo and stay.
+  // Thumbnails, waveforms and spectrums have no age limit, only a generous size cap (tens of
+  // thousands of clips), so big libraries keep them. Cache hits refresh a file's date, so the
+  // cap removes what hasn't been used the longest. Mic previews are throwaway renders.
+  static const Cache kCaches[] = {
+      {L"thumbs", 0, 1024}, {L"peaks", 0, 512}, {L"spectrum", 0, 1024}, {L"mic-preview", 14, 1024}};
+  const auto now = fs::file_time_type::clock::now();
+  for (const auto& c : kCaches) {
+    struct Item { fs::path p; uintmax_t size; fs::file_time_type t; };
+    std::vector<Item> items;
+    uintmax_t total = 0;
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(AppDataDir() + L"\\" + c.sub, ec)) {
+      std::error_code ec2;
+      if (!e.is_regular_file(ec2)) continue;
+      Item it{e.path(), e.file_size(ec2), e.last_write_time(ec2)};
+      if (ec2) continue;
+      total += it.size;
+      items.push_back(std::move(it));
+    }
+    std::sort(items.begin(), items.end(), [](auto& a, auto& b) { return a.t < b.t; });  // oldest first
+    const uintmax_t cap = c.capMB << 20;
+    int removed = 0;
+    for (auto& it : items) {
+      const auto age = now - it.t;
+      // never touch a file written in the last hour: it may be in use or being built right now
+      if (age < std::chrono::hours(1)) continue;
+      const bool tooOld = c.maxDays > 0 && age > std::chrono::hours(24) * c.maxDays;
+      if (!tooOld && total <= cap) continue;
+      if (fs::remove(it.p, ec)) {
+        total -= it.size;
+        removed++;
+      }
+    }
+    if (removed) Log("Cache cleanup: removed %d old file(s) from %s", removed, Utf8(c.sub).c_str());
   }
 }
 

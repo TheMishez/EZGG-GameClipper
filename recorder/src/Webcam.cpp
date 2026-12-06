@@ -48,27 +48,30 @@ std::string ListCamerasJson() {
 bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11Device* dev, IMFDXGIDeviceManager* mgr,
                    UINT vendor, const VideoSettings& base, VideoEncoder::PacketCb cb) {
   Stop();
-  error_.clear();
+  SetError({});
   if (abandoned_) {
-    error_ = "The webcam got stuck last time. Restart the clipper to use it again.";
+    SetError("The webcam got stuck last time. Restart the clipper to use it again.");
     return false;
   }
   auto cams = EnumCameras();
   if (cams.empty()) {
-    error_ = "No webcam found";
+    SetError("No webcam found");
     Log("Webcam: none found");
     return false;
   }
   IMFActivate* pick = cams[0].get();
   for (auto& c : cams)
     if (!deviceId.empty() && AttrString(c.get(), MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK) == deviceId) pick = c.get();
-  name_ = Utf8(AttrString(pick, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME));
+  {
+    std::lock_guard lk(infoM_);
+    name_ = Utf8(AttrString(pick, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME));
+  }
   devId_ = AttrString(pick, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
   TheCamPreview().Stop();  // the Settings preview may be holding this camera: recording comes first
 
   HRESULT hr = pick->ActivateObject(IID_PPV_ARGS(src_.put()));
   if (FAILED(hr)) {
-    error_ = "Couldn't open the webcam. Another app may be using it, or camera access is off in Windows privacy settings.";
+    SetError("Couldn't open the webcam. Another app may be using it, or camera access is off in Windows privacy settings.");
     Log("Webcam: ActivateObject failed 0x%08X", (unsigned)hr);
     return false;
   }
@@ -78,7 +81,7 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
   ra->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, FALSE);
   hr = MFCreateSourceReaderFromMediaSource(src_.get(), ra.get(), reader_.put());
   if (FAILED(hr)) {
-    error_ = "Couldn't read from the webcam";
+    SetError("Couldn't read from the webcam");
     Log("Webcam: source reader failed 0x%08X", (unsigned)hr);
     src_->Shutdown();
     src_ = nullptr;
@@ -114,7 +117,7 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
   MFSetAttributeSize(out.get(), MF_MT_FRAME_SIZE, w_, h_);
   hr = reader_->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, out.get());
   if (FAILED(hr)) {
-    error_ = "The webcam's video format isn't supported";
+    SetError("The webcam's video format isn't supported");
     Log("Webcam: NV12 %ux%u not available 0x%08X", w_, h_, (unsigned)hr);
     Stop();
     return false;
@@ -131,11 +134,13 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_STAGING;
   td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  if (FAILED(dev_->CreateTexture2D(&td, nullptr, staging_.put()))) {
-    error_ = "Webcam texture setup failed";
-    Stop();
-    return false;
-  }
+  for (auto& st : staging_)
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, st.put()))) {
+      SetError("Webcam texture setup failed");
+      Stop();
+      return false;
+    }
+  nextStaging_ = 0;
   td.Usage = D3D11_USAGE_DEFAULT;
   td.CPUAccessFlags = 0;
   td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER;
@@ -143,7 +148,7 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
     if (FAILED(dev_->CreateTexture2D(&td, nullptr, t.put()))) {
       td.BindFlags = D3D11_BIND_RENDER_TARGET;  // older drivers
       if (FAILED(dev_->CreateTexture2D(&td, nullptr, t.put()))) {
-        error_ = "Webcam texture setup failed";
+        SetError("Webcam texture setup failed");
         Stop();
         return false;
       }
@@ -158,14 +163,14 @@ bool Webcam::Start(const std::wstring& deviceId, UINT height, UINT fps, ID3D11De
   vs.keyframeSec = 1;
   vs.outputHeight = 0;
   if (!enc_.Init(dev_.get(), mgr, vendor, vs, w_, h_, std::move(cb))) {
-    error_ = "No hardware encoder free for the webcam";
+    SetError("No hardware encoder free for the webcam");
     Stop();
     return false;
   }
   running_ = true;
   loopDone_ = false;
   th_ = std::thread([this] { Loop(); });
-  Log("Webcam: %s at %ux%u %ufps (%s)", name_.c_str(), w_, h_, fps, enc_.Name().c_str());
+  Log("Webcam: %s at %ux%u %ufps (%s)", Name().c_str(), w_, h_, fps, enc_.Name().c_str());
   return true;
 }
 
@@ -193,18 +198,20 @@ bool Webcam::Upload(IMFSample* s, ID3D11Texture2D*& out) {
     for (UINT y = 0; y < h_ * 3 / 2; ++y) memcpy(snap_.data() + size_t(y) * w_, src + size_t(y) * pitch, w_);
   }
 
+  ID3D11Texture2D* staging = staging_[nextStaging_].get();
+  nextStaging_ = (nextStaging_ + 1) % kStaging;
   D3D11_MAPPED_SUBRESOURCE m{};
-  bool ok = SUCCEEDED(ctx_->Map(staging_.get(), 0, D3D11_MAP_WRITE, 0, &m));
+  bool ok = SUCCEEDED(ctx_->Map(staging, 0, D3D11_MAP_WRITE, 0, &m));
   if (ok) {
     BYTE* dst = static_cast<BYTE*>(m.pData);
     for (UINT y = 0; y < h_; ++y) memcpy(dst + size_t(y) * m.RowPitch, src + size_t(y) * pitch, w_);  // Y
     const BYTE* uvSrc = src + size_t(pitch) * h_;
     BYTE* uvDst = dst + size_t(m.RowPitch) * h_;
     for (UINT y = 0; y < h_ / 2; ++y) memcpy(uvDst + size_t(y) * m.RowPitch, uvSrc + size_t(y) * pitch, w_);  // UV
-    ctx_->Unmap(staging_.get(), 0);
+    ctx_->Unmap(staging, 0);
     ID3D11Texture2D* t = tex_[next_].get();
     next_ = (next_ + 1) % kPool;
-    ctx_->CopyResource(t, staging_.get());
+    ctx_->CopyResource(t, staging);
     out = t;
   }
   locked2d ? b2->Unlock2D() : buf->Unlock();
@@ -222,7 +229,7 @@ void Webcam::Loop() {
     if (!running_) break;
     if (FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM))) {
       if (++fails > 20) {
-        error_ = "The webcam stopped sending video (unplugged, or another app took it)";
+        SetError("The webcam stopped sending video (unplugged, or another app took it)");
         Log("Webcam: read failed 0x%08X, stopping the webcam", (unsigned)hr);
         break;
       }
@@ -266,7 +273,7 @@ void Webcam::Stop() {
   reader_ = nullptr;
   src_ = nullptr;
   for (auto& t : tex_) t = nullptr;
-  staging_ = nullptr;
+  for (auto& st : staging_) st = nullptr;
   ctx_ = nullptr;
   dev_ = nullptr;
 }

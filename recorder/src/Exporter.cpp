@@ -184,6 +184,7 @@ struct AudioItem {  // music / sound effects, placed on the output timeline
   std::wstring src;
   double at = 0, from = 0, dur = 0, vol = 1, fadeIn = 0, fadeOut = 0;
   bool sfx = false;  // SFX bus (never ducked) instead of the music bus
+  bool voice = false;  // a recorded voiceover: mic bus level, never ducked, lowers game + music
 };
 
 struct OverlayLook {
@@ -261,6 +262,8 @@ struct Spec {
   double musicVol = 1, sfxVol = 1;  // bus levels (game / mic use gameVol / micVol)
   double micDuckStep = 0;
   std::vector<uint8_t> micDuckGains;
+  double voiceDuckStep = 0;
+  std::vector<uint8_t> voiceDuckGains;  // game + music level under the voiceover (255 = full)
   bool duck = false;
   double duckLevel = 0.3;  // music level while game sound / voice is playing
   double cutFade = 0;      // tiny audio fade at plain cuts (no pops)
@@ -519,6 +522,7 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       a.fadeIn = std::clamp(Num(ao, L"fadeIn", 0), 0.0, 30.0);
       a.fadeOut = std::clamp(Num(ao, L"fadeOut", 0), 0.0, 30.0);
       a.sfx = Str(ao, L"track") == L"sfx";
+      a.voice = Str(ao, L"track") == L"voice";
       if (!a.src.empty() && a.dur > 0.05) s.audio.push_back(a);
     }
   auto boolOf = [&](JsonObject const& x, const wchar_t* k) {
@@ -720,6 +724,18 @@ bool Parse(const std::string& json, Spec& s, std::string& err) {
       for (const auto gain : gains) {
         const double value = gain.ValueType() == JsonValueType::Number ? gain.GetNumber() : 255;
         s.micDuckGains.push_back(uint8_t(std::clamp(value, 0.0, 255.0)));
+      }
+    }
+  }
+  s.voiceDuckStep = Num(o, L"voiceDuckStep", 0);
+  if (std::isfinite(s.voiceDuckStep) && s.voiceDuckStep >= 0.02 &&
+      o.HasKey(L"voiceDuckGains") && o.GetNamedValue(L"voiceDuckGains").ValueType() == JsonValueType::Array) {
+    const auto gains = o.GetNamedArray(L"voiceDuckGains");
+    if (gains.Size() <= 90002) {
+      s.voiceDuckGains.reserve(gains.Size());
+      for (const auto gain : gains) {
+        const double value = gain.ValueType() == JsonValueType::Number ? gain.GetNumber() : 255;
+        s.voiceDuckGains.push_back(uint8_t(std::clamp(value, 0.0, 255.0)));
       }
     }
   }
@@ -2699,7 +2715,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   vo->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
   vo->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
   DWORD vIdx = 0, aIdx = 0;
-  if (FAILED(w->AddStream(vo.get(), &vIdx))) { err = "H.264 encoder unavailable"; return false; }
+  if (FAILED(w->AddStream(vo.get(), &vIdx))) { err = "H.264 encoder unavailable"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   MFCreateMediaType(vi.put());
   vi->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
   vi->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
@@ -2721,7 +2737,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     vn->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     nv12 = SUCCEEDED(w->SetInputMediaType(vIdx, vn.get(), nullptr));
   }
-  if (!nv12 && FAILED(w->SetInputMediaType(vIdx, vi.get(), nullptr))) { err = "encoder rejected the frame format"; return false; }
+  if (!nv12 && FAILED(w->SetInputMediaType(vIdx, vi.get(), nullptr))) { err = "encoder rejected the frame format"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   Log("Export: frames go to the encoder as %s", nv12 ? "NV12 (converted on all cores)" : "RGB32");
   MFCreateMediaType(ao.put());
   ao->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
@@ -2732,10 +2748,10 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   ao->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16000);
   bool haveAudio = SUCCEEDED(w->AddStream(ao.get(), &aIdx));
   if (haveAudio) haveAudio = SUCCEEDED(w->SetInputMediaType(aIdx, PcmType().get(), nullptr));
-  if (FAILED(w->BeginWriting())) { err = "BeginWriting failed"; return false; }
+  if (FAILED(w->BeginWriting())) { err = "BeginWriting failed"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
 
   Painter painter;
-  if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; return false; }
+  if (!painter.Init(ow, oh, s.text, s.textSize)) { err = "out of memory"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   // heavy effects: on the graphics card unless the user picked CPU (or the GPU can't); everything else on all CPU cores
   g_multicore = true;
   g_gpuDecode = s.render != "cpu";
@@ -2752,24 +2768,33 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   Log("export renderer: %s", g_renderer.c_str());
 
   std::mutex writeM;  // the sink writer is used by this thread (audio) and the encode thread (video)
+  // first failed write (driver reset, disk full, out of memory): the export stops and reports it
+  // instead of finishing with frozen video or missing sound
+  std::atomic<long> writeFail{S_OK};
+  auto noteFail = [&](HRESULT hr) {
+    long ok = S_OK;
+    if (writeFail.compare_exchange_strong(ok, (long)hr)) Log("Export: writing the video failed: 0x%08X", (unsigned)hr);
+  };
   auto writeAudio = [&](const std::vector<int16_t>& pcm, int64_t t0) {
     const size_t frames = pcm.size() / 2;
-    for (size_t off = 0; off < frames; off += 4800) {
+    for (size_t off = 0; off < frames && writeFail == S_OK; off += 4800) {
       const size_t n = std::min<size_t>(4800, frames - off);
       com_ptr<IMFMediaBuffer> b;
       com_ptr<IMFSample> smp;
-      MFCreateMemoryBuffer(DWORD(n * 4), b.put());
       BYTE* d = nullptr;
-      b->Lock(&d, nullptr, nullptr);
+      if (FAILED(MFCreateMemoryBuffer(DWORD(n * 4), b.put())) || FAILED(b->Lock(&d, nullptr, nullptr)) ||
+          FAILED(MFCreateSample(smp.put()))) {
+        noteFail(E_OUTOFMEMORY);
+        return;
+      }
       memcpy(d, pcm.data() + off * 2, n * 4);
       b->Unlock();
       b->SetCurrentLength(DWORD(n * 4));
-      MFCreateSample(smp.put());
       smp->AddBuffer(b.get());
       smp->SetSampleTime(t0 + int64_t(off) * 10'000'000 / kRate);
       smp->SetSampleDuration(int64_t(n) * 10'000'000 / kRate);
       std::lock_guard wl(writeM);
-      w->WriteSample(aIdx, smp.get());
+      if (HRESULT hr = w->WriteSample(aIdx, smp.get()); FAILED(hr)) noteFail(hr);
     }
   };
 
@@ -3177,7 +3202,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
         in->Drop(int64_t((x.from + std::max(0.0, w1 - x.at)) * in->rate) - 64);
       }
       // music and sound effects (kept apart so they can skip the whole-video fade / ducking)
-      std::vector<float> mus(n * 2, 0.f), sfx(n * 2, 0.f);
+      std::vector<float> mus(n * 2, 0.f), sfx(n * 2, 0.f), vox(n * 2, 0.f);
       for (size_t k = 0; k < s.audio.size(); ++k) {
         auto& a = s.audio[k];
         auto& in = audioIn[k];
@@ -3192,10 +3217,12 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           if (a.fadeOut > 0 && a.dur - tl < a.fadeOut) gain *= std::max(0.0, (a.dur - tl) / a.fadeOut);
           float l, r2;
           in->At(a.from + tl, l, r2);
-          auto& bus = a.sfx ? sfx : mus;
-          const bool muted = !censor.empty() && (censor[i].mask & (a.sfx ? 8u : 4u));
-          gain *= muted ? 0 : (a.sfx ? s.sfxVol : s.musicVol) *
-            studio::VolumeAt(s.audioAutomation[a.sfx ? 3 : 2], w0 + double(i) / kRate);
+          auto& bus = a.voice ? vox : a.sfx ? sfx : mus;
+          // a voiceover is your mic: it follows the Mic bus (level, automation, mic censoring)
+          const unsigned censorBit = a.voice ? 2u : a.sfx ? 8u : 4u;
+          const bool muted = !censor.empty() && (censor[i].mask & censorBit);
+          gain *= muted ? 0 : (a.voice ? s.micVol : a.sfx ? s.sfxVol : s.musicVol) *
+            studio::VolumeAt(s.audioAutomation[a.voice ? 1 : a.sfx ? 3 : 2], w0 + double(i) / kRate);
           bus[i * 2] += float(l * gain);
           bus[i * 2 + 1] += float(r2 * gain);
         }
@@ -3215,10 +3242,19 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
           const float target = duckEnv > 0.02f ? float(s.duckLevel) : 1.f;
           duckGain += (target - duckGain) * (target < duckGain ? duckDown : duckUp);
         }
+        float voiceGain = 1.f;
+        if (!s.voiceDuckGains.empty()) {
+          const size_t last = s.voiceDuckGains.size() - 1;
+          const double f = std::clamp((w0 + double(i) / kRate) / s.voiceDuckStep, 0.0, double(last));
+          const size_t j = size_t(f);
+          const double a = s.voiceDuckGains[j], b = s.voiceDuckGains[std::min(j + 1, last)];
+          voiceGain = float((a + (b - a) * (f - j)) / 255);
+        }
         const float bleep = censor.empty() || censor[i].tone == 0 ? 0.f :
           float(32768 * censor[i].tone * gf * std::sin(6.283185307179586 * 1000 * (w0 + double(i) / kRate)));
-        out[i * 2] = out[i * 2] * gf + mus[i * 2] * gm * duckGain + sfx[i * 2] * gf + bleep;
-        out[i * 2 + 1] = out[i * 2 + 1] * gf + mus[i * 2 + 1] * gm * duckGain + sfx[i * 2 + 1] * gf + bleep;
+        out[i * 2] = out[i * 2] * gf * voiceGain + mus[i * 2] * gm * duckGain * voiceGain + sfx[i * 2] * gf + vox[i * 2] * gf + bleep;
+        out[i * 2 + 1] = out[i * 2 + 1] * gf * voiceGain + mus[i * 2 + 1] * gm * duckGain * voiceGain + sfx[i * 2 + 1] * gf +
+                         vox[i * 2 + 1] * gf + bleep;
       }
       std::vector<int16_t> pcm(out.size());
       for (size_t i = 0; i < out.size(); i += 2) {
@@ -3429,9 +3465,14 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       com_ptr<IMFMediaBuffer> ob;
       com_ptr<IMFSample> os;
       const DWORD len = nv12 ? DWORD(nvBytes) : bytes;
-      MFCreateMemoryBuffer(len, ob.put());
       BYTE* d = nullptr;
-      ob->Lock(&d, nullptr, nullptr);
+      if (writeFail != S_OK || FAILED(MFCreateMemoryBuffer(len, ob.put())) || FAILED(ob->Lock(&d, nullptr, nullptr)) ||
+          FAILED(MFCreateSample(os.put()))) {
+        if (writeFail == S_OK) noteFail(E_OUTOFMEMORY);
+        std::lock_guard lk(qm);  // keep draining so the drawing thread never waits on a dead encoder
+        pool.push_back(std::move(fr));
+        continue;
+      }
       if (nv12) {
         // BGRA -> NV12, BT.709 TV range: Y per pixel, Cb/Cr per 2x2 block
         const uint8_t* src = fr->px.data();
@@ -3462,13 +3503,12 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
       }
       ob->Unlock();
       ob->SetCurrentLength(len);
-      MFCreateSample(os.put());
       os->AddBuffer(ob.get());
       os->SetSampleTime(fr->index * frameDur);
       os->SetSampleDuration(frameDur);
       {
         std::lock_guard wl(writeM);
-        w->WriteSample(vIdx, os.get());
+        if (HRESULT hr = w->WriteSample(vIdx, os.get()); FAILED(hr)) noteFail(hr);
       }
       encNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count();
       std::lock_guard lk(qm);
@@ -3483,7 +3523,7 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
   struct EncoderGuard { std::function<void()> f; ~EncoderGuard() { f(); } } encGuard{stopEncoder};
   const auto t0 = std::chrono::steady_clock::now();
 
-  for (int64_t f = 0; f < totalFrames && !cancel; ++f) {
+  for (int64_t f = 0; f < totalFrames && !cancel && writeFail == S_OK; ++f) {
     const auto d0 = std::chrono::steady_clock::now();
     const double outputTime = double(f) / ofps;
     const double t = renderRange.TimelineAt(outputTime);
@@ -3580,7 +3620,15 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
     Log("Export stats: %s", buf);
   }
 
-  if (FAILED(w->Finalize())) { err = "finalize failed"; return false; }
+  if (writeFail != S_OK && !cancel) {
+    w->Finalize();
+    DeleteFileW(s.out.c_str());
+    char m[96];
+    snprintf(m, sizeof(m), "the video encoder stopped working (0x%08X), try again or switch encoder", (unsigned)writeFail.load());
+    err = m;
+    return false;
+  }
+  if (FAILED(w->Finalize())) { err = "finalize failed"; w = nullptr; DeleteFileW(s.out.c_str()); return false; }
   if (cancel) { DeleteFileW(s.out.c_str()); err = "cancelled"; return false; }
   return true;
 }
@@ -3591,6 +3639,16 @@ bool ReEncode(const Spec& s, std::atomic<float>& progress, const std::atomic<boo
 // Peaks for the timeline: one byte per 1/50 s (1/10 s for long files) per audio stream, base64 in a JSON
 // cached at %APPDATA%\EZGGClipper\peaks\<name>_<bytes>.json. Built on a background thread.
 namespace {
+// a cache hit marks the file as recently used, so the startup size cap trims unused entries first
+void TouchCacheFile(const std::wstring& path) {
+  HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return;
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  SetFileTime(h, nullptr, nullptr, &now);
+  CloseHandle(h);
+}
 std::wstring CachePath(const std::wstring& media, const wchar_t* sub) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!GetFileAttributesExW(media.c_str(), GetFileExInfoStandard, &fa)) return {};
@@ -3849,7 +3907,10 @@ static std::string CacheRequest(const std::wstring& media, AnalysisKind kind) {
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!g_peakBusy.count(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
     if (kind == AnalysisKind::Mic && !fa.nFileSizeHigh && !fa.nFileSizeLow) return "{\"ok\":false}";
-    if (fa.nFileSizeHigh || fa.nFileSizeLow) return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+    if (fa.nFileSizeHigh || fa.nFileSizeLow) {
+      TouchCacheFile(path);
+      return "{\"ok\":true,\"file\":\"" + JsonEscape(path) + "\"}";
+    }
   }
   if (!g_peakBusy.count(path)) {
     g_peakBusy.insert(path);
@@ -4243,8 +4304,10 @@ std::string ThumbnailRequest(const std::wstring& media) {
   };
   static const auto worker = std::make_shared<WorkerState>();
   std::lock_guard lock(worker->mutex);
-  if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES)
+  if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    TouchCacheFile(out);
     return "{\"ok\":true,\"thumb\":\"" + JsonEscape(out) + "\"}";
+  }
 
   const auto now = GetTickCount64();
   auto& failures = worker->failures;

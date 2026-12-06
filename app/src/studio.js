@@ -520,14 +520,15 @@ function stRenderBin() {
   if (!bin) return;
   bin.innerHTML = "";
   const tab = (id, l) => h("button", { class: stUi.binTab === id ? "on" : "", "aria-pressed": String(stUi.binTab === id), onclick: () => { stUi.binTab = id; stRenderBin(); } }, l);
-  bin.append(h("nav", { class: "st-bin-nav", "aria-label": "Studio media and effects" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Music"), tab("titles", "Text")));
+  bin.append(h("nav", { class: "st-bin-nav", "aria-label": "Studio media and effects" }, tab("clips", "Clips"), tab("fx", "Effects"), tab("trans", "Transitions"), tab("audio", "Audio"), tab("titles", "Text")));
   const list = h("div", { class: "st-binlist" });
   bin.append(list);
   if (stUi.binTab === "clips") {
     list.append(h("div", { class: "st-row" },
       h("button", { class: "btn ghost small", onclick: async () => { const p = await invoke("pick_media", { kind: "video" }); if (p) stAddClip(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "")); } }, "+ Video file…"),
       h("button", { class: "btn ghost small", onclick: async () => { const p = await invoke("pick_media", { kind: "image" }); if (p) stAddOverlay(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), "image", 3, stUi.t); } }, "+ Image / logo…")),
-      h("button", { class: "btn small", style: "width:100%", onclick: stAutoEditDialog }, "⚡ Auto-edit highlights…"),
+      h("button", { class: "btn small", style: "width:100%", title: "Your kills cut to a song's beat, with beat effects", onclick: stMontageDialog }, "🎬 Make a montage…"),
+      h("button", { class: "btn ghost small", style: "width:100%", onclick: stAutoEditDialog }, "⚡ Auto-edit highlights…"),
       h("p", { class: "muted small" }, "+ adds to the main video. ⧉ puts it on top as picture-in-picture (V2), e.g. a facecam or a replay. Drag onto any track."));
     if (!clips.length) list.append(h("p", { class: "muted small" }, "No clips yet."));
     for (const c of clips.slice(0, 80)) {
@@ -593,21 +594,29 @@ function stRenderBin() {
       } }, "Cross dissolve on every cut"),
       h("button", { class: "btn ghost small", onclick: () => { stPush(); st.clips.forEach((c) => (c.tr = null)); if (stUi.sel?.kind === "trans") stUi.sel = null; stChanged(true); } }, "Remove all transitions"));
   } else if (stUi.binTab === "audio") {
-    list.append(h("button", { class: "btn ghost small", style: "width:100%", onclick: () => stAddViz("mirror") }, "🎵 Add a sound visualizer"));
+    const pick = (track) => async () => {
+      const p = await invoke("pick_media", { kind: "audio" });
+      if (p) stAddMusic(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), stUi.t, track);
+    };
+    const wide = { style: "width:100%" };
     list.append(
-      h("button", { class: "btn small", style: "width:100%", onclick: async () => {
-        const p = await invoke("pick_media", { kind: "audio" });
-        if (p) stAddMusic(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), stUi.t, "music");
-      } }, "♪ Add a music file…"),
-      h("button", { class: "btn ghost small", style: "width:100%", onclick: async () => {
-        const p = await invoke("pick_media", { kind: "audio" });
-        if (p) stAddMusic(p, p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), stUi.t, "sfx");
-      } }, "🔊 Add a sound effect…"),
-      h("p", { class: "muted small" }, "MP3, M4A, WAV or FLAC. It goes on the Music track at the playhead. You can also drag a clip onto the Music track to use its sound."),
-      h("p", { class: "muted small" }, "Only use music you have the rights to, or YouTube / TikTok may mute or block the video."));
+      h("h4", { class: "st-binh" }, "♪ Music"),
+      h("button", { class: "btn small", ...wide, onclick: pick("music") }, "Add a song…"),
+      h("p", { class: "muted small" }, "MP3, M4A, WAV or FLAC, placed at the playhead. Songs can drive beat cuts and beat effects. Only use music you have the rights to, or YouTube / TikTok may mute or block the video."),
+      h("h4", { class: "st-binh" }, "🔊 Sound effects"),
+      h("button", { class: "btn ghost small", ...wide, onclick: pick("sfx") }, "Add a sound effect…"),
+      h("p", { class: "muted small" }, "Short sounds like hits, whooshes or air horns. They go on their own SFX track and play at full length."),
+      h("h4", { class: "st-binh" }, "🎙 Voiceover"),
+      h("button", { class: "btn ghost small", ...wide, onclick: () => stVoiceoverBar() }, "Record a voiceover…"),
+      h("p", { class: "muted small" }, "Talk over the video while it plays. The game and music get quieter while you speak."),
+      h("h4", { class: "st-binh" }, "📊 Sound visualizer"),
+      h("button", { class: "btn ghost small", ...wide, onclick: () => stAddViz("mirror") }, "Add bars that move to the sound"),
+      h("p", { class: "muted small" }, "More styles are in the Effects tab. Tip: drag a video clip onto the Music track to use just its sound."));
+    const icon = { music: "♪", sfx: "🔊", voice: "🎙" };
     const used = [...new Map(st.music.map((m) => [m.src, m])).values()];
-    if (used.length) list.append(h("h4", {}, "In this project"));
-    for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", {}, "♪ " + m.name), h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t) }, "+")));
+    if (used.length) list.append(h("h4", { class: "st-binh" }, "In this project"));
+    for (const m of used) list.append(h("div", { class: "st-bitem audio" }, h("span", { title: m.name }, (icon[m.track] || "♪") + " " + m.name),
+      h("button", { class: "st-add", title: "Add again at the playhead", onclick: () => stAddMusic(m.src, m.name, stUi.t, m.track || "music") }, "+")));
   } else {
     list.append(stSubPanel(),
       h("button", { class: "btn small", onclick: () => {
@@ -687,7 +696,7 @@ function stSyncWebcams() {
   }
   if (gone.length) st.overlays = st.overlays.filter((o) => !gone.includes(o));
 }
-async function stAttachWebcams() {
+async function stAttachWebcams(opt = {}) {  // opt.noUndo: part of a bigger step that already saved its undo point
   const session = stSession;
   if (!session || !st || st.layoutWebcam === false || typeof clips === "undefined") return;
   const project = st;
@@ -713,7 +722,7 @@ async function stAttachWebcams() {
     const freeLayers = [2, 3].filter((n) => !project.trackLocks?.["ov:" + n]);
     if (!freeLayers.length) { delete c.camDone; continue; }
     const layer = freeLayers.find((n) => !project.overlays.some((o) => o.layer === n && o.at < at + (b - a) && o.at + o.dur > at)) || freeLayers[0];
-    if (!added) stPush();
+    if (!added && !opt.noUndo) stPush();
     const overlay = { id: uid(), src: cam.path, name: "Webcam", kind: "video", layer, at, from: a - off, srcDur: info.dur, dur: b - a,
       aspect: info.h / Math.max(1, info.w), x: 0.85, y: 0.78, w: 0.26, opacity: 1, radius: 0.06, borderW: 0, border: "#ffffff",
       vol: 100, mute: true, fadeIn: 0, fadeOut: 0, webcamOf: c.id, camOff: off };
@@ -957,6 +966,12 @@ function stInspSearch(box, panels, kind) {
   box.append(none);
   if (stUi.inspQ) apply(stUi.inspQ);
 }
+// which audio track a timeline row is (A3 music, A4 SFX, A5 voice)
+function stRowTrack(row) {
+  return row.classList.contains("t-sfx") ? "sfx" : row.classList.contains("t-voice") ? "voice" : "music";
+}
+// voiceovers stay on the Voice track, and music / SFX can't be dragged onto it
+const stTrackFits = (item, track) => (item.track === "voice") === (track === "voice");
 function stTrackLockKey(kind, item) {
   if (!item) return null;
   if (kind === "trans" || kind === "clip" || kind === "clipA") return "clip";
@@ -1196,6 +1211,7 @@ function stRenderInspectorInner() {
       t.style !== "killfeed" && t.style !== "card" ? stKfPanel("title", t) : null);
   } else {
     const m = it;
+    if (m.track === "voice") { box.append(stVoiceInspector(m)); return; }
     box.append(panel((m.track === "sfx" ? "Sound effect · " : "Music · ") + m.name,
       h("div", { class: "seg wide" }, [["music", "Music track"], ["sfx", "SFX track"]].map(([v, l]) => h("button", { class: m.track === v ? "on" : "", onclick: () => { stPush(); m.track = v; stChanged(true); } }, l))),
       stSlider("Volume", 0, 200, 5, () => m.vol, (v) => (m.vol = v), (v) => v + "%"),
@@ -1642,7 +1658,7 @@ function stPlace(t) {
     const sa = c.slowAudio || "tape";
     slot.v.preservesPitch = sa === "stretch";
     slot.v.muted = (Math.abs(speed - 1) > 0.02 && sa === "mute") || stUi.rate !== 1 || still;
-    const clipGain = stClipGain(L, i, lt) * (1 - gf);
+    const clipGain = stClipGain(L, i, lt) * (1 - gf) * stVoiceDuckGain(t);
     stPreviewVolume(slot.v, (stUi.audioCensorMask & 1) ? 0 : clipGain * stBusAt("game", t), 0);
     stSyncMicPreview(slot, c.src, src, (stUi.audioCensorMask & 2) ? 0 : clipGain * stBusAt("mic", t),
       fwd && !slot.v.muted && !slot.v.paused);
@@ -2475,11 +2491,13 @@ function stSyncMusic() {
         el.dataset.src = m.src;
         stUi.audio.set(m.id, el);
       }
-      const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx";
-      let g = (m.vol / 100) * stBusAt(sfx ? "sfx" : "music", t) * (sfx ? 1 - gfa : (1 - gf) * duckGain);
+      const want = m.from + (t - m.at), tl = t - m.at, sfx = m.track === "sfx", voice = m.track === "voice";
+      // a voiceover follows the Mic bus and lowers the game and music under it (same as the export)
+      let g = voice ? (m.vol / 100) * stBusAt("mic", t) * (1 - gfa)
+        : (m.vol / 100) * stBusAt(sfx ? "sfx" : "music", t) * (sfx ? 1 - gfa : (1 - gf) * duckGain * stVoiceDuckGain(t));
       if (m.fadeIn > 0 && tl < m.fadeIn) g *= tl / m.fadeIn;
       if (m.fadeOut > 0 && m.dur - tl < m.fadeOut) g *= (m.dur - tl) / m.fadeOut;
-      stPreviewVolume(el, stUi.audioCensorMask & (sfx ? 8 : 4) ? 0 : g, sfx ? 2 : 1);
+      stPreviewVolume(el, stUi.audioCensorMask & (voice ? 2 : sfx ? 8 : 4) ? 0 : g, voice ? 3 : sfx ? 2 : 1);
       if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
       // Music and SFX should not drift by a third of a second; don't interrupt an active seek.
       else if (!el.seeking && Math.abs(el.currentTime - want) > 0.12) el.currentTime = want;
@@ -2974,10 +2992,10 @@ function stDrawTimeline() {
     inner.append(track("aud", label, kids, bus, bus, "clip"));
   }
   // A3 music / A4 sfx
-  for (const [tk, bus, label, color] of [["music", "music", "A3  Music", "#3ddc84"], ["sfx", "sfx", "A4  SFX", "#ffb547"]])
+  for (const [tk, bus, label, color] of [["music", "music", "A3  Music", "#3ddc84"], ["sfx", "sfx", "A4  SFX", "#ffb547"], ...(st.music.some((m) => m.track === "voice") ? [["voice", "mic", "A5  Voice", "#c792ff"]] : [])])
     inner.append(track("music", label, st.music.filter((m) => (m.track || "music") === tk).map((m) => {
       const w = m.dur * pps;
-      const b = block("music", m, m.at, m.dur, h("div", { class: "st-bbody" }, h("span", {}, (tk === "sfx" ? "🔊 " : "♪ ") + m.name), h("small", {}, m.vol + "%")));
+      const b = block("music", m, m.at, m.dur, h("div", { class: "st-bbody" }, h("span", {}, (tk === "sfx" ? "🔊 " : tk === "voice" ? "🎙 " : "♪ ") + m.name), h("small", {}, m.vol + "%")));
       b.prepend(stWave(m.src, 0, w, 34, (x) => m.from + x / pps, color));
       if (tk === "music" && st.duck && st.duckSource === "mic") {
         const duck = stMicDuckCurve();
@@ -2996,7 +3014,7 @@ function stDrawTimeline() {
           b.append(line);
         }
       }
-      if (tk !== "sfx" && pps * 60 / 200 > 5) {  // beat ticks (bars brighter), when they're far enough apart to read
+      if (tk === "music" && pps * 60 / 200 > 5) {  // beat ticks (bars brighter), when they're far enough apart to read
         const bt = stBeats(m);
         if (bt) b.append(h("div", { class: "st-beats" }, ...bt.beats.map((t, i) => t >= m.at && t <= m.at + m.dur
           ? h("i", { class: i % 4 ? "" : "bar", style: `left:${(t - m.at) * pps}px` }) : null)));
@@ -3588,7 +3606,7 @@ function stSetupTimelineInput() {
     const kind = row?.dataset.kind;
     if (row?.dataset.lockKey && st.trackLocks?.[row.dataset.lockKey]) return toast("This track is locked. Unlock it before adding or changing blocks.");
     if (kind === "ov") stAddOverlay(d.src, d.name, "video", Number(row.dataset.layer) || 2, stSnap(t));
-    else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), row.classList.contains("t-sfx") ? "sfx" : "music");
+    else if (kind === "music") stAddMusic(d.src, d.name, stSnap(t), stRowTrack(row) === "voice" ? "music" : stRowTrack(row));
     else stAddClip(d.src, d.name, stSnap(t));
   });
   tl.addEventListener("contextmenu", (e) => {
@@ -3841,9 +3859,9 @@ function stDragMove(e) {
         else for (const item of arr) if (originals.has(item.id)) item.layer = layer;
       }
       if (d.kind === "music" && row?.dataset.kind === "music") {
-        const track = row.classList.contains("t-sfx") ? "sfx" : "music";
+        const track = stRowTrack(row);
         if (st.trackLocks?.["music:" + track]) { if (!d.lockWarned) toast("That audio track is locked."); d.lockWarned = true; }
-        else for (const item of arr) if (originals.has(item.id)) item.track = track;
+        else for (const item of arr) if (originals.has(item.id) && stTrackFits(item, track)) item.track = track;
       }
     }
     stDrawTimeline();
@@ -3935,9 +3953,9 @@ function stDragMove(e) {
         else it.layer = layer;
       }
       if (d.type === "music" && row?.dataset.kind === "music") {
-        const track = row.classList.contains("t-sfx") ? "sfx" : "music";
+        const track = stRowTrack(row);
         if (st.trackLocks?.["music:" + track]) { if (!d.lockWarned) toast("That audio track is locked."); d.lockWarned = true; }
-        else it.track = track;
+        else if (stTrackFits(it, track)) it.track = track;
       }
     }
   }
@@ -4697,6 +4715,7 @@ function stBuildSpec(fileName, presetKey, range = null, subtitles = "burn") {
     gameVolume: stBus("game") * 100, micVolume: stBus("mic") * 100, ...(st.micClean > 0 ? { micClean: st.micClean } : {}), musicVolume: stBus("music") * 100, sfxVolume: stBus("sfx") * 100,
     duck: !!st.duck && st.duckSource === "mix", duckLevel: st.duckLevel, cutFade: st.cutFade || 0,
     ...stMicDuckExport(),
+    ...stVoiceDuckExport(),
     ...(st.masterVolume != null && st.masterVolume !== 100 ? { masterVolume: st.masterVolume } : {}),
     audioAutomation: Object.fromEntries(ST_VOLUME_BUSES.filter((bus) => st.mix[bus].points?.length)
       .map((bus) => [bus, st.mix[bus].points])),
@@ -5521,7 +5540,7 @@ function stSyncOverlays(t, gf, mode, camera) {
       if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > (fwd ? 0.12 : 0.04)) v.currentTime = want;
       v.playbackRate = fwd ? clamp(stUi.rate, 0.0625, 16) : 1;
       v.muted = o.mute || stUi.rate !== 1;
-      stPreviewVolume(v, (stUi.audioCensorMask & 1) ? 0 : (o.vol / 100) * fade * stBusAt("game", t) * (1 - gf), 0);
+      stPreviewVolume(v, (stUi.audioCensorMask & 1) ? 0 : (o.vol / 100) * fade * stBusAt("game", t) * (1 - gf) * stVoiceDuckGain(t), 0);
       if (fwd && v.paused) v.play().catch(() => {});
       if (!fwd && !v.paused) v.pause();
     }
@@ -5734,7 +5753,7 @@ function stAudioAnalysis(cache, kind, src, retries, delay, decode, redraw, redra
 // and export interpolate the same samples, including when starting at a range.
 function stMicDuckCurve() {
   if (!st.duck || st.duckSource !== "mic" || st.duckLevel >= 100 ||
-      !st.music.some((m) => m.track !== "sfx") || !stBus("mic") || !stBus("music")) return null;
+      !st.music.some((m) => (m.track || "music") === "music") || !stBus("mic") || !stBus("music")) return null;
   const cached = stUi.micDuck;
   if (cached?.project === st && cached.revision === stUi.revision) return cached.curve;
   const layout = stTimes(), mic = stBus("mic");
@@ -6567,21 +6586,41 @@ function stBeatPanel(m) {
 }
 
 // ---------------- auto-edit ----------------
+// The moments worth keeping in a set of clips: a few seconds around each kill / marker, with
+// moments that touch merged. Each part counts its kills (a 3K window scores 3).
+async function stHighlightParts(src, opt) {
+  const parts = [];
+  for (const c of src) {
+    const evs = (clips.find((x) => x.path === c.path)?.events || []).filter((e) => (opt.kills && e.type === "kill") || (opt.marks && e.type === "mark")).map((e) => e.t).sort((a, b) => a - b);
+    if (!evs.length) continue;
+    const info = await probeMedia(c.path, "video");
+    if (!info?.dur) continue;
+    let cur = null;
+    for (const t of evs) {
+      const a = Math.max(0, t - opt.before), b = Math.min(info.dur, t + opt.after);
+      if (cur && a <= cur.b + 0.5) { cur.b = Math.max(cur.b, b); cur.score++; }
+      else { if (cur) parts.push(cur); cur = { path: c.path, name: c.name, dur: info.dur, a, b, score: 1 }; }
+    }
+    if (cur) parts.push(cur);
+  }
+  return parts;
+}
+function stClipSources(opt) {
+  const today = new Date().toDateString();
+  return {
+    timeline: () => st.clips.map((c) => ({ path: c.src, name: c.name })),
+    starred: () => clips.filter((c) => c.starred),
+    today: () => clips.filter((c) => new Date(c.modified * 1000).toDateString() === today),
+    all: () => clips.slice(0, 200),
+  }[opt.from]?.() || [];
+}
 function stAutoEditDialog() {
-  const lib = clips;
   const opt = stUi.autoOpt ??= { from: st.clips.length ? "timeline" : "starred", kills: true, marks: true, before: 2.5, after: 1.5, flash: true, punch: false, trans: true, feed: false };
   const body = h("div", { class: "st-exp" });
   const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg) dlg.remove(); } }, h("div", { class: "st-modal" }, h("h2", {}, "⚡ Auto-edit"), body));
   const chk = (k, l, d) => h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: opt[k], onchange: (e) => (opt[k] = e.target.checked) }), h("span", {}, l, d ? h("small", {}, d) : null));
   const num = (k, l) => h("label", { class: "st-row" }, h("span", { class: "muted small", style: "min-width:120px" }, l),
     h("input", { type: "number", min: 0.5, max: 15, step: 0.5, value: opt[k], style: "width:70px", onchange: (e) => (opt[k] = clamp(Number(e.target.value) || 1, 0.5, 15)) }), h("span", { class: "muted small" }, "s"));
-  const today = new Date().toDateString();
-  const sources = {
-    timeline: () => st.clips.map((c) => ({ path: c.src, name: c.name })),
-    starred: () => lib.filter((c) => c.starred),
-    today: () => lib.filter((c) => new Date(c.modified * 1000).toDateString() === today),
-    all: () => lib.slice(0, 200),
-  };
   body.append(
     h("p", { class: "muted small" }, "Builds a highlight video from the moments CS2 auto-clipping and your marker hotkey saved: it keeps a few seconds around each one and drops the rest."),
     h("h4", {}, "Clips"),
@@ -6593,22 +6632,9 @@ function stAutoEditDialog() {
     h("div", { class: "st-row end" },
       h("button", { class: "btn ghost", onclick: () => dlg.remove() }, "Cancel"),
       h("button", { class: "btn", onclick: async () => {
-        const src = sources[opt.from]();
+        const src = stClipSources(opt);
         if (!src.length) return toast("No clips there");
-        const parts = [];
-        for (const c of src) {
-          const evs = (lib.find((x) => x.path === c.path)?.events || []).filter((e) => (opt.kills && e.type === "kill") || (opt.marks && e.type === "mark")).map((e) => e.t).sort((a, b) => a - b);
-          if (!evs.length) continue;
-          const info = await probeMedia(c.path, "video");
-          if (!info?.dur) continue;
-          let cur = null;
-          for (const t of evs) {
-            const a = Math.max(0, t - opt.before), b = Math.min(info.dur, t + opt.after);
-            if (cur && a <= cur.b + 0.5) cur.b = Math.max(cur.b, b);
-            else { if (cur) parts.push(cur); cur = { path: c.path, name: c.name, dur: info.dur, a, b }; }
-          }
-          if (cur) parts.push(cur);
-        }
+        const parts = await stHighlightParts(src, opt);
         if (!parts.length) return toast("No kills or markers found in those clips", 4000);
         if (st.clips.length && !(await askConfirm(`Replace the timeline with ${parts.length} highlight moment(s)?`))) return;
         stPush();
@@ -6627,6 +6653,148 @@ function stAutoEditDialog() {
         toast(`Auto-edit: ${parts.length} moment(s), ${fmtT(stTotal())} long`, 3500);
       } }, "Build highlight video")));
   document.body.append(dlg);
+}
+
+// ---------------- one-click montage ----------------
+// Your kills + a song: cuts around every recorded kill, orders the moments, lands every cut on
+// the beat and adds beat effects. Everything it makes is normal timeline stuff you can tweak after.
+const ST_MONTAGE_STYLES = {
+  hype: { label: "Hype", note: "Zoom pulse and camera kick on the beat, white flash and punch-in on kills.", pulse: 0.35, shake: 0.3, flash: 0, killFlash: true, punch: true, trans: null },
+  smooth: { label: "Smooth", note: "Soft cross dissolves, a gentle pulse, a flash on kills.", pulse: 0.15, shake: 0, flash: 0, killFlash: true, punch: false, trans: 0.25 },
+  clean: { label: "Clean", note: "Just the cuts on the beat. Add your own effects after.", pulse: 0, shake: 0, flash: 0, killFlash: false, punch: false, trans: null },
+};
+function stMontageDialog() {
+  const opt = stUi.montageOpt ??= { from: "starred", kills: true, marks: true, before: 2, after: 1.2, order: "build", every: 2, style: "hype", fit: true, song: null };
+  if (opt.from === "timeline" && !st.clips.length) opt.from = "starred";
+  const body = h("div", { class: "st-exp" });
+  const dlg = h("div", { class: "st-modalbg", onclick: (e) => { if (e.target === dlg && !busy) dlg.remove(); } }, h("div", { class: "st-modal" }, h("h2", {}, "🎬 Make a montage"), body));
+  let busy = false;
+  const seg = (key, items, onPick) => h("div", { class: "seg wide" }, items.map(([v, l]) =>
+    h("button", { class: opt[key] === v ? "on" : "", onclick: (e) => { opt[key] = v; e.target.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.target)); onPick?.(); } }, l)));
+  const chk = (k, l, d) => h("label", { class: "ed-check" }, h("input", { type: "checkbox", checked: opt[k], onchange: (e) => (opt[k] = e.target.checked) }), h("span", {}, l, d ? h("small", {}, d) : null));
+  const songName = h("span", { class: "muted small" });
+  const projectSongs = [...new Map(st.music.filter((m) => (m.track || "music") === "music").map((m) => [m.src, m])).values()];
+  if (!opt.song && projectSongs.length) opt.song = { src: projectSongs[0].src, name: projectSongs[0].name };
+  const showSong = () => (songName.textContent = opt.song ? "♪ " + opt.song.name : "No song picked yet");
+  showSong();
+  const styleNote = h("p", { class: "muted small" });
+  const showStyle = () => (styleNote.textContent = ST_MONTAGE_STYLES[opt.style].note);
+  showStyle();
+  const status = h("p", { class: "muted small" });
+  const go = h("button", { class: "btn" }, "Make my montage");
+  body.append(
+    h("p", { class: "muted small" }, "Picks the moments around your kills, puts them to a song and cuts on the beat. You can change anything after; Undo takes it all back."),
+    h("h4", {}, "Clips"),
+    seg("from", [["starred", "Starred"], ["today", "Today"], ["all", "All"], ...(st.clips.length ? [["timeline", "On the timeline"]] : [])]),
+    chk("marks", "Also use your markers (mark hotkey)"),
+    h("h4", {}, "Song"),
+    h("div", { class: "st-row" }, songName,
+      h("button", { class: "btn ghost small", onclick: async () => {
+        const p = await invoke("pick_media", { kind: "audio" });
+        if (p) { opt.song = { src: p, name: p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "") }; showSong(); }
+      } }, "Choose a song…"),
+      ...projectSongs.filter((m) => m.src !== opt.song?.src).slice(0, 3).map((m) => h("button", { class: "btn ghost small", onclick: () => { opt.song = { src: m.src, name: m.name }; showSong(); } }, "♪ " + m.name))),
+    h("p", { class: "muted small" }, "Only use music you have the rights to, or YouTube / TikTok may mute the video."),
+    h("h4", {}, "Order"),
+    seg("order", [["build", "Build up to the best"], ["best", "Best first"], ["time", "As it happened"]]),
+    h("h4", {}, "Cut on"),
+    seg("every", [[1, "Every beat"], [2, "Every 2 beats"], [4, "Every bar"]]),
+    h("h4", {}, "Style"),
+    seg("style", Object.entries(ST_MONTAGE_STYLES).map(([k, v]) => [k, v.label]), showStyle), styleNote,
+    chk("fit", "Fit it to the song", "Ends with the song: the weakest moments are left out if there are too many."),
+    status,
+    h("div", { class: "st-row end" },
+      h("button", { class: "btn ghost", onclick: () => { if (!busy) dlg.remove(); } }, "Cancel"), go));
+  go.onclick = async () => {
+    if (busy) return;
+    if (!opt.song) return toast("Pick a song first: the cuts follow its beat.");
+    if (st.trackLocks?.clip || st.trackLocks?.["music:music"]) return toast("Unlock the Video and Music tracks first.");
+    const src = stClipSources(opt);
+    if (!src.length) return toast(opt.from === "starred" ? "No starred clips yet. Star some, or pick Today / All." : "No clips there");
+    busy = true; go.disabled = true;
+    let made = false;
+    try { made = await stBuildMontage(opt, src, (msg) => (status.textContent = msg)); }
+    catch (e) { status.textContent = ""; toast("Couldn't make the montage: " + e, 6000); }
+    finally { busy = false; go.disabled = false; }
+    if (made) dlg.remove();
+  };
+  document.body.append(dlg);
+}
+
+// returns true once the montage is on the timeline
+async function stBuildMontage(opt, src, say) {
+  const style = ST_MONTAGE_STYLES[opt.style] || ST_MONTAGE_STYLES.hype;
+  say("Finding your kills…");
+  const parts = await stHighlightParts(src, { kills: true, marks: opt.marks, before: opt.before, after: opt.after });
+  if (!parts.length) { say(""); toast("No kills or markers found in those clips. They come from CS2 auto-clipping and the mark hotkey.", 5000); return false; }
+  const songDur = await probeDur(opt.song.src, "audio");
+  if (!songDur) { say(""); toast("Couldn't read that song", 4000); return false; }
+  if ((st.clips.length || st.music.some((m) => (m.track || "music") === "music")) &&
+      !(await askConfirm(`Replace the timeline and music with a montage of ${parts.length} moment(s)?`))) { say(""); return false; }
+  // order: as it happened (by clip date + time), or by how many kills each moment has
+  const when = new Map(clips.map((c) => [c.path, c.modified || 0]));
+  const timeOrder = (a, b) => (when.get(a.path) || 0) - (when.get(b.path) || 0) || a.a - b.a;
+  parts.sort(timeOrder);
+  if (opt.order === "best") parts.sort((a, b) => b.score - a.score || timeOrder(a, b));
+  if (opt.order === "build") parts.sort((a, b) => a.score - b.score || timeOrder(a, b));
+  const score = new Map();
+
+  stPush();
+  const base = stUi.undo.length;  // the montage is one undo step, whatever the helpers push
+  stStop();
+  st.clips = parts.map((p) => {
+    const c = mkClip(p.path, p.name, p.dur, p.a, p.b);
+    c.fx.flash = style.killFlash; c.fx.punch = style.punch;
+    c.vol = 75;  // the song leads; shots and callouts still come through
+    score.set(c.id, p.score);
+    return c;
+  });
+  st.music = st.music.filter((m) => (m.track || "music") !== "music");
+  const song = { id: uid(), src: opt.song.src, name: opt.song.name, track: "music", at: 0, from: 0, srcDur: songDur, dur: songDur, vol: 85, fadeIn: 0, fadeOut: 2,
+    pulse: style.pulse, beatFlash: style.flash, beatShake: style.shake, pulseEvery: opt.every };
+  st.music.push(song);
+  st.titles = st.titles.filter((t) => t.style !== "killfeed");
+  stUi.sel = null; stUi.pulseKey = null;
+  stChanged(true);
+
+  // the beat comes from the song's waveform, which the recorder reads in the background
+  say("Listening to the song for its beat…");
+  const t0 = performance.now();
+  while (!stPeaks(song.src) && !stUi.peaks.get(song.src)?.done && performance.now() - t0 < 90000) {
+    await new Promise((r) => setTimeout(r, 400));
+    if (!stSession) return false;
+  }
+  const cut = () => { stCutToBeat(song, opt.every); while (stUi.undo.length > base) stUi.undo.pop(); };
+  let bpm = 0;
+  if (stBeats(song)) {
+    say("Cutting on the beat…");
+    cut();
+    bpm = stBeats(song)?.bpm || 0;
+    // too long for the song: drop the weakest moments (keeping the order), then re-cut
+    if (opt.fit) {
+      while (st.clips.length > 1 && stTotal() > songDur + 0.05) {
+        // the weakest moment goes; on a tie, the earliest one in a build-up, otherwise the latest
+        let drop = 0;
+        for (let i = 1; i < st.clips.length; i++) {
+          const si = score.get(st.clips[i].id) || 0, sd = score.get(st.clips[drop].id) || 0;
+          if (si < sd || (si === sd && opt.order !== "build")) drop = i;
+        }
+        st.clips.splice(drop, 1);
+        cut();
+      }
+    }
+  } else toast("Couldn't find a steady beat in that song, so the cuts aren't on the beat. Try another song or cut manually.", 6000);
+  if (style.trans) st.clips.slice(0, -1).forEach((c) => (c.tr = { type: "dissolve", dur: style.trans, ease: "inout" }));
+  const total = stTotal();
+  song.dur = Math.min(songDur, total);
+  song.fadeOut = Math.min(2, song.dur / 4);
+  st.fadeEnd = Math.min(1, total / 10);
+  stUi.pulseKey = null;
+  stChanged(true);
+  await stAttachWebcams({ noUndo: true });  // the webcams are part of the montage: one Undo takes it all back
+  say("");
+  toast(`Montage: ${st.clips.length} moment(s), ${fmtT(total)}${bpm ? ` · ~${bpm} BPM, every cut on the beat` : ""}. Press Space to watch it.`, 5000);
+  return true;
 }
 
 // ---------------- effect regions (A -> B) ----------------

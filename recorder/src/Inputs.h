@@ -16,6 +16,8 @@ class InputRecorder {
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   void Loop();
   void OnInput(HRAWINPUT h);
+  void Drain();                                  // reads every queued report at once (GetRawInputBuffer)
+  void Record(const RAWINPUT& ri, int64_t now);  // m_ held
   void Trim(int64_t now);
 
   struct Key { int64_t t; const char* name; bool down; };
@@ -29,4 +31,5 @@ class InputRecorder {
   int64_t binT_ = 0;
   int binX_ = 0, binY_ = 0;
   bool held_[256] = {};
+  std::vector<uint64_t> rawBuf_ = std::vector<uint64_t>(4096);  // 32 KB, 8-byte aligned for RAWINPUT blocks
 };

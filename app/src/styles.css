@@ -191,7 +191,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .trim-controls, .modal-actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
 .modal-actions { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
 
-.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 9px 16px; border-radius: 9px; z-index: 20; }
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 9px 16px; border-radius: 9px; z-index: 200; }  /* above dialogs, so a dialog's own messages are readable */
 
 /* ---------- editor ---------- */
 .editor { display: grid; grid-template-columns: 1fr 300px; gap: 20px; max-width: 1500px; margin: -12px auto 0; }
@@ -840,6 +840,7 @@ input[type=range] { accent-color: var(--accent); width: 150px; }
 .wn-box > .wn-top, .wn-box > .cf-btns { flex: none; }
 .wn-notes { min-height: 0; overflow-y: auto; overflow-wrap: anywhere; overscroll-behavior: contain; padding-right: 8px; }
 .wn-top { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.wn-ver { margin: 4px 0 6px; font-size: 12px; letter-spacing: .04em; color: var(--muted, #9aa); }
 .wn-sec ul { margin: 0 0 10px 18px; padding: 0; display: grid; gap: 7px; font-size: 13.5px; }
 button.st-fxitem { color: var(--text); font: inherit; }
 .st-fxitem i { color: #b04cff; }
@@ -1067,3 +1068,14 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .st-volume-lane { position: absolute; top: 0; height: 100%; z-index: 3; touch-action: none; cursor: crosshair; }
 .st-track-locked .st-volume-lane { cursor: not-allowed; }
 .st-volume-lane:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+
+/* Studio voiceover recorder: a small bar over the bottom of the Studio, so the timeline stays usable */
+.st-vo { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: flex; flex-direction: column; gap: 6px; min-width: min(560px, 92vw); }
+.st-vo .st-row { align-items: center; gap: 10px; flex-wrap: wrap; }
+.st-vo select { max-width: 220px; }
+.st-vo-meter { width: 90px; height: 8px; border-radius: 4px; background: var(--panel2); overflow: hidden; display: inline-block; }
+.st-vo-meter i { display: block; height: 100%; width: 0; background: #3ddc84; transition: width 60ms linear; }
+.st-vo-meter i.hot { background: var(--danger); }
+.st-vo-count { font-size: 20px; min-width: 14px; color: var(--accent); }
+.st-vo-time { color: var(--danger); font-variant-numeric: tabular-nums; min-width: 52px; }

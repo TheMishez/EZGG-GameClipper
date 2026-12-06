@@ -28,8 +28,9 @@ void Tray::Add() {
   n.uID = 1;
   n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
   n.uCallbackMessage = WM_TRAY;
+  // shared: loaded once per icon and owned by the system, so updating the tip never leaks a handle
   n.hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(recording_ ? 101 : 102), IMAGE_ICON,
-                              GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+                              GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
   wcsncpy_s(n.szTip, tip_.c_str(), _TRUNCATE);
   if (!Shell_NotifyIconW(NIM_MODIFY, &n)) Shell_NotifyIconW(NIM_ADD, &n);
   n.uVersion = NOTIFYICON_VERSION_4;

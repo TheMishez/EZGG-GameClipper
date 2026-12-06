@@ -80,6 +80,13 @@ static com_ptr<IMFSinkWriter> OpenSink(const std::wstring& path) {
 bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start, bool webcam) {
   auto w = OpenSink(path);
   if (!w) return false;
+  // the sink has already created the file: never leave an empty or half-written .mp4 in the library
+  auto fail = [&](const char* what, HRESULT hr) {
+    if (what) Log("%s failed: 0x%08X", what, (unsigned)hr);
+    w = nullptr;
+    DeleteFileW(path.c_str());
+    return false;
+  };
 
   struct Item { int64_t pts; size_t t, i; };
   std::vector<DWORD> sinkIdx(tracks.size(), MAXDWORD);
@@ -99,10 +106,10 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start, 
   }
   if (order.empty() || sinkIdx[0] == MAXDWORD) {
     Log("Nothing to write");
-    return false;
+    return fail(nullptr, S_OK);
   }
   std::stable_sort(order.begin(), order.end(), [](const Item& a, const Item& b) { return a.pts < b.pts; });
-  HR_CHECK(w->BeginWriting(), "BeginWriting");
+  if (HRESULT hr = w->BeginWriting(); FAILED(hr)) return fail("BeginWriting", hr);
 
   std::vector<uint8_t> scratch;
   for (auto& it : order) {
@@ -113,13 +120,13 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start, 
     const uint8_t* bytes = pk->Bytes(scratch);  // from RAM, or read back from the SSD buffer
     if (!bytes) continue;
     const DWORD n = (DWORD)pk->Size();
-    MFCreateMemoryBuffer(n, buf.put());
     BYTE* dst = nullptr;
-    buf->Lock(&dst, nullptr, nullptr);
+    if (FAILED(MFCreateMemoryBuffer(n, buf.put())) || FAILED(buf->Lock(&dst, nullptr, nullptr)))
+      return fail("Clip buffer", E_OUTOFMEMORY);
     memcpy(dst, bytes, n);
     buf->Unlock();
     buf->SetCurrentLength(n);
-    MFCreateSample(s.put());
+    if (FAILED(MFCreateSample(s.put()))) return fail("Clip sample", E_OUTOFMEMORY);
     s->AddBuffer(buf.get());
     int64_t dur = pk->dur;
     if (it.t == 0 && it.i + 1 < tracks[0].packets.size())  // real frame spacing (VFR safe)
@@ -129,13 +136,11 @@ bool Write(const std::wstring& path, std::vector<Track>& tracks, int64_t start, 
     if (pk->key) s->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
     HRESULT hr = w->WriteSample(sinkIdx[it.t], s.get());
     if (FAILED(hr)) {
-      Log("WriteSample failed: 0x%08X", (unsigned)hr);
       w->Finalize();
-      DeleteFileW(path.c_str());
-      return false;
+      return fail("WriteSample", hr);
     }
   }
-  HR_CHECK(w->Finalize(), "Finalize");
+  if (HRESULT hr = w->Finalize(); FAILED(hr)) return fail("Finalize", hr);
   return true;
 }
 
@@ -151,21 +156,29 @@ bool Concat(const std::wstring& in, const std::wstring& out, const std::vector<s
   HR_CHECK(MFCreateSourceReaderFromURL(in.c_str(), nullptr, r.put()), "Open clip");
   auto w = OpenSink(out);
   if (!w) return false;
+  auto fail = [&](const char* what, HRESULT hr) {  // no half-written output left behind
+    Log("%s failed: 0x%08X", what, (unsigned)hr);
+    w = nullptr;
+    DeleteFileW(out.c_str());
+    return false;
+  };
 
   std::vector<DWORD> map;
+  std::vector<bool> selected;
   for (DWORD s = 0;; ++s) {
     com_ptr<IMFMediaType> nt;
     HRESULT hr = r->GetNativeMediaType(s, 0, nt.put());
     if (hr == MF_E_INVALIDSTREAMNUMBER) break;
-    if (FAILED(hr)) { map.push_back(MAXDWORD); continue; }
+    if (FAILED(hr)) { map.push_back(MAXDWORD); selected.push_back(false); continue; }
+    selected.push_back(true);
     r->SetStreamSelection(s, TRUE);
     r->SetCurrentMediaType(s, nullptr, nt.get());  // native = compressed passthrough
     DWORD o = MAXDWORD;
     if (FAILED(w->AddStream(nt.get(), &o)) || FAILED(w->SetInputMediaType(o, nt.get(), nullptr))) o = MAXDWORD;
     map.push_back(o);
   }
-  if (map.empty()) return false;
-  HR_CHECK(w->BeginWriting(), "BeginWriting(concat)");
+  if (map.empty()) return fail("Concat: no streams", E_FAIL);
+  if (HRESULT hr = w->BeginWriting(); FAILED(hr)) return fail("BeginWriting(concat)", hr);
 
   double total = 0, doneSec = 0;
   for (auto& [a, b] : ranges) total += std::max(0.0, b - a);
@@ -177,15 +190,23 @@ bool Concat(const std::wstring& in, const std::wstring& out, const std::vector<s
     r->SetCurrentPosition(GUID_NULL, pv);
     PropVariantClear(&pv);
     const int64_t end = int64_t(endSec * 1e7);
+    // a stream we couldn't select never sends anything: waiting for it would loop forever
     std::vector<bool> done(map.size(), false);
-    size_t remaining = map.size();
+    size_t remaining = 0;
+    for (size_t k = 0; k < map.size(); ++k)
+      if (selected[k]) remaining++;
+      else done[k] = true;
     int64_t base = -1, lastOut = cursor;
     while (remaining > 0) {
-      if (cancel && cancel->load()) { w->Finalize(); DeleteFileW(out.c_str()); return false; }
+      if (cancel && cancel->load()) { w->Finalize(); w = nullptr; DeleteFileW(out.c_str()); return false; }
       DWORD si = 0, flags = 0;
       LONGLONG ts = 0;
       com_ptr<IMFSample> smp;
-      if (FAILED(r->ReadSample(MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, smp.put()))) break;
+      if (FAILED(r->ReadSample(MF_SOURCE_READER_ANY_STREAM, 0, &si, &flags, &ts, smp.put())) ||
+          (flags & MF_SOURCE_READERF_ERROR)) {
+        w->Finalize();
+        return fail("Concat: reading the clip", E_FAIL);
+      }
       if (si >= map.size()) continue;
       if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) || ts > end) {
         if (!done[si]) { done[si] = true; remaining--; }
@@ -199,13 +220,16 @@ bool Concat(const std::wstring& in, const std::wstring& out, const std::vector<s
       LONGLONG d = 0;
       smp->GetSampleDuration(&d);
       lastOut = std::max<int64_t>(lastOut, outTs + d);
-      w->WriteSample(map[si], smp.get());
+      if (HRESULT hr = w->WriteSample(map[si], smp.get()); FAILED(hr)) {
+        w->Finalize();
+        return fail("WriteSample(concat)", hr);
+      }
       if (progress && total > 0) *progress = float((doneSec + double(ts - base) / 1e7) / total);
     }
     cursor = lastOut;
     doneSec += endSec - startSec;
   }
-  HR_CHECK(w->Finalize(), "Finalize(concat)");
+  if (HRESULT hr = w->Finalize(); FAILED(hr)) return fail("Finalize(concat)", hr);
   if (progress) *progress = 1.f;
   return true;
 }
