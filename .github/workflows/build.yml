@@ -125,3 +125,47 @@ jobs:
         with:
           name: ezgg-game-clipper-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
+
+  publish-1-0-6:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.6'
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 200
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      MERGED_SHA: "35ddca8505992df08a5e87b0b88a3102fdaae616"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ezgg-game-clipper-installer
+          path: installer
+
+      # The v1.0.6 draft is created by hand on GitHub; wait for it (up to 3 hours) so the order doesn't matter.
+      - name: Attach the verified installer
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem installer -Recurse -File -Filter "*1.0.6*x64*setup.exe")
+          if ($assets.Count -ne 1 -or $assets[0].Length -le 0) { throw "Expected one Windows 1.0.6 installer" }
+          $draft = $null
+          for ($i = 0; $i -lt 180 -and -not $draft; $i++) {
+            if ($i -gt 0) { Start-Sleep -Seconds 60 }
+            $releases = gh api "repos/$env:REPO/releases?per_page=30" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { continue }
+            $found = @($releases | Where-Object { $_.tag_name -eq "v1.0.6" })
+            if ($found.Count -gt 1) { throw "More than one v1.0.6 release" }
+            if ($found.Count -eq 1) {
+              if (-not $found[0].draft) { throw "v1.0.6 is already published; attach the installer by hand" }
+              if ($found[0].target_commitish -ne "main" -and $found[0].target_commitish -ne "${{ github.sha }}" -and
+                  $found[0].target_commitish -ne $env:MERGED_SHA) { throw "The v1.0.6 draft must target main, not $($found[0].target_commitish)" }
+              $draft = $found[0]
+            } else { Write-Host "Waiting for the v1.0.6 draft release ($i min)" }
+          }
+          if (-not $draft) { throw "No v1.0.6 draft after 3 hours: create it, then re-run this job" }
+          if ($draft.assets.Count -eq 0) {
+            $upload = $draft.upload_url.Split("{")[0] + "?name=" + [uri]::EscapeDataString($assets[0].Name)
+            gh api --method POST $upload -H "Content-Type: application/octet-stream" --input $assets[0].FullName --jq '.name'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
