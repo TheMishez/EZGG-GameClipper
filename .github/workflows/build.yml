@@ -125,3 +125,38 @@ jobs:
         with:
           name: ezgg-game-clipper-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
+
+  publish-1-0-5:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.5'
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      MERGED_SHA: "27baaf12e6a265ac41d55a83a0a635cf4be0cd0b"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ezgg-game-clipper-installer
+          path: installer
+
+      - name: Attach the verified installer
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem installer -Recurse -File -Filter "*1.0.5*x64*setup.exe")
+          if ($assets.Count -ne 1 -or $assets[0].Length -le 0) { throw "Expected one Windows 1.0.5 installer" }
+          $releases = gh api "repos/$env:REPO/releases?per_page=30" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $draft = @($releases | Where-Object { $_.draft -and $_.tag_name -eq "v1.0.5" })
+          if ($draft.Count -ne 1) { throw "Expected one v1.0.5 draft release" }
+          $draft = $draft[0]
+          if ($draft.target_commitish -ne $env:MERGED_SHA -and $draft.target_commitish -ne "main") {
+            throw "The v1.0.5 draft must target main or the merged commit, not $($draft.target_commitish)"
+          }
+          if ($draft.assets.Count -eq 0) {
+            $upload = $draft.upload_url.Split("{")[0] + "?name=" + [uri]::EscapeDataString($assets[0].Name)
+            gh api --method POST $upload -H "Content-Type: application/octet-stream" --input $assets[0].FullName --jq '.name'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
