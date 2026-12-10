@@ -495,10 +495,12 @@ const PAGES = [
   {
     id: "notify", icon: "🔔", title: "Notifications", sub: "What the clipper tells you while you play.",
     sections: [
-      { title: "In game", desc: "A small notice over borderless and windowed games. Nothing is injected into the game.", rows: [
+      { title: "In game", desc: "A small notice in the corner while you play. Nothing is injected into the game. Over a fullscreen game it stays hidden (the sound still plays), unless you turn that on below.", rows: [
         { k: "notify.recordingStarted", type: "toggle", label: "Recording started" },
         { k: "notify.clipSaved", type: "toggle", label: "Clip saved" },
         { k: "notify.marks", type: "toggle", label: "Mark saved" },
+        { k: "notify.overFullscreen", type: "toggle", label: "Also show over fullscreen games",
+          desc: "Windows has to take a fullscreen game out of its fastest display mode to put anything on top, so the game hitches for a moment when the notice appears and goes. Warnings (a failed save, a drive that can't keep up) always show." },
         { k: "notify.position", type: "custom", render: cornerPicker },
       ] },
       { title: "Sounds", desc: "Short sounds so you know it worked without looking. ▶ plays a preview.", rows: [

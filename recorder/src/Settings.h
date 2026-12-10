@@ -64,6 +64,7 @@ struct NotifySettings {
   bool clipSaved = true;         // small in-game notice (borderless/windowed games)
   bool recordingStarted = true;
   bool marks = true;
+  bool overFullscreen = false;  // also show notices over fullscreen games (can make them hitch for a moment)
   std::wstring position = L"top-right";  // top-left | top-right | bottom-left | bottom-right
 };
 

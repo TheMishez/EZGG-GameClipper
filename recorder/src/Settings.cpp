@@ -170,6 +170,7 @@ Settings LoadSettings() {
     s.notify.clipSaved = Bool(n, L"clipSaved", s.notify.clipSaved);
     s.notify.recordingStarted = Bool(n, L"recordingStarted", s.notify.recordingStarted);
     s.notify.marks = Bool(n, L"marks", s.notify.marks);
+    s.notify.overFullscreen = Bool(n, L"overFullscreen", s.notify.overFullscreen);
     s.notify.position = Str(n, L"position", s.notify.position);
   }
   if (auto so = Obj(root, L"sounds")) {

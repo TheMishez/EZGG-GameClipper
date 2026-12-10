@@ -3,12 +3,16 @@
 
 // Small always-on-top notice ("Clip saved") drawn by the recorder itself.
 // It's a normal click-through window, not an injected overlay, so it is
-// anti-cheat safe. Visible over borderless/windowed games (not exclusive fullscreen).
+// anti-cheat safe. Visible over windowed games; over fullscreen games only if asked (it can cause a hitch).
 class Toast {
  public:
   void Start();
   void Stop();
-  void Show(const std::wstring& title, const std::wstring& sub, const std::wstring& position);
+  // important: shown even over a fullscreen game (failures and warnings you must not miss)
+  void Show(const std::wstring& title, const std::wstring& sub, const std::wstring& position, bool important = false);
+  // false (default): ordinary notices stay hidden while a fullscreen game is in front. Putting any window over
+  // a fullscreen game makes Windows switch it out of its direct-to-screen mode, a visible hitch (twice: on show, on hide)
+  void SetOverFullscreen(bool on) { overFullscreen_ = on; }
 
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -17,7 +21,7 @@ class Toast {
   HWND hwnd_ = nullptr;
   std::mutex m_;
   std::wstring title_, sub_, pos_;
-  std::atomic<bool> ready_{false};
+  std::atomic<bool> ready_{false}, overFullscreen_{false};
 };
 
 // Live microphone level for the settings page ("is my mic working?").

@@ -63,7 +63,7 @@ fn default_settings() -> Value {
             "events": { "kills": true, "multiOnly": false, "deaths": false, "mvps": false,
                         "plants": false, "defuses": true, "roundWins": false }
         },
-        "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "position": "top-right" },
+        "notify": { "clipSaved": true, "recordingStarted": true, "marks": true, "overFullscreen": false, "position": "top-right" },
         "storage": { "limitGB": 0, "deleteAfterDays": 0 },
         "sounds": { "volume": 60, "clipSaved": true, "recording": true, "marks": true, "mute": true },
         "ui": { "confirmDelete": true, "seekSec": 5, "autoUpdate": true, "showInputs": true },

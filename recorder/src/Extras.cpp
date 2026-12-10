@@ -30,8 +30,24 @@ void Toast::Stop() {
   ready_ = false;
 }
 
-void Toast::Show(const std::wstring& title, const std::wstring& sub, const std::wstring& position) {
+// a game (or any app) covering its whole monitor is in front: borderless "fullscreen windowed" counts too
+static bool FullscreenInFront() {
+  HWND fg = GetForegroundWindow();
+  if (!fg || fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
+  wchar_t cls[64] = {};
+  GetClassNameW(fg, cls, 64);
+  if (!wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Progman")) return false;  // the desktop itself
+  RECT wr;
+  if (!GetWindowRect(fg, &wr)) return false;
+  MONITORINFO mi{sizeof(mi)};
+  if (!GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+  const RECT& m = mi.rcMonitor;
+  return wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom;
+}
+
+void Toast::Show(const std::wstring& title, const std::wstring& sub, const std::wstring& position, bool important) {
   if (!ready_ || !hwnd_) return;
+  if (!important && !overFullscreen_ && FullscreenInFront()) return;  // no hitch for a notice: the sound still plays
   {
     std::lock_guard lk(m_);
     title_ = title;

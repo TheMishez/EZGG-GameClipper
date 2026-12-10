@@ -217,6 +217,7 @@ bool Recorder::Start() {
     s_ = std::move(loaded);
     outDir_ = std::move(dir);
   }
+  g_toast.SetOverFullscreen(s_.notify.overFullscreen);
   nextDetect_ = 0;
   SyncChat();  // honor the optional always-connected Twitch setting, even before capture starts
   if (s_.recordMode == L"off") {
@@ -613,7 +614,7 @@ void Recorder::SaveClip(int seconds, const std::wstring& tag, const std::wstring
     }
     if (notify)
       g_toast.Show(ok ? L"Clip saved" : L"Clip failed to save", ok ? (tag.empty() ? L"EZGG Game Clipper" : tag) : L"See logs",
-                   notifyPos);
+                   notifyPos, !ok);
     if (beep || (!ok && !quiet)) PlayCue(ok ? Cue::ClipSaved : Cue::ClipFailed, soundVol);
     if (!quiet)
       Log("Clip save timing: prepare %.1f ms, worker start %.1f ms, media write %.1f ms, storage cleanup %.1f ms, total %.1f ms",
@@ -1085,7 +1086,7 @@ void Recorder::ToggleRecord() {
   if (!running_) {
     if (!StartPipeline(nullptr)) {
       StopPipeline();
-      g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position);
+      g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position, true);
       return;
     }
     manualPipeline_ = true;
@@ -1101,7 +1102,7 @@ void Recorder::ToggleRecord() {
   if (!types[0]) Log("Record: the encoder has no output type yet");
   if (!recw_.Open(outDir_ + L"\\" + name + L".mp4", types)) {
     Log("Record: couldn't open the recording file");
-    g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position);
+    g_toast.Show(L"Couldn't start recording", L"See Logs", s_.notify.position, true);
     if (s_.sounds.recording) PlayCue(Cue::ClipFailed, s_.sounds.volume);
     return;
   }
@@ -1149,7 +1150,8 @@ void Recorder::FinishManual(bool wait) {
     }
     if (cue) PlayCue(ok ? Cue::RecStop : Cue::ClipFailed, volume);
     g_toast.Show(!ok ? L"Recording failed" : cutShort ? L"Recording saved (cut short)" : L"Recording saved",
-                 !ok ? L"See Logs" : cutShort ? L"The drive couldn't keep up, it ends early" : L"It's in your clip library", notifyPos);
+                 !ok ? L"See Logs" : cutShort ? L"The drive couldn't keep up, it ends early" : L"It's in your clip library", notifyPos,
+                 !ok || cutShort);
     finalizing_--;
     CoUninitialize();
   };
@@ -1248,7 +1250,7 @@ void Recorder::EndMatch(bool wait) {
       EnforceStorage(matchDir, limitGB, days);
       if (notify || cutShort)
         g_toast.Show(cutShort ? L"Match saved (cut short)" : L"Match saved",
-                     cutShort ? L"The drive couldn't keep up, it ends early" : L"Open it in Matches", notifyPos);
+                     cutShort ? L"The drive couldn't keep up, it ends early" : L"Open it in Matches", notifyPos, cutShort);
     }
     finalizing_--;
     CoUninitialize();
@@ -1297,7 +1299,7 @@ void Recorder::Tick() {
     if (!w.Active()) { warned = false; return; }
     if (warned || !w.CutShort()) return;
     warned = true;
-    g_toast.Show(std::wstring(what) + L" stopped early", L"The drive couldn't keep up. It's saved up to now.", s_.notify.position);
+    g_toast.Show(std::wstring(what) + L" stopped early", L"The drive couldn't keep up. It's saved up to now.", s_.notify.position, true);
   };
   warn(mw_, mwWarned_, L"Match recording");
   warn(recw_, recWarned_, L"Recording");
